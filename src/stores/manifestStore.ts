@@ -3,7 +3,6 @@ import { readAllSubjectQcOutputs, type SubjectQcOutputs } from "../lib/manifestQ
 import { type ManifestUiState, type ManifestVerdict } from "../schemas/project";
 import type { ReviewerMode } from "../schemas/manifestSchemas";
 import { useProjectStore } from "./projectStore";
-import { useProcessingStore } from "./processingStore";
 import { exists, readTextFile } from "@tauri-apps/plugin-fs";
 import { commands } from "../lib/ipc";
 import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
@@ -29,12 +28,16 @@ interface ManifestState {
   dataPar: Record<string, string | number | boolean> | null;
   setStep: (step: 0 | 1 | 2) => void;
   setFilter: (filter: ManifestState["filter"]) => void;
-  loadPriorModulesMtimes: () => Promise<void>;
+  loadPriorModulesMtimes: (subjectSessions: string[], isCurrent: () => boolean) => Promise<void>;
   computeStaleVerdicts: () => void;
   resetStep: () => void;
   resetManifest: () => void;
-  loadQcData: (projectRoot: string) => Promise<void>;
-  loadDataPar: (projectRoot: string) => Promise<void>;
+  loadQcData: (
+    projectRoot: string,
+    subjectSessions: string[],
+    isCurrent: () => boolean,
+  ) => Promise<void>;
+  loadDataPar: (projectRoot: string, isCurrentVisit: () => boolean) => Promise<void>;
 }
 
 function createInitialManifestState() {
@@ -117,13 +120,14 @@ export const useManifestStore = create<ManifestState>((set, get) => ({
 
   resetManifest: () => set(createInitialManifestState()),
 
-  loadPriorModulesMtimes: async () => {
+  loadPriorModulesMtimes: async (rosterIds, isCurrent) => {
     const lease = captureProjectLease();
     const project = useProjectStore.getState().project;
     const projectRoot = project?.projectMeta.rootPath;
     if (!projectRoot) return;
     const projectId = project?.projectMeta.id;
     const isCurrentProject = () => {
+      if (!isCurrent()) return false;
       if (lease) return isCurrentProjectLease(lease);
       const currentProject = useProjectStore.getState().project;
       return (
@@ -136,21 +140,10 @@ export const useManifestStore = create<ManifestState>((set, get) => ({
     const manifest = project?.uiState?.manifest;
     const verdicts = Object.values(registeredReviewerVerdicts(manifest)).flatMap(Object.keys);
 
-    let subjects = useProcessingStore.getState().availableSubjects;
-    if (subjects.length === 0) {
-      await useProcessingStore
-        .getState()
-        .scanAvailableSubjects()
-        .catch((err) => {
-          console.warn("[manifestStore] scanAvailableSubjects failed during mtime load:", err);
-        });
-      subjects = useProcessingStore.getState().availableSubjects;
-    }
     if (!isCurrentProject()) return;
 
-    const subjectSessions = Array.from(
-      new Set([...subjects.map((s) => s.subjectSession), ...verdicts]),
-    );
+    const subjectSessions = Array.from(new Set([...rosterIds, ...verdicts]));
+    set({ priorModulesMtimes: {}, staleVerdicts: emptyStaleVerdicts(manifest) });
 
     if (subjectSessions.length === 0) {
       const activeManifest = currentManifest();
@@ -197,26 +190,15 @@ export const useManifestStore = create<ManifestState>((set, get) => ({
     set({ staleVerdicts: staleByReviewer });
   },
 
-  loadQcData: async (projectRoot) => {
-    if (get().qcLoading) return;
+  loadQcData: async (projectRoot, subjectSessions, isCurrentVisit) => {
     const lease = captureProjectLease();
-    const isCurrent = () => !lease || isCurrentProjectLease(lease);
-    set({ qcLoading: true });
+    const isCurrent = () => isCurrentVisit() && (!lease || isCurrentProjectLease(lease));
+    if (!isCurrent()) return;
+    set({ qcData: null, qcLoaded: false, qcLoading: true });
     try {
-      let subjects = useProcessingStore.getState().availableSubjects;
-      if (subjects.length === 0) {
-        await useProcessingStore
-          .getState()
-          .scanAvailableSubjects()
-          .catch((err) => {
-            console.warn("[manifestStore] scanAvailableSubjects failed during QC load:", err);
-          });
-        subjects = useProcessingStore.getState().availableSubjects;
-      }
-      if (!isCurrent()) return;
-
-      const subjectSessions = subjects.map((s) => s.subjectSession);
-      const data = await readAllSubjectQcOutputs(projectRoot, subjectSessions);
+      const data = subjectSessions.length
+        ? await readAllSubjectQcOutputs(projectRoot, subjectSessions)
+        : {};
       if (!isCurrent()) return;
       set({ qcData: data, qcLoaded: true, qcLoading: false });
     } catch (err) {
@@ -226,9 +208,11 @@ export const useManifestStore = create<ManifestState>((set, get) => ({
     }
   },
 
-  loadDataPar: async (projectRoot) => {
+  loadDataPar: async (projectRoot, isCurrentVisit) => {
     const lease = captureProjectLease();
-    const isCurrent = () => !lease || isCurrentProjectLease(lease);
+    const isCurrent = () => isCurrentVisit() && (!lease || isCurrentProjectLease(lease));
+    if (!isCurrent()) return;
+    set({ dataPar: null });
     const path = `${projectRoot}/derivatives/ExploreASL/dataPar.json`;
     try {
       if (await exists(path)) {

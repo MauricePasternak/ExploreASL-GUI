@@ -37,7 +37,7 @@ vi.mock("../../lib/logViewer", () => ({
 function renderSection() {
   return render(
     <MantineProvider env="test">
-      <PopulationSection />
+      <PopulationSection {...useProcessingStore.getState()} logFiles={[]} />
     </MantineProvider>,
   );
 }

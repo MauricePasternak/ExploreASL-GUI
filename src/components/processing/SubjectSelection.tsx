@@ -12,13 +12,13 @@ import { DataTable, type DataTableColumn } from "mantine-datatable";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { LogFileInfo } from "../../lib/logViewer";
-import type { SubjectInfo } from "../../schemas/processingSchemas";
+import type { SubjectInfo, SubjectModuleStatus } from "../../schemas/processingSchemas";
 import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import LogViewerModal from "./LogViewerModal";
 
 import ReportViewerModal from "./ReportViewerModal";
-import { useSubjectViewers } from "./useSubjectViewers";
+import { useSubjectViewers, type SubjectViewerInventory } from "./useSubjectViewers";
 import type { ModuleDisplayStatus } from "./SubjectSelection.helpers";
 import { resolveLogBadge, resolveModuleDisplay } from "./SubjectSelection.helpers";
 import { indexSubjectStatuses } from "./subjectStatusIndex";
@@ -130,6 +130,8 @@ function buildColumns(
   existingReports: Set<string>,
   onViewLog: (subjectSession: string, module: "structural" | "asl") => void,
   onViewReport: (subjectSession: string, module: "structural" | "asl") => void,
+  historyState: "ready" | "checking" | "unavailable",
+  inventory: SubjectViewerInventory,
 ): DataTableColumn<SubjectRow>[] {
   return [
     {
@@ -174,9 +176,15 @@ function buildColumns(
             className={`processing-status processing-status--${row[statusKey]}`}
             data-testid={`${module}-display-status`}
           >
-            <StatusIcon status={row[statusKey]} processingPhase={processingPhase} />
+            {historyState === "ready" && (
+              <StatusIcon status={row[statusKey]} processingPhase={processingPhase} />
+            )}
             <Text size="xs" data-testid={`${module}-status-label`}>
-              {STATUS_LABELS[row[statusKey]]}
+              {historyState === "ready"
+                ? STATUS_LABELS[row[statusKey]]
+                : historyState === "checking"
+                  ? "Checking…"
+                  : "Unavailable"}
             </Text>
           </Group>
         ),
@@ -187,6 +195,13 @@ function buildColumns(
         textAlign: "center",
         render: (row) => {
           if (row[statusKey] === "skipped") return null;
+          if (inventory.logFiles === null) {
+            return (
+              <Text size="xs" c="dimmed" data-testid={`${module}-logs-checking`}>
+                {inventory.logError ? "Logs unavailable" : "Checking logs…"}
+              </Text>
+            );
+          }
           const badge = resolveLogBadge(row[statusKey], logs.get(row.subjectSession));
           if (badge === "no-logs") {
             return (
@@ -216,6 +231,13 @@ function buildColumns(
         textAlign: "center",
         render: (row) => {
           if (row[statusKey] === "skipped") return null;
+          if (inventory.reports === null) {
+            return (
+              <Text size="xs" c="dimmed" data-testid={`${module}-reports-checking`}>
+                {inventory.reportError ? "Reports unavailable" : "Checking reports…"}
+              </Text>
+            );
+          }
           const hasReport =
             existingReports.has(`${row.subjectSession}:${module}`) ||
             (module === "asl" && existingReports.has(`${row.subjectSession}:m0`));
@@ -269,9 +291,19 @@ const FILTER_OPTIONS = [
 // Component
 // ---------------------------------------------------------------------------
 
-export default function SubjectSelection() {
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
-  const subjectStatuses = useProcessingStore((s) => s.subjectStatuses);
+export default function SubjectSelection({
+  availableSubjects,
+  subjectStatuses,
+  selectionDisabled,
+  inventory,
+  historyState,
+}: {
+  availableSubjects: SubjectInfo[];
+  subjectStatuses: SubjectModuleStatus[];
+  selectionDisabled: boolean;
+  inventory: SubjectViewerInventory;
+  historyState: "ready" | "checking" | "unavailable";
+}) {
   const config = useProjectStore((s) => s.project?.uiState.processing?.config);
   const setConfig = useProcessingStore((s) => s.setConfig);
   const processingPhase = useProcessingStore((s) => s.processingPhase);
@@ -285,7 +317,7 @@ export default function SubjectSelection() {
     openReport,
     logModal,
     reportModal,
-  } = useSubjectViewers(projectRoot);
+  } = useSubjectViewers(projectRoot, undefined, inventory);
   const { module: modalModule, subjectSession: modalSubjectSession } = logModal;
 
   const [filter, setFilter] = useState<FilterValue>("all");
@@ -335,9 +367,9 @@ export default function SubjectSelection() {
   }, [rows]);
 
   const filteredRows = useMemo(() => {
-    if (filter === "all") return rows;
+    if (historyState !== "ready" || filter === "all") return rows;
     return rows.filter((r) => r._overallStatus === filter);
-  }, [rows, filter]);
+  }, [rows, filter, historyState]);
 
   const paginatedRows = useMemo(() => {
     const from = (page - 1) * recordsPerPage;
@@ -349,13 +381,13 @@ export default function SubjectSelection() {
 
   const updateSubjects = useCallback(
     (next: string[] | ((subjects: string[]) => string[])) => {
-      if (!config) return;
+      if (!config || selectionDisabled) return;
       void setConfig((current) => ({
         ...current!,
         subjects: typeof next === "function" ? next(current!.subjects) : next,
       })).catch(() => undefined);
     },
-    [config, setConfig],
+    [config, setConfig, selectionDisabled],
   );
 
   const handleSelectedRecordsChange = useCallback(
@@ -402,6 +434,8 @@ export default function SubjectSelection() {
         existingReports,
         handleViewLog,
         handleViewReport,
+        historyState,
+        inventory,
       ),
     [
       processingPhase,
@@ -410,6 +444,8 @@ export default function SubjectSelection() {
       existingReports,
       handleViewLog,
       handleViewReport,
+      historyState,
+      inventory,
     ],
   );
 
@@ -452,7 +488,13 @@ export default function SubjectSelection() {
           </Text>
         </Stack>
         <Group gap="xs">
-          <Button size="xs" variant="subtle" onClick={handleSelectAll} data-testid="select-all-btn">
+          <Button
+            size="xs"
+            variant="subtle"
+            onClick={handleSelectAll}
+            disabled={selectionDisabled}
+            data-testid="select-all-btn"
+          >
             Select all
           </Button>
           <Button
@@ -460,6 +502,7 @@ export default function SubjectSelection() {
             variant="subtle"
             color="gray"
             onClick={handleDeselectAll}
+            disabled={selectionDisabled}
             data-testid="deselect-all-btn"
           >
             Deselect all
@@ -467,34 +510,36 @@ export default function SubjectSelection() {
         </Group>
       </Group>
 
-      <Group
-        gap="xs"
-        align="center"
-        wrap="nowrap"
-        className="processing-filter-scroll"
-        data-testid="subject-filter-scroll"
-      >
-        <SegmentedControl
-          size="xs"
-          fullWidth
-          value={filter}
-          onChange={(val) => setFilter(val as FilterValue)}
-          data={FILTER_OPTIONS.map((opt) => ({
-            ...opt,
-            label: (
-              <Stack gap={2} align="center" style={{ minWidth: 70, padding: "2px 0" }}>
-                <Text size="xs" style={{ whiteSpace: "nowrap" }}>
-                  {opt.label}
-                </Text>
-                <Text size="xs" c="dimmed">
-                  · {statusCounts[opt.value]}
-                </Text>
-              </Stack>
-            ),
-          }))}
-          {...segmentedControlTestIds("subject-filter")}
-        />
-      </Group>
+      {historyState === "ready" && (
+        <Group
+          gap="xs"
+          align="center"
+          wrap="nowrap"
+          className="processing-filter-scroll"
+          data-testid="subject-filter-scroll"
+        >
+          <SegmentedControl
+            size="xs"
+            fullWidth
+            value={filter}
+            onChange={(val) => setFilter(val as FilterValue)}
+            data={FILTER_OPTIONS.map((opt) => ({
+              ...opt,
+              label: (
+                <Stack gap={2} align="center" style={{ minWidth: 70, padding: "2px 0" }}>
+                  <Text size="xs" style={{ whiteSpace: "nowrap" }}>
+                    {opt.label}
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    · {statusCounts[opt.value]}
+                  </Text>
+                </Stack>
+              ),
+            }))}
+            {...segmentedControlTestIds("subject-filter")}
+          />
+        </Group>
+      )}
 
       <Box style={{ flexShrink: 0, isolation: "isolate" }} data-testid="subject-table-container">
         <DataTable
@@ -517,6 +562,7 @@ export default function SubjectSelection() {
             },
           ]}
           selectedRecords={selectedRecords}
+          isRecordSelectable={() => !selectionDisabled}
           onSelectedRecordsChange={handleSelectedRecordsChange}
           allRecordsSelectionCheckboxProps={{
             attributes: { input: { "data-testid": "subject-table-select-all" } },

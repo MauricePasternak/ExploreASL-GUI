@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { TestMantineProvider as MantineProvider } from "../test/render";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -35,21 +35,24 @@ vi.mock("../stores/manifestStore", () => ({
         : [];
     });
   },
-  useManifestStore: vi.fn((selector?: any) => {
-    const state = {
-      step: mockStep,
-      setStep: mockSetStep,
-      filter: "all",
-      staleVerdicts: {},
-      loadPriorModulesMtimes: mockLoadPriorModulesMtimes,
-      computeStaleVerdicts: mockComputeStaleVerdicts,
-      loadQcData: mockLoadQcData,
-      loadDataPar: mockLoadDataPar,
-      qcData: mockQcData,
-      qcLoaded: mockQcLoaded,
-    };
-    return selector ? selector(state) : state;
-  }),
+  useManifestStore: Object.assign(
+    vi.fn((selector?: any) => {
+      const state = {
+        step: mockStep,
+        setStep: mockSetStep,
+        filter: "all",
+        staleVerdicts: {},
+        loadPriorModulesMtimes: mockLoadPriorModulesMtimes,
+        computeStaleVerdicts: mockComputeStaleVerdicts,
+        loadQcData: mockLoadQcData,
+        loadDataPar: mockLoadDataPar,
+        qcData: mockQcData,
+        qcLoaded: mockQcLoaded,
+      };
+      return selector ? selector(state) : state;
+    }),
+    { getState: () => ({ qcData: mockQcData }), setState: vi.fn() },
+  ),
 }));
 
 vi.mock("../components/manifest/QcSelectionTable", () => ({
@@ -80,23 +83,14 @@ vi.mock("../components/manifest/ReviewerTabs", () => ({
 }));
 
 vi.mock("../stores/processingStore", () => {
-  const mockHook = vi.fn((selector?: any) => {
-    const state = {
-      availableSubjects: mockAvailableSubjects,
-      setConfig: vi.fn(),
-      setPhase: vi.fn(),
-      scanAvailableSubjects: vi.fn().mockResolvedValue(undefined),
-      loadLockFileStatus: vi.fn().mockResolvedValue(undefined),
-    };
-    return selector ? selector(state) : state;
-  });
-  (mockHook as any).getState = () => ({
-    setConfig: vi.fn(),
-    setPhase: vi.fn(),
-    scanAvailableSubjects: vi.fn().mockResolvedValue(undefined),
-    loadLockFileStatus: vi.fn().mockResolvedValue(undefined),
-  });
-  return { useProcessingStore: mockHook };
+  return {
+    useProcessingStore: {
+      getState: () => ({
+        scanAvailableSubjects: vi.fn(async () => mockAvailableSubjects),
+        loadLockFileStatus: vi.fn().mockResolvedValue(true),
+      }),
+    },
+  };
 });
 
 const mockProjectState = {
@@ -115,11 +109,13 @@ vi.mock("../stores/projectStore", () => {
   };
 });
 
-function renderPage() {
-  return render(
-    <MantineProvider env="test">
-      <ManifestPage />
-    </MantineProvider>,
+async function renderPage() {
+  return act(async () =>
+    render(
+      <MantineProvider env="test">
+        <ManifestPage />
+      </MantineProvider>,
+    ),
   );
 }
 
@@ -138,8 +134,8 @@ describe("ManifestPage", () => {
     vi.clearAllMocks();
   });
 
-  it("renders exactly QC and Preview indicators in single-reviewer mode", () => {
-    renderPage();
+  it("renders exactly QC and Preview indicators in single-reviewer mode", async () => {
+    await renderPage();
     expect(screen.getByTestId("manifest-page")).toBeInTheDocument();
     expect(screen.getByTestId("manifest-stepper")).toBeInTheDocument();
     expect(screen.getByTestId("manifest-step-qc")).toBeInTheDocument();
@@ -150,9 +146,9 @@ describe("ManifestPage", () => {
     expect(screen.queryByTestId("manifest-preview")).not.toBeInTheDocument();
   });
 
-  it("renders Preview at step 1 rather than a nonexistent Resolution step when unanimous", () => {
+  it("renders Preview at step 1 rather than a nonexistent Resolution step when unanimous", async () => {
     mockStep = 1;
-    renderPage();
+    await renderPage();
     expect(screen.getByTestId("manifest-preview")).toBeInTheDocument();
     expect(screen.queryByTestId("verdict-resolution")).not.toBeInTheDocument();
   });
@@ -160,18 +156,18 @@ describe("ManifestPage", () => {
   it("normalizes a stale third-step state to Preview and returns to QC when Resolution disappears", async () => {
     const user = userEvent.setup();
     mockStep = 2;
-    renderPage();
+    await renderPage();
     expect(screen.getByTestId("manifest-preview")).toBeInTheDocument();
     expect(screen.queryByTestId("verdict-resolution")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("back-button"));
     expect(mockSetStep).toHaveBeenCalledWith(0);
   });
 
-  it("Next button is disabled by default and progression is gated", () => {
+  it("Next button is disabled by default and progression is gated", async () => {
     mockQcLoaded = true;
     mockQcData = { "sub-01_01": {} };
     mockAvailableSubjects = [{ subjectSession: "sub-01_01" }];
-    renderPage();
+    await renderPage();
     const nextBtn = screen.getByTestId("next-button");
     expect(nextBtn).toBeDisabled();
   });
@@ -182,7 +178,7 @@ describe("ManifestPage", () => {
     mockProjectState.project.uiState.manifest.verdicts = {
       [reviewerId]: { "sub-01_01": { status: "pass", setAt: 1 } },
     };
-    const view = renderPage();
+    const view = await renderPage();
     expect(screen.getByTestId("manifest-header")).toHaveTextContent("Manifest");
     expect(screen.getByTestId("next-button")).toBeDisabled();
 
@@ -212,7 +208,7 @@ describe("ManifestPage", () => {
       [reviewerTwo]: { "sub-01_01": { status: "pass", setAt: 1 } },
     };
 
-    renderPage();
+    await renderPage();
 
     expect(screen.getAllByTestId(/^manifest-step-/)).toHaveLength(2);
     expect(screen.queryByTestId("manifest-step-resolution")).not.toBeInTheDocument();
@@ -239,7 +235,7 @@ describe("ManifestPage", () => {
       [reviewerTwo]: { "sub-01_01": { status: "fail", reason: "motion", setAt: 1 } },
     };
 
-    renderPage();
+    await renderPage();
 
     expect(screen.getAllByTestId(/^manifest-step-/)).toHaveLength(3);
     expect(screen.getByTestId("manifest-step-resolution")).toHaveTextContent(
@@ -249,7 +245,7 @@ describe("ManifestPage", () => {
     expect(mockSetStep).toHaveBeenCalledWith(1);
   });
 
-  it("returns Preview to Resolution when a current disagreement is introduced", () => {
+  it("returns Preview to Resolution when a current disagreement is introduced", async () => {
     const reviewerOne = "11111111-1111-4111-8111-111111111111";
     const reviewerTwo = "22222222-2222-4222-8222-222222222222";
     mockStep = 2;
@@ -262,14 +258,14 @@ describe("ManifestPage", () => {
       [reviewerTwo]: { "sub-01_01": { status: "fail", reason: "motion", setAt: 1 } },
     };
 
-    renderPage();
+    await renderPage();
 
     expect(screen.getByTestId("verdict-resolution")).toBeInTheDocument();
     expect(screen.queryByTestId("manifest-preview")).not.toBeInTheDocument();
     expect(screen.getByTestId("resolution-next-button")).toBeDisabled();
   });
 
-  it("blocks QC Next until every reviewer completes eligible rows and excludes No Info rows", () => {
+  it("blocks QC Next until every reviewer completes eligible rows and excludes No Info rows", async () => {
     const reviewerOne = "11111111-1111-4111-8111-111111111111";
     const reviewerTwo = "22222222-2222-4222-8222-222222222222";
     mockAvailableSubjects = [{ subjectSession: "sub-01_01" }, { subjectSession: "sub-02_01" }];
@@ -284,7 +280,7 @@ describe("ManifestPage", () => {
       [reviewerTwo]: {},
     };
 
-    const view = renderPage();
+    const view = await renderPage();
     expect(screen.getByTestId("next-button")).toBeDisabled();
 
     mockProjectState.project.uiState.manifest.verdicts = {
@@ -299,7 +295,7 @@ describe("ManifestPage", () => {
     expect(screen.getByTestId("next-button")).toBeEnabled();
   });
 
-  it("passes registered reviewer IDs to every panel including the sole reviewer", () => {
+  it("passes registered reviewer IDs to every panel including the sole reviewer", async () => {
     const reviewerOne = "11111111-1111-4111-8111-111111111111";
     const reviewerTwo = "22222222-2222-4222-8222-222222222222";
     (mockProjectState.project.uiState.manifest as any).reviewers = [
@@ -310,19 +306,19 @@ describe("ManifestPage", () => {
       [reviewerOne]: { "sub-01_01": { status: "pass", setAt: 1 } },
       [reviewerTwo]: { "sub-01_01": { status: "fail", reason: "motion", setAt: 1 } },
     };
-    renderPage();
+    await renderPage();
     expect(renderedReviewerIds).toEqual([reviewerOne, reviewerTwo]);
 
     cleanup();
     renderedReviewerIds = [];
     mockProjectState.project.uiState.manifest.reviewers =
       projectFixture().document.uiState.manifest.reviewers;
-    renderPage();
+    await renderPage();
     expect(renderedReviewerIds).toEqual([reviewerOne]);
   });
 
-  it("keeps one page-owned Next button in each QC flow", () => {
-    renderPage();
+  it("keeps one page-owned Next button in each QC flow", async () => {
+    await renderPage();
     expect(screen.getAllByRole("button", { name: "Next" })).toHaveLength(1);
   });
 
@@ -339,7 +335,7 @@ describe("ManifestPage", () => {
       [reviewerOne]: { "sub-01_01": { status: "pass", setAt: 1 } },
       [reviewerTwo]: { "sub-01_01": { status: "fail", reason: "motion", setAt: 1 } },
     };
-    renderPage();
+    await renderPage();
 
     expect(screen.getByTestId("resolution-next-button")).toBeDisabled();
     await user.click(screen.getByTestId("resolution-back-button"));
@@ -349,7 +345,7 @@ describe("ManifestPage", () => {
     mockProjectState.project.uiState.manifest.resolvedVerdicts = {
       "sub-01_01": { status: "pass", setAt: 1 },
     };
-    renderPage();
+    await renderPage();
 
     const next = screen.getByTestId("resolution-next-button");
     expect(next).toBeEnabled();
@@ -357,7 +353,7 @@ describe("ManifestPage", () => {
     expect(mockSetStep).toHaveBeenCalledWith(2);
   });
 
-  it("does not let stale resolutions satisfy a newly introduced disagreement", () => {
+  it("does not let stale resolutions satisfy a newly introduced disagreement", async () => {
     const reviewerOne = "11111111-1111-4111-8111-111111111111";
     const reviewerTwo = "22222222-2222-4222-8222-222222222222";
     mockStep = 1;
@@ -374,7 +370,7 @@ describe("ManifestPage", () => {
     mockProjectState.project.uiState.manifest.resolvedVerdicts = {
       "sub-old_01": { status: "pass", setAt: 1 },
     };
-    renderPage();
+    await renderPage();
     expect(screen.getByTestId("resolution-next-button")).toBeDisabled();
   });
 });

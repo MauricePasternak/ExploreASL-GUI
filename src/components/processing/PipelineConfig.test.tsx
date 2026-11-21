@@ -141,9 +141,16 @@ describe("PipelineConfig", () => {
       mockSetConfig.mockClear();
     });
 
-    it("renders rerun BIDS2Legacy checkbox", () => {
+    it("reveals the rebuild checkbox when Source file changes is expanded", () => {
       renderConfig();
-      expect(screen.getByLabelText("Rebuild converted data from source files")).toBeInTheDocument();
+      const checkbox = screen.getByLabelText("Rebuild converted data from source files");
+      const toggle = screen.getByTestId("processing-resync-toggle");
+      expect(toggle).toHaveTextContent("Source file changes");
+      expect(checkbox).not.toBeVisible();
+      fireEvent.click(toggle);
+      expect(checkbox).toBeVisible();
+      fireEvent.click(toggle);
+      expect(checkbox).not.toBeVisible();
     });
 
     it("calls setConfig when checkbox is clicked", () => {

@@ -11,6 +11,8 @@ import { deriveDisagreements, useManifestStore } from "../stores/manifestStore";
 import { useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
 import type { Reviewer } from "../schemas/project";
+import type { SubjectInfo } from "../schemas/processingSchemas";
+import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
 import "../components/manifest/Manifest.css";
 
 const EMPTY_REVIEWERS: Reviewer[] = [];
@@ -47,7 +49,10 @@ function ManifestPageContent() {
     notes: new Map(),
   }));
   const resolutionDraftState = useState<ResolutionDrafts>(() => ({ pendingFails: {}, notes: {} }));
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
+  const [availableSubjects, setRoster] = useState<SubjectInfo[]>([]);
+  const [rosterError, setRosterError] = useState(false);
+  const [evidenceReady, setEvidenceReady] = useState(false);
+  const [statusesReady, setStatusesReady] = useState(false);
   const eligibleSubjectSessions = useMemo(
     () =>
       availableSubjects
@@ -115,7 +120,8 @@ function ManifestPageContent() {
   const hasPendingQcFails = reviewers.some(({ id }) => qcDraftState[0].pendingFails.get(id)?.size);
   const hasPendingQcNotes = reviewers.some(({ id }) => qcDraftState[0].notes.get(id)?.size);
   const hasQcDrafts = hasPendingQcFails || hasPendingQcNotes;
-  const qcNextReady = qcLoaded && allReviewersReady && !hasQcReviewDrafts && !hasQcDrafts;
+  const qcNextReady =
+    evidenceReady && qcLoaded && allReviewersReady && !hasQcReviewDrafts && !hasQcDrafts;
   const hasResolutionStep = multiReviewer && disagreements.length > 0;
   const resolutionsReady =
     areDisagreementsResolved(disagreements, resolvedVerdicts) &&
@@ -123,8 +129,11 @@ function ManifestPageContent() {
     !Object.keys(resolutionDraftState[0].pendingFails).length &&
     !Object.keys(resolutionDraftState[0].notes).length;
   const previewStep = hasResolutionStep ? 2 : 1;
-  const activeStep =
-    hasResolutionStep && step === 2 && !resolutionsReady ? 1 : Math.min(step, previewStep);
+  const activeStep = !allReviewersReady
+    ? 0
+    : hasResolutionStep && step === 2 && !resolutionsReady
+      ? 1
+      : Math.min(step, previewStep);
 
   const setDraftError = useProjectStore((s) => s.setDraftError);
   const qcDraftError = hasPendingQcFails
@@ -150,22 +159,62 @@ function ManifestPageContent() {
     [setDraftError],
   );
 
-  // Trigger loading and mtime/staleness recomputation
+  // One visit owns discovery and every child response, including same-project re-entry.
   useEffect(() => {
-    if (projectRoot) {
-      loadQcData(projectRoot);
-      loadDataPar(projectRoot);
-
-      useProcessingStore.getState().scanAvailableSubjects().catch(console.error);
-      useProcessingStore.getState().loadLockFileStatus().catch(console.error);
-    }
-  }, [projectRoot, loadQcData, loadDataPar]);
-
-  useEffect(() => {
-    if (projectRoot) {
-      loadPriorModulesMtimes();
-    }
-  }, [projectRoot, loadPriorModulesMtimes]);
+    let active = true;
+    const lease = captureProjectLease();
+    const isCurrent = () => active && (!lease || isCurrentProjectLease(lease));
+    void (async () => {
+      // StrictMode's discarded setup must not start native work.
+      await Promise.resolve();
+      if (!projectRoot || !isCurrent()) return;
+      useManifestStore.setState({
+        qcData: null,
+        qcLoaded: false,
+        qcLoading: false,
+        priorModulesMtimes: {},
+        staleVerdicts: {},
+      });
+      void loadDataPar(projectRoot, isCurrent);
+      void useProcessingStore
+        .getState()
+        .loadLockFileStatus(isCurrent)
+        .then((loaded) => {
+          if (isCurrent()) setStatusesReady(loaded);
+        })
+        .catch((error) => {
+          if (isCurrent()) console.error(error);
+        });
+      try {
+        const subjects = await useProcessingStore.getState().scanAvailableSubjects(isCurrent);
+        if (!isCurrent()) return;
+        if (subjects === null) throw new Error("Subject discovery was invalidated");
+        setRoster(subjects);
+        const ids = subjects.map(({ subjectSession }) => subjectSession);
+        void loadPriorModulesMtimes(ids, isCurrent);
+        await loadQcData(projectRoot, ids, isCurrent);
+        if (!isCurrent()) return;
+        const current = useProjectStore.getState().project?.uiState?.manifest;
+        const data = useManifestStore.getState().qcData;
+        const eligible = ids.filter((id) => !data || id in data);
+        if (
+          current?.reviewers.some((reviewer) =>
+            eligible.some((id) => !current.verdicts?.[reviewer.id]?.[id]),
+          )
+        ) {
+          setStep(0);
+        }
+        setEvidenceReady(true);
+      } catch (error) {
+        if (!isCurrent()) return;
+        console.warn("[ManifestPage] failed to discover subjects", error);
+        setRosterError(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [projectRoot, loadQcData, loadDataPar, loadPriorModulesMtimes, setStep]);
 
   useEffect(() => {
     computeStaleVerdicts();
@@ -218,7 +267,11 @@ function ManifestPageContent() {
         />
       </Stepper>
 
-      {!qcLoaded ? (
+      {rosterError ? (
+        <Alert color="red" title="Subject roster unavailable" data-testid="manifest-qc-load-notice">
+          Subjects could not be discovered. Existing decisions remain stored.
+        </Alert>
+      ) : !evidenceReady ? (
         <Alert color="blue" title="Loading QC evidence" data-testid="manifest-qc-load-notice">
           Existing decisions remain stored. Continue after loading finishes.
         </Alert>
@@ -229,13 +282,26 @@ function ManifestPageContent() {
         </Alert>
       ) : null}
 
-      {activeStep === 0 ? (
+      {!evidenceReady ? (
+        <Group justify="flex-end" data-testid="manifest-qc-footer">
+          <Button data-testid="next-button" disabled>
+            Next
+          </Button>
+        </Group>
+      ) : activeStep === 0 ? (
         <Stack gap="md">
           <ReviewerTabs
             eligibleSubjectSessions={eligibleSubjectSessions}
             inventoryCount={availableSubjects.length}
           >
-            {(reviewerId) => <QcSelectionTable reviewerId={reviewerId} draftState={qcDraftState} />}
+            {(reviewerId) => (
+              <QcSelectionTable
+                availableSubjects={availableSubjects}
+                statusesReady={statusesReady}
+                reviewerId={reviewerId}
+                draftState={qcDraftState}
+              />
+            )}
           </ReviewerTabs>
           <Alert
             color={qcNextReady ? "blue" : "orange"}
@@ -320,7 +386,7 @@ function ManifestPageContent() {
               Back
             </Button>
           </Group>
-          <ManifestPreview />
+          <ManifestPreview availableSubjects={availableSubjects} />
         </Stack>
       ) : null}
     </Stack>

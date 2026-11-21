@@ -1,7 +1,7 @@
 import { Accordion, Box, Button, Code, Group, Stack, Table, Text, Title } from "@mantine/core";
 import { Fragment } from "react";
 import { useProjectStore } from "../../stores/projectStore";
-import { useProcessingStore } from "../../stores/processingStore";
+import type { SubjectInfo } from "../../schemas/processingSchemas";
 import { useManifestStore } from "../../stores/manifestStore";
 import { useGlobalStore } from "../../stores/globalStore";
 import {
@@ -152,9 +152,8 @@ function formatArrayParam(arr: unknown[]): string {
   return `[${shown.join(", ")}, … (+${remaining} more unique values)]`;
 }
 
-function useBuildManifestPayload(): ManifestPayload {
+function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayload {
   const project = useProjectStore((s) => s.project);
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
   const qcData = useManifestStore((s) => s.qcData);
   const qcLoaded = useManifestStore((s) => s.qcLoaded);
   const dataPar = useManifestStore((s) => s.dataPar);
@@ -398,13 +397,17 @@ function useBuildManifestPayload(): ManifestPayload {
   };
 }
 
-export default function ManifestPreview() {
-  const payload = useBuildManifestPayload();
+export default function ManifestPreview({
+  availableSubjects,
+}: {
+  availableSubjects: SubjectInfo[];
+}) {
+  const payload = useBuildManifestPayload(availableSubjects);
   const project = useProjectStore((s) => s.project);
   const reviewers = project?.uiState?.manifest?.reviewers as Reviewer[] | undefined;
   const rawVerdicts = project?.uiState?.manifest?.verdicts;
   const exportDisabled = !hasVerdictEntries(reviewers, rawVerdicts);
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
+  const qcData = useManifestStore((s) => s.qcData);
   const participantCount = new Set(
     availableSubjects.map((subject) => subject.subject.replace(/^sub-/, "")),
   ).size;
@@ -423,12 +426,10 @@ export default function ManifestPreview() {
           ? renderHtml(payload)
           : generateVerdictsCsv({
               reviewers: reviewers ?? [],
-              subjectSessions: useProcessingStore
-                .getState()
-                .availableSubjects.map((subject) => subject.subjectSession),
+              subjectSessions: availableSubjects.map((subject) => subject.subjectSession),
               verdicts: rawVerdicts ?? {},
               resolvedVerdicts: project?.uiState?.manifest?.resolvedVerdicts,
-              qcMetrics: useManifestStore.getState().qcData ?? undefined,
+              qcMetrics: qcData ?? undefined,
               agreement: payload.agreement
                 ? {
                     numberOfReviewers: payload.agreement.numberOfReviewers,

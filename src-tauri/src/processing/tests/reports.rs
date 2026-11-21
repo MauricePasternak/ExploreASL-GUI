@@ -1,5 +1,6 @@
 use crate::processing::reports::*;
 use std::fs;
+use tauri::async_runtime::block_on;
 
 #[test]
 fn test_list_subject_reports_and_read_report_image() {
@@ -55,7 +56,7 @@ fn test_list_subject_reports_and_read_report_image() {
     )
     .unwrap();
 
-    let list = list_subject_reports(root.to_string_lossy().to_string())
+    let list = block_on(list_subject_reports(root.to_string_lossy().to_string()))
         .expect("list_subject_reports should succeed");
 
     assert_eq!(list.len(), 3);

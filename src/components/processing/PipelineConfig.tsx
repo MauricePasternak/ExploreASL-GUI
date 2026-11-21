@@ -180,7 +180,7 @@ export default function PipelineConfig() {
         </div>
 
         <details className="processing-resync" data-testid="processing-resync-details">
-          <summary>
+          <summary data-testid="processing-resync-toggle">
             Source file changes{config.rerunBids2Legacy ? " · Rebuild enabled" : ""}
           </summary>
           <Group gap="xs" align="flex-start" mt="xs" wrap="nowrap">

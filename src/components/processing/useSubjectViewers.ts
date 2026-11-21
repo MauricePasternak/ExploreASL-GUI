@@ -9,8 +9,19 @@ import { fetchSubjectReports } from "../../lib/reportViewer";
 
 type SubjectModule = "structural" | "asl";
 
+export interface SubjectViewerInventory {
+  logFiles: LogFileInfo[] | null;
+  reports: Set<string> | null;
+  logError?: boolean;
+  reportError?: boolean;
+}
+
 /** Caller-local discovery and modal state; QC also refreshes after phase changes. */
-export function useSubjectViewers(projectRoot: string | undefined, processingPhase?: string) {
+export function useSubjectViewers(
+  projectRoot: string | undefined,
+  processingPhase?: string,
+  inventory?: SubjectViewerInventory,
+) {
   const [logFiles, setLogFiles] = useState<LogFileInfo[]>([]);
   const [modalOpened, setModalOpened] = useState(false);
   const [modalModule, setModalModule] = useState<SubjectModule>("structural");
@@ -18,24 +29,24 @@ export function useSubjectViewers(projectRoot: string | undefined, processingPha
   const [modalContent, setModalContent] = useState<LogContent | null>(null);
   const [modalLoading, setModalLoading] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [existingReports, setExistingReports] = useState<Set<string>>(new Set());
+  const [discoveredReports, setExistingReports] = useState<Set<string>>(new Set());
   const [reportModalOpened, setReportModalOpened] = useState(false);
   const [reportModalModule, setReportModalModule] = useState<SubjectModule>("structural");
   const [reportModalSubjectSession, setReportModalSubjectSession] = useState("");
   const [reportModalRuns, setReportModalRuns] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!projectRoot) return;
+    if (!projectRoot || inventory) return;
     fetchModuleLogs(projectRoot)
       .then(setLogFiles)
       .catch((err) => {
         console.warn("Failed to fetch module logs:", err);
         setLogFiles([]);
       });
-  }, [projectRoot, processingPhase]);
+  }, [projectRoot, processingPhase, inventory]);
 
   useEffect(() => {
-    if (!projectRoot) return;
+    if (!projectRoot || inventory) return;
     fetchSubjectReports(projectRoot)
       .then((reports) => {
         setExistingReports(new Set(reports.map((r) => `${r.subjectSession}:${r.module}`)));
@@ -44,14 +55,15 @@ export function useSubjectViewers(projectRoot: string | undefined, processingPha
         console.error("Failed to fetch reports list:", err);
         setExistingReports(new Set());
       });
-  }, [projectRoot, processingPhase]);
+  }, [projectRoot, processingPhase, inventory]);
 
+  const files = inventory ? inventory.logFiles : logFiles;
   const { structural: structuralLogInfo, asl: aslLogInfo } = useMemo(() => {
     const indexes = {
       structural: new Map<string, LogFileInfo[]>(),
       asl: new Map<string, LogFileInfo[]>(),
     };
-    for (const file of logFiles) {
+    for (const file of files ?? []) {
       if (file.module !== "structural" && file.module !== "asl") continue;
       const index = indexes[file.module];
       const files = index.get(file.subjectSession) ?? [];
@@ -59,7 +71,7 @@ export function useSubjectViewers(projectRoot: string | undefined, processingPha
       index.set(file.subjectSession, files);
     }
     return indexes;
-  }, [logFiles]);
+  }, [files]);
 
   const handleViewLog = useCallback(
     async (subjectSession: string, module: SubjectModule) => {
@@ -107,7 +119,7 @@ export function useSubjectViewers(projectRoot: string | undefined, processingPha
   return {
     structuralLogInfo,
     aslLogInfo,
-    existingReports,
+    existingReports: inventory ? (inventory.reports ?? new Set<string>()) : discoveredReports,
     handleViewLog,
     openReport,
     logModal: {

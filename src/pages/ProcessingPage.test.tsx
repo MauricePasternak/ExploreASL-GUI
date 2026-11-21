@@ -47,17 +47,28 @@ vi.mock("../stores/projectStore", () => ({
 }));
 
 vi.mock("../stores/globalStore", () => ({
-  useGlobalStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
+  useGlobalStore: (selector?: (state: Record<string, unknown>) => unknown) => {
+    const state = {
       settings: mockSettings,
       profileValidationState: mockValidationState,
       getProfileById: mockGetProfileById,
       hasValidProfile: mockHasValidProfile,
-    }),
+    };
+    return selector ? selector(state) : state;
+  },
 }));
 
 vi.mock("../hooks/useProcessingSync", () => ({
-  useProcessingSync: vi.fn(),
+  useProcessingSync: () => ({
+    subjects: useProcessingStore.getState().availableSubjects,
+    statuses: useProcessingStore.getState().subjectStatuses,
+    logFiles: evidence.logs,
+    reports: new Set(evidence.reports.map((r) => `${r.subjectSession}:${r.module}`)),
+    verified: true,
+    error: null,
+    isCurrent: () => true,
+    retry: vi.fn(),
+  }),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({

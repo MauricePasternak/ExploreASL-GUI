@@ -37,6 +37,7 @@ import { StatusIcon } from "../processing/SubjectSelection";
 import { indexSubjectStatuses } from "../processing/subjectStatusIndex";
 import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
 import QcMetricsPopover from "./QcMetricsPopover";
+import type { SubjectInfo } from "../../schemas/processingSchemas";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -61,6 +62,8 @@ interface QcRow {
 }
 
 interface QcSelectionTableProps {
+  availableSubjects: SubjectInfo[];
+  statusesReady: boolean;
   reviewerId?: string;
   draftState: [QcSelectionDrafts, Dispatch<SetStateAction<QcSelectionDrafts>>];
 }
@@ -109,8 +112,12 @@ const FILTER_OPTIONS: { label: string; value: FilterValue }[] = [
 // Component
 // ---------------------------------------------------------------------------
 
-export default function QcSelectionTable({ reviewerId, draftState }: QcSelectionTableProps) {
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
+export default function QcSelectionTable({
+  availableSubjects,
+  statusesReady,
+  reviewerId,
+  draftState,
+}: QcSelectionTableProps) {
   const subjectStatuses = useProcessingStore((s) => s.subjectStatuses);
   const processingPhase = useProcessingStore((s) => s.processingPhase);
   const mappingState = useProjectStore((s) => s.project?.mappingState);
@@ -230,7 +237,10 @@ export default function QcSelectionTable({ reviewerId, draftState }: QcSelection
     return map;
   }, [mappingState]);
 
-  const statusIndex = useMemo(() => indexSubjectStatuses(subjectStatuses), [subjectStatuses]);
+  const statusIndex = useMemo(
+    () => indexSubjectStatuses(statusesReady ? subjectStatuses : []),
+    [subjectStatuses, statusesReady],
+  );
 
   const handleVerdictChange = useCallback(
     (subjectSession: string, value: string) => {
@@ -708,6 +718,7 @@ export default function QcSelectionTable({ reviewerId, draftState }: QcSelection
             size="sm"
             variant="default"
             onClick={handleBulkMarkPass}
+            disabled={!statusesReady}
             data-testid="bulk-mark-pass"
           >
             Mark all complete→Pass

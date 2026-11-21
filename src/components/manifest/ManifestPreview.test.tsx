@@ -7,7 +7,6 @@ import { exists, writeTextFile } from "@tauri-apps/plugin-fs";
 
 import ManifestPreview from "./ManifestPreview";
 import { useProjectStore } from "../../stores/projectStore";
-import { useProcessingStore } from "../../stores/processingStore";
 import { useManifestStore } from "../../stores/manifestStore";
 import { useGlobalStore } from "../../stores/globalStore";
 import type { SubjectInfo } from "../../schemas/processingSchemas";
@@ -150,17 +149,13 @@ function buildProjectState() {
 }
 
 function renderPreview() {
-  useProcessingStore.setState({
-    availableSubjects: mockAvailableSubjects,
-    subjectStatuses: [],
-  });
   useProjectStore.setState({
     project: buildProjectState() as any,
     loaded: true,
   });
   return render(
     <MantineProvider env="test">
-      <ManifestPreview />
+      <ManifestPreview availableSubjects={mockAvailableSubjects} />
     </MantineProvider>,
   );
 }
@@ -175,7 +170,6 @@ afterEach(() => {
   mockResolvedVerdicts = undefined;
   mockVersions = {};
   useProjectStore.setState({ project: null, isDirty: false, loaded: false });
-  useProcessingStore.setState({ availableSubjects: [], subjectStatuses: [] });
   useManifestStore.setState({ qcData: null, qcLoaded: false, dataPar: null });
   useGlobalStore.setState(useGlobalStore.getInitialState());
 });
@@ -579,7 +573,7 @@ describe("ManifestPreview", () => {
 
     rerender(
       <MantineProvider env="test">
-        <ManifestPreview />
+        <ManifestPreview availableSubjects={mockAvailableSubjects} />
       </MantineProvider>,
     );
 
@@ -589,11 +583,10 @@ describe("ManifestPreview", () => {
   // Empty state — no data at all
   it("renders without crashing when project has no data", () => {
     useProjectStore.setState({ project: null, loaded: false });
-    useProcessingStore.setState({ availableSubjects: [], subjectStatuses: [] });
 
     render(
       <MantineProvider env="test">
-        <ManifestPreview />
+        <ManifestPreview availableSubjects={mockAvailableSubjects} />
       </MantineProvider>,
     );
 
@@ -721,11 +714,10 @@ describe("ManifestPreview", () => {
   // 14.5b — export buttons disabled when project is null
   it("export buttons disabled when project is null", () => {
     useProjectStore.setState({ project: null, loaded: false });
-    useProcessingStore.setState({ availableSubjects: [], subjectStatuses: [] });
 
     render(
       <MantineProvider env="test">
-        <ManifestPreview />
+        <ManifestPreview availableSubjects={mockAvailableSubjects} />
       </MantineProvider>,
     );
 

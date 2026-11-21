@@ -6,7 +6,16 @@ use std::path::PathBuf;
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_subjects(
+pub async fn list_subjects(
+    project_root: String,
+    data_source: Option<String>,
+) -> Result<Vec<SubjectInfo>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || list_subjects_impl(project_root, data_source))
+        .await
+        .map_err(|error| CommandError::from(anyhow::Error::from(error)))?
+}
+
+pub(crate) fn list_subjects_impl(
     project_root: String,
     data_source: Option<String>,
 ) -> Result<Vec<SubjectInfo>, CommandError> {

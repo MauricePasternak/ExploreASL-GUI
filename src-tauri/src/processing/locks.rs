@@ -3,7 +3,7 @@ use super::completion::{
     get_asl_completion_time, get_population_completion_time, get_structural_completion_time,
 };
 use super::identifiers::normalize_asl_run_id;
-use super::logs::find_asl_runs_from_logs;
+use super::logs::index_asl_runs_from_logs;
 use super::types::{LockCreated, ParsedLockComponents, StatusFileCreated, SubjectModuleStatus};
 use crate::error::{CommandError, IntoCommandResult};
 use crate::tracing::CommandTrace;
@@ -13,8 +13,14 @@ use walkdir::WalkDir;
 
 #[tauri::command]
 #[specta::specta]
-pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>, CommandError> {
-    read_lock_status_impl(project_root).into_command_result()
+pub async fn read_lock_status(
+    project_root: String,
+) -> Result<Vec<SubjectModuleStatus>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_lock_status_impl(project_root).into_command_result()
+    })
+    .await
+    .map_err(|error| CommandError::from(anyhow::Error::from(error)))?
 }
 
 fn read_lock_status_impl(project_root: String) -> AnyResult<Vec<SubjectModuleStatus>> {
@@ -77,6 +83,8 @@ fn read_lock_status_impl(project_root: String) -> AnyResult<Vec<SubjectModuleSta
         }
     }
 
+    let runs_from_logs = index_asl_runs_from_logs(&root, &subject_sessions);
+
     // Check ASL status for all subject sessions
     for subject_session in &subject_sessions {
         let structural_time = get_structural_completion_time(&root, subject_session);
@@ -122,13 +130,12 @@ fn read_lock_status_impl(project_root: String) -> AnyResult<Vec<SubjectModuleSta
         }
 
         // Discover runs from logs that might have been cleared
-        let runs_from_logs = find_asl_runs_from_logs(&root, subject_session);
-        for run in runs_from_logs {
-            if processed_runs.contains(&run) {
+        for run in runs_from_logs.get(subject_session).into_iter().flatten() {
+            if processed_runs.contains(run) {
                 continue;
             }
             if let Some(st) = structural_time
-                && let Some(at) = get_asl_completion_time(&root, subject_session, &run)
+                && let Some(at) = get_asl_completion_time(&root, subject_session, run)
                 && st > at
             {
                 let bids2legacy_exists = lock_root
@@ -138,7 +145,7 @@ fn read_lock_status_impl(project_root: String) -> AnyResult<Vec<SubjectModuleSta
                 statuses.push(SubjectModuleStatus {
                     subject_session: subject_session.clone(),
                     module_name: "xASL_module_ASL".to_string(),
-                    run: Some(run),
+                    run: Some(run.clone()),
                     status: "outdated".to_string(),
                     completed_steps: Vec::new(),
                     locked: false,
@@ -176,8 +183,7 @@ fn read_lock_status_impl(project_root: String) -> AnyResult<Vec<SubjectModuleSta
                 is_outdated = true;
                 break;
             }
-            let runs = find_asl_runs_from_logs(&root, ss);
-            let mut all_runs = runs;
+            let mut all_runs = runs_from_logs.get(ss).cloned().unwrap_or_default();
             let asl_subject_dir = lock_root.join("xASL_module_ASL").join(ss);
             if let Ok(entries) = std::fs::read_dir(&asl_subject_dir) {
                 for entry in entries.flatten() {

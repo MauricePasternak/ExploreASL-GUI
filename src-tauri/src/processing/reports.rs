@@ -8,7 +8,15 @@ use std::path::PathBuf;
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_subject_reports(project_root: String) -> Result<Vec<ReportFileInfo>, CommandError> {
+pub async fn list_subject_reports(
+    project_root: String,
+) -> Result<Vec<ReportFileInfo>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || list_subject_reports_impl(project_root))
+        .await
+        .map_err(|error| CommandError::from(anyhow::Error::from(error)))?
+}
+
+fn list_subject_reports_impl(project_root: String) -> Result<Vec<ReportFileInfo>, CommandError> {
     let trace = CommandTrace::new("list_subject_reports");
     trace.arg("project_root", &project_root);
 

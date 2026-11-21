@@ -1,6 +1,5 @@
-import { Alert, Badge, Divider, Paper, Stack, Text, Title } from "@mantine/core";
+import { Alert, Badge, Button, Divider, Paper, Stack, Text, Title } from "@mantine/core";
 import { IconBrain, IconInfoCircle } from "@tabler/icons-react";
-import { useState } from "react";
 import HeaderCard from "../components/common/HeaderCard";
 
 import ControlButtons from "../components/processing/ControlButtons";
@@ -8,20 +7,30 @@ import ExecutionDashboard from "../components/processing/ExecutionDashboard";
 import PipelineConfig from "../components/processing/PipelineConfig";
 import PopulationSection from "../components/processing/PopulationSection";
 import PreparingTransition from "../components/processing/PreparingTransition";
-import ProcessingStatusAlert, {
-  type PreflightResult,
-} from "../components/processing/ProcessingStatusAlert";
+import ProcessingStatusAlert from "../components/processing/ProcessingStatusAlert";
+import { getProcessingPreflight } from "../components/processing/ProcessingStatusAlert.helpers";
 import SubjectSelection from "../components/processing/SubjectSelection";
 import "../components/processing/Processing.css";
 import { useProcessingSync } from "../hooks/useProcessingSync";
 import { useProcessingStore } from "../stores/processingStore";
+import { useProjectStore } from "../stores/projectStore";
+import { useGlobalStore } from "../stores/globalStore";
+import { useProcessingEnvironment } from "../hooks/useProcessingEnvironment";
 
 export default function ProcessingPage() {
-  useProcessingSync();
+  const generation = useProjectStore((s) => s.project?.activationGeneration);
+  return <ProcessingPageContent key={generation} />;
+}
 
+function ProcessingPageContent() {
+  const discovery = useProcessingSync();
+  const project = useProjectStore((s) => s.project);
+  const global = useGlobalStore();
+  const { systemCores } = useProcessingEnvironment();
   const processingPhase = useProcessingStore((s) => s.processingPhase);
   const snapshot = useProcessingStore((s) => s.snapshot);
   const activeRunId = useProcessingStore((s) => s.activeRunId);
+  const previewSubjects = useProcessingStore((s) => s.availableSubjects);
   const reservedRun = snapshot?.runId === activeRunId ? snapshot : null;
   const isPreparing = processingPhase === "preparing";
   const hasActiveRun = ["preparing", "running", "finalizing", "cancelling"].includes(
@@ -34,8 +43,37 @@ export default function ProcessingPage() {
     processingPhase === "cancelled" ||
     processingPhase === "interrupted";
 
-  const [preflightResult, setPreflightResult] = useState<PreflightResult | null>(null);
-  const startDisabled = preflightResult?.ready !== true;
+  const preflightResult = getProcessingPreflight(
+    discovery.subjects ?? [],
+    discovery.statuses ?? [],
+    systemCores,
+    project,
+    global,
+  );
+  const startDisabled = !discovery.verified || preflightResult?.ready !== true;
+  const getStartAttempt = () => {
+    if (!discovery.verified || !discovery.isCurrent()) return null;
+    const subjects = discovery.subjects!;
+    const statuses = discovery.statuses!;
+    const signature = () => {
+      const current = useProjectStore.getState().project;
+      const config = current?.uiState.processing?.config;
+      const settings = useGlobalStore.getState();
+      return JSON.stringify([
+        config,
+        current?.dataPar,
+        current?.mappingState,
+        settings.getProfileById(config?.selectedProfileId ?? ""),
+        settings.profileValidationState[config?.selectedProfileId ?? ""],
+      ]);
+    };
+    const binding = signature();
+    const isCurrent = () =>
+      discovery.isCurrent() &&
+      signature() === binding &&
+      getProcessingPreflight(subjects, statuses, systemCores)?.ready === true;
+    return isCurrent() ? { subjects, statuses, isCurrent } : null;
+  };
   const activeMessage =
     processingPhase === "running"
       ? ["Processing is running"]
@@ -122,15 +160,54 @@ export default function ProcessingPage() {
                 </Text>
               </Stack>
             )}
-            {showConfig && <ProcessingStatusAlert onResult={setPreflightResult} />}
+            {showConfig && (
+              <ProcessingStatusAlert result={discovery.verified ? preflightResult : null} />
+            )}
             <div className="processing-run-controls" data-testid="processing-run-controls">
-              <ControlButtons startDisabled={startDisabled} />
+              <ControlButtons startDisabled={startDisabled} getStartAttempt={getStartAttempt} />
             </div>
           </Stack>
         </Paper>
 
         <Stack gap="md" className="processing-main" data-testid="processing-main">
-          {showConfig && <SubjectSelection />}
+          {showConfig && (
+            <>
+              {!discovery.verified && (
+                <Alert color={discovery.error ? "red" : "blue"} data-testid="processing-discovery">
+                  {discovery.error ??
+                    (discovery.subjects
+                      ? "Checking historical status…"
+                      : "Checking subject/session roster…")}
+                  {discovery.error && (
+                    <Button onClick={discovery.retry} data-testid="processing-discovery-retry">
+                      Retry
+                    </Button>
+                  )}
+                </Alert>
+              )}
+              {discovery.subjects?.length === 0 && !discovery.error && (
+                <Text data-testid="processing-empty-roster">No subject/sessions found.</Text>
+              )}
+              {discovery.subjects === null && previewSubjects.length > 0 && (
+                <Text data-testid="processing-roster-preview">
+                  Unverified preview — waiting for a fresh roster.
+                </Text>
+              )}
+              <SubjectSelection
+                availableSubjects={discovery.subjects ?? previewSubjects}
+                subjectStatuses={discovery.statuses ?? []}
+                selectionDisabled={discovery.subjects === null}
+                historyState={
+                  discovery.statuses !== null
+                    ? "ready"
+                    : discovery.error
+                      ? "unavailable"
+                      : "checking"
+                }
+                inventory={discovery}
+              />
+            </>
+          )}
           {isPreparing && <PreparingTransition />}
           {activeMessage && (
             <Alert
@@ -146,7 +223,15 @@ export default function ProcessingPage() {
         </Stack>
       </div>
 
-      {showConfig && <PopulationSection />}
+      {showConfig && (
+        <PopulationSection
+          availableSubjects={discovery.subjects ?? []}
+          subjectStatuses={discovery.statuses ?? []}
+          logFiles={discovery.logFiles}
+          logError={discovery.logError}
+          checking={!discovery.verified}
+        />
+      )}
     </Stack>
   );
 }

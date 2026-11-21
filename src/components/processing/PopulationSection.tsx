@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Badge, Button, Card, Checkbox, Group, Stack, Text, Tooltip } from "@mantine/core";
 import {
   IconBook,
@@ -13,7 +13,7 @@ import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import type { SubjectModuleStatus } from "../../schemas/processingSchemas";
 import type { LogFileInfo, LogContent } from "../../lib/logViewer";
-import { fetchModuleLogs, fetchLogContent } from "../../lib/logViewer";
+import { fetchLogContent } from "../../lib/logViewer";
 import { ATLAS_DISPLAY_LABELS } from "../../lib/dataParFieldMetadata";
 import LogViewerModal from "./LogViewerModal";
 
@@ -21,21 +21,19 @@ function countEligibleSubjects(
   availableSubjects: { subjectSession: string }[],
   subjectStatuses: SubjectModuleStatus[],
 ): number {
+  const structuralComplete = new Set<string>();
+  const aslEligible = new Set<string>();
+  for (const status of subjectStatuses) {
+    if (status.module === "structural" && status.status === "complete") {
+      structuralComplete.add(status.subjectSession);
+    }
+    if (status.module === "asl" && (status.status === "complete" || status.status === "outdated")) {
+      aslEligible.add(status.subjectSession);
+    }
+  }
   const eligible = new Set<string>();
   for (const subj of availableSubjects) {
-    const hasStructural = subjectStatuses.some(
-      (s) =>
-        s.subjectSession === subj.subjectSession &&
-        s.module === "structural" &&
-        s.status === "complete",
-    );
-    const hasAsl = subjectStatuses.some(
-      (s) =>
-        s.subjectSession === subj.subjectSession &&
-        s.module === "asl" &&
-        (s.status === "complete" || s.status === "outdated"),
-    );
-    if (hasStructural && hasAsl) {
+    if (structuralComplete.has(subj.subjectSession) && aslEligible.has(subj.subjectSession)) {
       eligible.add(subj.subjectSession);
     }
   }
@@ -106,11 +104,21 @@ function PopulationStatusIcon({
   }
 }
 
-export default function PopulationSection() {
+export default function PopulationSection({
+  availableSubjects,
+  subjectStatuses,
+  logFiles,
+  checking = false,
+  logError = false,
+}: {
+  availableSubjects: { subjectSession: string }[];
+  subjectStatuses: SubjectModuleStatus[];
+  logFiles: LogFileInfo[] | null;
+  checking?: boolean;
+  logError?: boolean;
+}) {
   const config = useProjectStore((s) => s.project?.uiState.processing?.config);
   const setConfig = useProcessingStore((s) => s.setConfig);
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
-  const subjectStatuses = useProcessingStore((s) => s.subjectStatuses);
   const processingPhase = useProcessingStore((s) => s.processingPhase);
   const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
   const atlases = useProjectStore((state) => state.project?.dataPar.Atlases);
@@ -128,7 +136,7 @@ export default function PopulationSection() {
   const totalCount = availableSubjects.length;
   const hasEligible = eligibleCount > 0;
 
-  const checkboxDisabled = subjectModuleSelected || !hasEligible;
+  const checkboxDisabled = checking || subjectModuleSelected || !hasEligible;
 
   const popDisplayStatus: PopulationDisplayStatus = useMemo(() => {
     const entry = subjectStatuses.find((s) => s.module === "population");
@@ -153,37 +161,22 @@ export default function PopulationSection() {
   }, [subjectModuleSelected, hasEligible]);
 
   const handleToggle = useCallback(() => {
-    if (!config) return;
+    if (!config || checkboxDisabled) return;
     void setConfig((current) => ({
       ...current!,
       modules: current!.modules.includes("population") ? [] : ["population"],
     })).catch(() => undefined);
-  }, [config, setConfig]);
+  }, [config, setConfig, checkboxDisabled]);
 
   // Log viewing logic
-  const [logs, setLogs] = useState<LogFileInfo[]>([]);
+  const logs = useMemo(
+    () => (logFiles ?? []).filter((file) => file.module === "population"),
+    [logFiles],
+  );
   const [modalOpened, setModalOpened] = useState(false);
   const [modalContent, setModalContent] = useState<LogContent | null>(null);
   const [modalLoading, setModalLoading] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
-
-  const loadLogs = useCallback(() => {
-    if (!projectRoot) return;
-    fetchModuleLogs(projectRoot)
-      .then((files) => {
-        const popLogs = files.filter((f) => f.module === "population");
-        setLogs(popLogs);
-      })
-      .catch((err) => {
-        console.warn("[PopulationSection] Failed to fetch module logs:", err);
-        setLogs([]);
-      });
-  }, [projectRoot]);
-
-  // Load logs on mount, when project root changes, or when phase changes (e.g. processing ends)
-  useEffect(() => {
-    loadLogs();
-  }, [loadLogs, processingPhase]);
 
   const hasLog = logs.length > 0;
   const hasError = logs.some((l) => l.hasError);
@@ -234,12 +227,23 @@ export default function PopulationSection() {
               </Badge>
               <Group gap={4} align="center" data-testid="population-status-row">
                 <Text size="xs">Status:</Text>
-                <PopulationStatusIcon status={popDisplayStatus} processingPhase={processingPhase} />
+                {checking ? (
+                  <Text size="xs" data-testid="population-status-checking">
+                    Unverified
+                  </Text>
+                ) : (
+                  <PopulationStatusIcon
+                    status={popDisplayStatus}
+                    processingPhase={processingPhase}
+                  />
+                )}
               </Group>
             </Group>
 
             <Text size="sm" data-testid="population-eligibility">
-              {eligibleCount} of {totalCount} sessions ready (Structural and ASL complete)
+              {checking
+                ? "Eligibility unverified"
+                : `${eligibleCount} of ${totalCount} sessions ready (Structural and ASL complete)`}
             </Text>
           </Stack>
 
@@ -293,7 +297,11 @@ export default function PopulationSection() {
           <Text size="xs" c="dimmed">
             — Configured in Parameters
           </Text>
-          {!hasLog ? (
+          {logFiles === null ? (
+            <Text size="xs" c="dimmed" data-testid="population-logs-checking">
+              {logError ? "Logs unavailable" : "Checking logs…"}
+            </Text>
+          ) : !hasLog ? (
             <Text size="xs" c="dimmed" data-testid="population-no-logs">
               No Logs
             </Text>

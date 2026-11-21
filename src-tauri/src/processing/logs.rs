@@ -4,13 +4,18 @@ use super::types::LogFileInfo;
 use crate::error::{CommandError, IntoCommandResult};
 use crate::tracing::CommandTrace;
 use anyhow::{Context, Result as AnyResult, bail};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_module_logs(project_root: String) -> Result<Vec<LogFileInfo>, CommandError> {
-    list_module_logs_impl(project_root).into_command_result()
+pub async fn list_module_logs(project_root: String) -> Result<Vec<LogFileInfo>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_module_logs_impl(project_root).into_command_result()
+    })
+    .await
+    .map_err(|error| CommandError::from(anyhow::Error::from(error)))?
 }
 
 fn list_module_logs_impl(project_root: String) -> AnyResult<Vec<LogFileInfo>> {
@@ -101,32 +106,43 @@ pub(crate) fn check_log_for_error(path: &Path) -> bool {
         .any(|line| line.to_lowercase().contains("error") && !is_mutex_related_line(line))
 }
 
-pub(crate) fn find_asl_runs_from_logs(project_root: &Path, subject_session: &str) -> Vec<String> {
-    let mut runs = Vec::new();
-    let log_dirs = exploreasl_log_dirs(project_root);
-    let pattern = format!("xASL_module_ASL_{}_ASL_", subject_session);
-    for log_dir in log_dirs {
+pub(crate) fn index_asl_runs_from_logs(
+    project_root: &Path,
+    subject_sessions: &HashSet<String>,
+) -> HashMap<String, Vec<String>> {
+    let mut runs_by_session: HashMap<String, Vec<String>> = HashMap::new();
+    for log_dir in exploreasl_log_dirs(project_root) {
         if let Ok(entries) = std::fs::read_dir(log_dir) {
             for entry in entries.flatten() {
                 if let Ok(file_type) = entry.file_type()
                     && file_type.is_file()
                 {
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if name.starts_with(&pattern)
-                        && name.ends_with(".log")
-                        && let Some(run_part) = name.strip_prefix(&pattern)
-                        && let Some(run_str) = run_part.strip_suffix(".log")
+                    if let Some(candidate) = name
+                        .strip_prefix("xASL_module_ASL_")
+                        .and_then(|name| name.strip_suffix(".log"))
                     {
-                        let run = normalize_asl_run_id(run_str);
-                        if !runs.contains(&run) {
-                            runs.push(run);
+                        // Known session prefixes may overlap at `_ASL_ASL_`.
+                        for (offset, _) in candidate.match_indices('_') {
+                            let subject_session = &candidate[..offset];
+                            if subject_sessions.contains(subject_session)
+                                && let Some(run_str) = candidate[offset..].strip_prefix("_ASL_")
+                            {
+                                let run = normalize_asl_run_id(run_str);
+                                let runs = runs_by_session
+                                    .entry(subject_session.to_string())
+                                    .or_default();
+                                if !runs.contains(&run) {
+                                    runs.push(run);
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
-    runs
+    runs_by_session
 }
 
 pub(crate) fn exploreasl_log_dirs(project_root: &Path) -> Vec<PathBuf> {

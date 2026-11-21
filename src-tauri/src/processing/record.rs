@@ -862,9 +862,11 @@ pub(crate) fn admit(root: &Path, mut request: ProcessingRequest) -> Result<Proce
     if !matches!(data_source, "bids" | "dicom") {
         bail!("Invalid project data source");
     }
-    let inventory =
-        super::subjects::list_subjects(root.to_string_lossy().into(), Some(data_source.into()))
-            .map_err(anyhow::Error::msg)?;
+    let inventory = super::subjects::list_subjects_impl(
+        root.to_string_lossy().into(),
+        Some(data_source.into()),
+    )
+    .map_err(anyhow::Error::msg)?;
     let targets = expected_targets(&request, &inventory)?;
     let record = ProcessingRecord::new(root, request, targets)?;
     persist(&record, None)?;

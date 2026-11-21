@@ -219,7 +219,7 @@ describe("existing BIDS project repair and retry integration", () => {
 
     render(
       <MantineProvider env="test">
-        <ControlButtons />
+        <ControlButtons getStartAttempt={() => null} />
       </MantineProvider>,
     );
     await useProcessingStore

@@ -157,7 +157,12 @@ function TableHarness({ reviewerId }: { reviewerId?: string }) {
   }));
   return (
     <>
-      <QcSelectionTable reviewerId={reviewerId} draftState={draftState} />
+      <QcSelectionTable
+        availableSubjects={mockAvailableSubjects}
+        statusesReady
+        reviewerId={reviewerId}
+        draftState={draftState}
+      />
       <output data-testid="pending-qc-fails">
         {Array.from(draftState[0].pendingFails.values()).reduce(
           (count, slice) => count + slice.size,

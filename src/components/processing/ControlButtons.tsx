@@ -2,7 +2,7 @@ import { Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { memo, useCallback, useState } from "react";
 import { Virtuoso } from "react-virtuoso";
 
-import { useProcessingStore } from "../../stores/processingStore";
+import { useProcessingStore, type ProcessingStartAttempt } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
 import {
@@ -79,11 +79,13 @@ function ConfirmReprocessDialog({
 
 interface ControlButtonsProps {
   startDisabled?: boolean;
+  getStartAttempt: () => ProcessingStartAttempt | null;
 }
 
 const ControlButtons = memo(function ControlButtons({
   startDisabled = false,
-}: ControlButtonsProps = {}) {
+  getStartAttempt,
+}: ControlButtonsProps) {
   const phase = useProcessingStore((s) => s.processingPhase);
   const startProcessing = useProcessingStore((s) => s.startProcessing);
   const killProcessing = useProcessingStore((s) => s.killProcessing);
@@ -96,6 +98,7 @@ const ControlButtons = memo(function ControlButtons({
   const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath ?? null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reprocessEntries, setReprocessEntries] = useState<CompletedSubjectEntry[]>([]);
+  const [reprocessAttempt, setReprocessAttempt] = useState<ProcessingStartAttempt | null>(null);
   const [repairPlan, setRepairPlan] = useState<SetupPlan | null>(null);
   const [repairError, setRepairError] = useState<string | null>(null);
   const [repairLoading, setRepairLoading] = useState(false);
@@ -114,19 +117,21 @@ const ControlButtons = memo(function ControlButtons({
         return;
       }
       if (lease && !isCurrentProjectLease(lease)) return;
-      const { subjectStatuses } = useProcessingStore.getState();
+      const attempt = getStartAttempt();
+      if (!attempt) return;
       const config = useProjectStore.getState().project?.uiState.processing?.config;
       if (!config) return;
 
-      const completed = findCompletedSubjects(config.subjects, config.modules, subjectStatuses);
+      const completed = findCompletedSubjects(config.subjects, config.modules, attempt.statuses);
 
       if (completed.length > 0) {
         setReprocessEntries(completed);
+        setReprocessAttempt(attempt);
       } else {
-        void startProcessing().catch(() => undefined);
+        void startProcessing(attempt).catch(() => undefined);
       }
     }
-  }, [action, startProcessing]);
+  }, [action, startProcessing, getStartAttempt]);
 
   const handleConfirmKill = useCallback(() => {
     setConfirmOpen(false);
@@ -137,10 +142,16 @@ const ControlButtons = memo(function ControlButtons({
     setConfirmOpen(false);
   }, []);
 
-  const handleConfirmReprocess = useCallback(() => {
+  const handleConfirmReprocess = useCallback(async () => {
     setReprocessEntries([]);
-    void startProcessing().catch(() => undefined);
-  }, [startProcessing]);
+    try {
+      await useProjectStore.getState().flushEdits();
+      if (!reprocessAttempt?.isCurrent()) return;
+      await startProcessing(reprocessAttempt);
+    } catch {
+      // Edit and processing errors retain their existing owners.
+    }
+  }, [startProcessing, reprocessAttempt]);
 
   const handleCancelReprocess = useCallback(() => {
     setReprocessEntries([]);
@@ -193,7 +204,7 @@ const ControlButtons = memo(function ControlButtons({
             (action === "kill" &&
               ((availableAction !== "stop" && availableAction !== "retryCleanup") ||
                 actionPending)) ||
-            (isStartAction && (startDisabled || terminalRunId !== null))
+            (isStartAction && (startDisabled || actionPending || terminalRunId !== null))
           }
           data-testid={isStartAction ? "start-btn" : "stop-btn"}
         >

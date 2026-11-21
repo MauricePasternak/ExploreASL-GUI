@@ -32,6 +32,12 @@ import {
   registerProjectTask,
 } from "../lib/projectLifecycle";
 
+export interface ProcessingStartAttempt {
+  subjects: SubjectInfo[];
+  statuses: SubjectModuleStatus[];
+  isCurrent: () => boolean;
+}
+
 export interface ProcessingState {
   processingPhase: ProcessingPhase;
   availableSubjects: SubjectInfo[];
@@ -52,14 +58,14 @@ export interface ProcessingState {
   bindRunSnapshot: (snapshot: ProcessingRunSnapshot) => void;
   reconcileRunSnapshot: (snapshot: ProcessingRunSnapshot) => void;
   synchronizeProcessingRun: () => Promise<void>;
-  startProcessing: () => Promise<void>;
+  startProcessing: (attempt?: ProcessingStartAttempt) => Promise<void>;
   killProcessing: () => Promise<void>;
   confirmProcessingStopped: () => Promise<void>;
   updateSubjectStatus: (status: SubjectModuleStatus) => void;
   setPhase: (phase: ProcessingPhase) => void;
   setAvailableSubjects: (subjects: SubjectInfo[]) => void;
-  scanAvailableSubjects: () => Promise<void>;
-  loadLockFileStatus: () => Promise<void>;
+  scanAvailableSubjects: (isCurrent?: () => boolean) => Promise<SubjectInfo[] | null>;
+  loadLockFileStatus: (isCurrent: () => boolean) => Promise<boolean>;
   hydrateProcessing: () => void;
   resetProcessing: () => Promise<void>;
   clearBidsCompatibilityError: () => Promise<void>;
@@ -279,7 +285,7 @@ export const useProcessingStore = create<ProcessingState>((set) => {
         await projectProcessingSnapshot(active, lease);
       }),
 
-    startProcessing: () =>
+    startProcessing: (attempt) =>
       registerProjectTask(async () => {
         const lease = captureProjectLease();
         const state = useProcessingStore.getState();
@@ -295,6 +301,9 @@ export const useProcessingStore = create<ProcessingState>((set) => {
         try {
           await useProjectStore.getState().flushEdits();
           if (lease && !isCurrentProjectLease(lease)) return;
+          if (attempt && !attempt.isCurrent()) return;
+          const current = useProcessingStore.getState();
+          if (current.activeRunId || current.terminalRunId) return;
           context.operation = "validate_request";
           const config = useProjectStore.getState().project?.uiState.processing?.config;
           if (!config) throw new Error("No config set");
@@ -322,12 +331,15 @@ export const useProcessingStore = create<ProcessingState>((set) => {
             });
             return;
           }
+          const availableSubjectSessions = new Set(
+            (attempt?.subjects ?? current.availableSubjects).map((s) => s.subjectSession),
+          );
           for (const subject of config.subjects) {
             if (!/^sub-[^\s]+_[^_\s]+$/.test(subject))
               throw new Error(
                 `Subject session "${subject}" does not match BIDS syntax (sub-<subject>_<session>)`,
               );
-            if (!state.availableSubjects.some((s) => s.subjectSession === subject))
+            if (!availableSubjectSessions.has(subject))
               throw new Error(
                 `Selected subject session "${subject}" is not present in the project`,
               );
@@ -363,6 +375,9 @@ export const useProcessingStore = create<ProcessingState>((set) => {
           context.operation = "save_project";
           await useProjectStore.getState().saveProject();
           if (!isCurrentProjectLease(lease)) return;
+          if (attempt && !attempt.isCurrent()) return;
+          const afterSave = useProcessingStore.getState();
+          if (afterSave.activeRunId || afterSave.terminalRunId) return;
           context.operation = "reserve_processing_run";
           const reservation = await reserveProcessingRun(request, lease.rootPath);
           if (!isCurrentProjectLease(lease) || reservation.kind === "historical") return;
@@ -547,24 +562,42 @@ export const useProcessingStore = create<ProcessingState>((set) => {
       });
     },
 
-    scanAvailableSubjects: async () => {
+    scanAvailableSubjects: async (isCurrent = () => true) => {
       const lease = captureProjectLease();
+      const runId = useProcessingStore.getState().snapshot?.runId;
       const project = useProjectStore.getState().project;
       const projectRoot = project?.projectMeta.rootPath;
       if (!projectRoot) throw new Error("No project loaded");
       const subjects = await loadSubjects(projectRoot, project.projectMeta.dataSource);
-      if (lease && !isCurrentProjectLease(lease)) return;
-      useProcessingStore.getState().setAvailableSubjects(subjects);
+      if (
+        !isCurrent() ||
+        (lease && !isCurrentProjectLease(lease)) ||
+        useProcessingStore.getState().snapshot?.runId !== runId
+      )
+        return null;
+      const normalized = subjects.map((subject) => ({
+        ...subject,
+        aslRuns: (subject.aslRuns ?? []).map(normalizeAslRunId),
+      }));
+      set({ availableSubjects: normalized });
+      return normalized;
     },
 
-    loadLockFileStatus: async () => {
+    loadLockFileStatus: async (isCurrent) => {
       const lease = captureProjectLease();
+      const runId = useProcessingStore.getState().snapshot?.runId;
       const projectRoot = useProjectStore.getState().project?.projectMeta.rootPath;
       if (!projectRoot) throw new Error("No project loaded");
       const statuses = await loadLockStatus(projectRoot);
-      if ((lease && !isCurrentProjectLease(lease)) || useProcessingStore.getState().activeRunId)
-        return;
+      if (
+        !isCurrent() ||
+        (lease && !isCurrentProjectLease(lease)) ||
+        useProcessingStore.getState().activeRunId ||
+        useProcessingStore.getState().snapshot?.runId !== runId
+      )
+        return false;
       set({ subjectStatuses: statuses });
+      return true;
     },
 
     hydrateProcessing: () => set(createInitialProcessingState()),

@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectView } from "../schemas/project";
 import { projectFixture } from "../test/projectFixtures";
 import { PARAMETER_SWITCH_DEFAULTS } from "../generated/bindings";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen } from "@testing-library/react";
+import { createElement } from "react";
+import { renderWithMantine } from "../test/render";
+import ProcessingPage from "../pages/ProcessingPage";
 import { useProcessingSync } from "../hooks/useProcessingSync";
 import { DEFAULT_SETTINGS } from "../schemas/globalSettings";
 import { activateProjectLease, resetProjectLifecycleForTests } from "../lib/projectLifecycle";
@@ -41,6 +44,9 @@ import {
   setupProcessingListeners,
   stopProcessingPipeline,
 } from "../lib/processingEvents";
+import { fetchModuleLogs } from "../lib/logViewer";
+vi.mock("../lib/logViewer", () => ({ fetchModuleLogs: vi.fn().mockResolvedValue([]) }));
+vi.mock("../lib/reportViewer", () => ({ fetchSubjectReports: vi.fn().mockResolvedValue([]) }));
 
 const config = {
   subjects: ["sub-001_01"],
@@ -545,7 +551,19 @@ describe("processing store", () => {
         aslRuns: ["01"],
       },
     ]);
-    vi.mocked(loadLockStatus).mockResolvedValue([
+    let finishHistory!: (statuses: Awaited<ReturnType<typeof loadLockStatus>>) => void;
+    vi.mocked(loadLockStatus).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishHistory = resolve;
+      }),
+    );
+    vi.mocked(fetchModuleLogs).mockReturnValueOnce(new Promise(() => {}));
+    const edits = vi.spyOn(useProjectStore.getState(), "submitEdit");
+    const { result } = renderHook(useProcessingSync);
+    await vi.waitFor(() => expect(result.current.subjects?.[0].aslRuns).toEqual(["1"]));
+    expect(result.current.verified).toBe(false);
+    expect(result.current).toMatchObject({ statuses: null, logFiles: null, reports: null });
+    finishHistory([
       {
         subjectSession: "sub-001_01",
         module: "asl",
@@ -555,13 +573,48 @@ describe("processing store", () => {
         locked: true,
       },
     ]);
-    const edits = vi.spyOn(useProjectStore.getState(), "submitEdit");
-    renderHook(useProcessingSync);
-    await vi.waitFor(() => expect(useProcessingStore.getState().subjectStatuses).toHaveLength(1));
-    expect(useProcessingStore.getState().availableSubjects[0].aslRuns).toEqual(["1"]);
-    expect(useProcessingStore.getState().subjectStatuses[0].run).toBe("1");
+    await vi.waitFor(() => expect(result.current.verified).toBe(true));
+    expect(result.current.logFiles).toBeNull();
+    expect(result.current.statuses?.[0].run).toBe("1");
+    expect(fetchModuleLogs).toHaveBeenCalledOnce();
     expect(edits).not.toHaveBeenCalled();
     expect(useProjectStore.getState().saveProject).not.toHaveBeenCalled();
+  });
+  it("rejects page-bound confirmation when accepted selection changes during the final save flush", async () => {
+    useProjectStore.getState().project!.uiState.processing = { config: { ...config } };
+    const subjects = [
+      {
+        subjectSession: "sub-001_01",
+        subject: "001",
+        session: "01",
+        hasStructural: true,
+        hasASL: true,
+        aslRuns: [],
+      },
+    ];
+    vi.mocked(loadSubjects).mockResolvedValue(subjects);
+    vi.mocked(loadLockStatus).mockResolvedValue([
+      {
+        subjectSession: "sub-001_01",
+        module: "structural",
+        status: "complete",
+        completedSteps: [],
+        locked: false,
+      },
+    ]);
+    vi.mocked(useProjectStore.getState().saveProject).mockImplementationOnce(async () => {
+      await useProjectStore.getState().flushEdits();
+      useProjectStore.getState().project!.uiState.processing!.config!.modules = ["asl"];
+    });
+    renderWithMantine(createElement(ProcessingPage));
+    await vi.waitFor(() => expect(screen.getByTestId("start-btn")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("start-btn"));
+    fireEvent.click(await screen.findByTestId("confirm-reprocess-confirm"));
+    await vi.waitFor(() => expect(useProjectStore.getState().saveProject).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(useProcessingStore.getState().actionPending).toBe(false));
+    expect(reserveProcessingRun).not.toHaveBeenCalled();
+    expect(runProcessingPipeline).not.toHaveBeenCalled();
+    expect(useProcessingStore.getState().actionPending).toBe(false);
   });
   it("drops subject reads resolving after lease replacement", async () => {
     let resolveSubjects!: (subjects: Awaited<ReturnType<typeof loadSubjects>>) => void;
@@ -587,7 +640,7 @@ describe("processing store", () => {
 
     expect(useProcessingStore.getState().availableSubjects).toEqual([]);
   });
-  it("drops lock-status reads resolving after lease replacement", async () => {
+  it("drops lock-status reads after a same-activation revisit and lease replacement", async () => {
     let resolveStatuses!: (statuses: Awaited<ReturnType<typeof loadLockStatus>>) => void;
     vi.mocked(loadLockStatus).mockImplementation(
       () =>
@@ -595,9 +648,14 @@ describe("processing store", () => {
           resolveStatuses = resolve;
         }),
     );
-    const locks = useProcessingStore.getState().loadLockFileStatus();
-    activateProjectLease("project-2", "/other");
-    resolveStatuses([
+    vi.mocked(loadSubjects).mockResolvedValue([]);
+    const old = renderHook(useProcessingSync);
+    await vi.waitFor(() => expect(loadLockStatus).toHaveBeenCalledOnce());
+    old.unmount();
+    const obsolete = resolveStatuses;
+    const current = renderHook(useProcessingSync);
+    await vi.waitFor(() => expect(loadLockStatus).toHaveBeenCalledTimes(2));
+    const statuses: Awaited<ReturnType<typeof loadLockStatus>> = [
       {
         subjectSession: "sub-001_01",
         module: "asl",
@@ -606,10 +664,13 @@ describe("processing store", () => {
         completedSteps: [],
         locked: true,
       },
-    ]);
-    await locks;
-
+    ];
+    await act(async () => obsolete(statuses));
     expect(useProcessingStore.getState().subjectStatuses).toEqual([]);
+    activateProjectLease("project-2", "/other");
+    await act(async () => resolveStatuses(statuses));
+    expect(useProcessingStore.getState().subjectStatuses).toEqual([]);
+    expect(current.result.current.statuses).toBeNull();
   });
   it("cleans actual listener state on reset and discovers active snapshot", async () => {
     vi.spyOn(useProjectStore.getState(), "refreshProject").mockResolvedValue(undefined);

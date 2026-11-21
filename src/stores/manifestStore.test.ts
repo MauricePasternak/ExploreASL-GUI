@@ -9,12 +9,8 @@ import {
   resetProjectLifecycleForTests,
 } from "../lib/projectLifecycle";
 
-const { mockGetState, mockProcessingState } = vi.hoisted(() => ({
+const { mockGetState } = vi.hoisted(() => ({
   mockGetState: vi.fn(),
-  mockProcessingState: {
-    availableSubjects: [] as Array<{ subjectSession: string }>,
-    scanAvailableSubjects: vi.fn(async () => {}),
-  },
 }));
 
 function singleReviewerStaleVerdicts(): Set<string> {
@@ -25,12 +21,6 @@ function singleReviewerStaleVerdicts(): Set<string> {
 vi.mock("./projectStore", () => ({
   useProjectStore: {
     getState: mockGetState,
-  },
-}));
-
-vi.mock("./processingStore", () => ({
-  useProcessingStore: {
-    getState: () => mockProcessingState,
   },
 }));
 
@@ -52,7 +42,6 @@ describe("useManifestStore", () => {
       qcLoading: false,
       dataPar: null,
     });
-    mockProcessingState.availableSubjects = [{ subjectSession: "sub-01_01" }];
     mockGetState.mockReturnValue({
       project: {
         projectMeta: { id: "project-a", rootPath: "/project-a" },
@@ -74,7 +63,7 @@ describe("useManifestStore", () => {
         }),
     );
 
-    const load = useManifestStore.getState().loadQcData("/project-a");
+    const load = useManifestStore.getState().loadQcData("/project-a", ["sub-01_01"], () => true);
     await vi.waitFor(() => expect(resolveQc).toBeTypeOf("function"));
     invalidateProjectLease();
     activateProjectLease("same-id", "/project-b");
@@ -96,7 +85,7 @@ describe("useManifestStore", () => {
         }),
     );
 
-    const load = useManifestStore.getState().loadDataPar("/project-a");
+    const load = useManifestStore.getState().loadDataPar("/project-a", () => true);
     await vi.waitFor(() => expect(resolveRead).toBeTypeOf("function"));
     invalidateProjectLease();
     activateProjectLease("same-id", "/project-b");
@@ -264,9 +253,6 @@ describe("useManifestStore staleness actions", () => {
       staleVerdicts: {},
       priorModulesMtimes: {},
     });
-    mockProcessingState.availableSubjects = [];
-    mockProcessingState.scanAvailableSubjects.mockReset();
-    mockProcessingState.scanAvailableSubjects.mockImplementation(async () => {});
     mockGetState.mockReturnValue({
       project: {
         projectMeta: { rootPath: "/test/root" },
@@ -295,7 +281,7 @@ describe("useManifestStore staleness actions", () => {
   });
 
   it("loadPriorModulesMtimes fetches mtimes and identifies stale verdicts", async () => {
-    await useManifestStore.getState().loadPriorModulesMtimes();
+    await useManifestStore.getState().loadPriorModulesMtimes([], () => true);
     expect(useManifestStore.getState().priorModulesMtimes).toEqual({
       "sub-A_01": 1700000060000,
       "sub-B_01": 1700000060000,
@@ -312,13 +298,13 @@ describe("useManifestStore staleness actions", () => {
         uiState: { manifest: { reviewers: [{ id: "reviewer-a" }], verdicts: {} } },
       },
     });
-    await useManifestStore.getState().loadPriorModulesMtimes();
+    await useManifestStore.getState().loadPriorModulesMtimes([], () => true);
     expect(useManifestStore.getState().staleVerdicts).toEqual({ "reviewer-a": new Set() });
   });
 
   it("loadPriorModulesMtimes no-ops when no project root", async () => {
     mockGetState.mockReturnValue({ project: null });
-    await useManifestStore.getState().loadPriorModulesMtimes();
+    await useManifestStore.getState().loadPriorModulesMtimes([], () => true);
     expect(useManifestStore.getState().staleVerdicts).toEqual({});
   });
 
@@ -326,7 +312,7 @@ describe("useManifestStore staleness actions", () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.mocked(invoke).mockRejectedValueOnce(new Error("fs error"));
-    await useManifestStore.getState().loadPriorModulesMtimes();
+    await useManifestStore.getState().loadPriorModulesMtimes([], () => true);
     expect(useManifestStore.getState().staleVerdicts).toEqual({ "reviewer-a": new Set() });
     expect(warnSpy).toHaveBeenCalledWith(
       "[manifestStore] failed to read prior modules mtimes for staleness",
@@ -336,7 +322,6 @@ describe("useManifestStore staleness actions", () => {
   });
 
   it("uses the current reviewer mode when an mtime request fails", async () => {
-    mockProcessingState.availableSubjects = [{ subjectSession: "sub-A_01" }];
     const { invoke } = await import("@tauri-apps/api/core");
     let rejectMtimes: (reason: Error) => void;
     vi.mocked(invoke).mockImplementationOnce(
@@ -346,7 +331,7 @@ describe("useManifestStore staleness actions", () => {
         }),
     );
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const load = useManifestStore.getState().loadPriorModulesMtimes();
+    const load = useManifestStore.getState().loadPriorModulesMtimes(["sub-A_01"], () => true);
     mockGetState.mockReturnValue({
       project: {
         projectMeta: { rootPath: "/test/root" },
@@ -372,31 +357,22 @@ describe("useManifestStore staleness actions", () => {
     warnSpy.mockRestore();
   });
 
-  it("loadPriorModulesMtimes scans subjects when availableSubjects is empty (race fix)", async () => {
-    mockProcessingState.availableSubjects = [];
-    mockProcessingState.scanAvailableSubjects.mockImplementation(async () => {
-      mockProcessingState.availableSubjects = [
-        { subjectSession: "sub-A_01" },
-        { subjectSession: "sub-B_01" },
-      ];
-    });
+  it("loadPriorModulesMtimes unions explicit roster IDs with saved verdict IDs", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockResolvedValue({
       "sub-A_01": 1700000060000,
       "sub-B_01": 1700000060000,
     });
 
-    await useManifestStore.getState().loadPriorModulesMtimes();
+    await useManifestStore.getState().loadPriorModulesMtimes(["sub-new_01"], () => true);
 
-    expect(mockProcessingState.scanAvailableSubjects).toHaveBeenCalled();
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("read_prior_modules_mtimes", {
       projectRoot: "/test/root",
-      subjectSessions: ["sub-A_01", "sub-B_01"],
+      subjectSessions: ["sub-new_01", "sub-A_01", "sub-B_01"],
     });
   });
 
   it("does not apply an mtime response after the project changes", async () => {
-    mockProcessingState.availableSubjects = [{ subjectSession: "sub-A_01" }];
     const { invoke } = await import("@tauri-apps/api/core");
     let resolveMtimes: (mtimes: Record<string, number | null>) => void;
     vi.mocked(invoke).mockImplementationOnce(
@@ -405,12 +381,12 @@ describe("useManifestStore staleness actions", () => {
           resolveMtimes = resolve;
         }),
     );
+    const load = useManifestStore.getState().loadPriorModulesMtimes(["sub-A_01"], () => true);
     useManifestStore.setState({
       priorModulesMtimes: { "sub-B_01": 20 },
       staleVerdicts: { "reviewer-a": new Set(["sub-B_01"]) },
     });
 
-    const load = useManifestStore.getState().loadPriorModulesMtimes();
     mockGetState.mockReturnValue({
       project: {
         projectMeta: { rootPath: "/other/project" },

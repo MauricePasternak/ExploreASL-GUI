@@ -1,18 +1,19 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreflightResult } from "./ProcessingStatusAlert";
 import { makeMatlabProfile } from "../../test/profileFixtures";
 import { PARAMETER_SWITCH_DEFAULTS } from "../../generated/bindings";
 import type { DataParState } from "../../schemas/dataParSchema";
+import { getProcessingPreflight } from "./ProcessingStatusAlert.helpers";
 
 let mockConfig: Record<string, unknown> | null = null;
 let mockDataPar: DataParState = {};
 vi.mock("../../stores/projectStore", () => ({
-  useProjectStore: (selector: (state: unknown) => unknown) =>
-    selector({
+  useProjectStore: {
+    getState: () => ({
       project: { dataPar: mockDataPar, uiState: { processing: { config: mockConfig } } },
     }),
+  },
 }));
 let mockAvailableSubjects: { subjectSession: string; module: string }[] = [];
 let mockSubjectStatuses: { subjectSession: string; module: string }[] = [];
@@ -32,8 +33,8 @@ vi.mock("../../stores/processingStore", () => ({
 }));
 
 vi.mock("../../stores/globalStore", () => ({
-  useGlobalStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
+  useGlobalStore: {
+    getState: () => ({
       settings: {
         executionProfiles: mockExecutionProfiles,
       },
@@ -44,6 +45,7 @@ vi.mock("../../stores/globalStore", () => ({
         ),
       getProfileById: (id: string) => mockExecutionProfiles.find((profile) => profile.id === id),
     }),
+  },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -56,10 +58,17 @@ vi.mock("@tauri-apps/api/core", () => ({
 const ProcessingStatusAlertModule = await import("./ProcessingStatusAlert");
 const ProcessingStatusAlert = ProcessingStatusAlertModule.default;
 
-function renderAlert(onResult?: (r: PreflightResult) => void) {
+function renderAlert() {
+  const result = getProcessingPreflight(
+    (mockAvailableSubjects.length
+      ? mockAvailableSubjects
+      : [{ subjectSession: "sub-001_01" }]) as any,
+    mockSubjectStatuses as any,
+    8,
+  );
   return render(
     <MantineProvider env="test">
-      <ProcessingStatusAlert onResult={onResult} />
+      <ProcessingStatusAlert result={result} />
     </MantineProvider>,
   );
 }
@@ -327,24 +336,8 @@ describe("ProcessingStatusAlert", () => {
     });
   });
 
-  describe("onResult callback", () => {
-    it("calls onResult with ready=true when all checks pass", async () => {
-      mockConfig = {
-        subjects: ["sub-001_01"],
-        modules: ["structural"],
-        selectedProfileId: validProfile.id,
-        workers: 1,
-      };
-      const onResult = vi.fn();
-      renderAlert(onResult);
-      await waitFor(() => {
-        expect(onResult).toHaveBeenCalledWith(
-          expect.objectContaining({ ready: true, errors: [], warnings: [] }),
-        );
-      });
-    });
-
-    it("calls onResult with ready=false when errors present", async () => {
+  describe("accepted switches", () => {
+    it("retains Parameters confirmation guidance for missing choices", () => {
       mockDataPar = {};
       mockConfig = {
         subjects: [],
@@ -352,16 +345,11 @@ describe("ProcessingStatusAlert", () => {
         selectedProfileId: validProfile.id,
         workers: 1,
       };
-      const onResult = vi.fn();
-      renderAlert(onResult);
-      await waitFor(() => {
-        expect(onResult).toHaveBeenCalledWith(
-          expect.objectContaining({
-            ready: false,
-            errors: expect.arrayContaining([expect.stringMatching(/confirm.*Parameters/)]),
-          }),
-        );
-      });
+      mockConfig.modules = ["structural"];
+      renderAlert();
+      expect(screen.getByTestId("processing-status-alert")).toHaveTextContent(
+        /confirm.*Parameters/,
+      );
     });
   });
 
@@ -375,13 +363,11 @@ describe("ProcessingStatusAlert", () => {
         selectedProfileId: "stale-profile",
         workers: 1,
       };
-      const onResult = vi.fn();
-      renderAlert(onResult);
+      renderAlert();
       await waitFor(() => {
         expect(screen.getByTestId("processing-status-alert").getAttribute("data-state")).toBe(
           "error",
         );
-        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ ready: false }));
       });
       expect(screen.getByText(/No valid execution profile configured/i)).toBeInTheDocument();
     });

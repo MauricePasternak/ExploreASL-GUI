@@ -2,6 +2,7 @@ use crate::processing::locks::determine_status;
 use crate::processing::logs::{check_log_for_error, is_mutex_related_line};
 use crate::processing::logs::{list_module_logs, read_module_logs};
 use std::fs;
+use tauri::async_runtime::block_on;
 
 #[test]
 fn mutex_log_errors_do_not_mask_real_errors() {
@@ -81,7 +82,7 @@ fn module_log_commands_find_and_read_staging_import_logs() {
     let filename = "xASL_module_Import_sub-001Philips.log";
     fs::write(log_dir.join(filename), "import log body").unwrap();
 
-    let logs = list_module_logs(root.to_string_lossy().to_string()).unwrap();
+    let logs = block_on(list_module_logs(root.to_string_lossy().to_string())).unwrap();
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].module, "import");
     assert_eq!(logs[0].subject_session, "sub-001Philips");

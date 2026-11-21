@@ -15,7 +15,7 @@ vi.mock("../components/manifest/ManifestPreview", () => ({
   default: () => <div data-testid="manifest-preview">Preview</div>,
 }));
 
-function renderReview(disagreement = false) {
+async function renderReview(disagreement = false) {
   const snapshot = projectFixture("project-1", "Draft review", "/project");
   const manifest = snapshot.document.uiState.manifest;
   const first = manifest.reviewers[0];
@@ -45,23 +45,28 @@ function renderReview(disagreement = false) {
     ],
     subjectStatuses: [],
   });
-  useManifestStore.setState({
-    qcLoaded: true,
-    qcData: {
-      "sub-01_01": { coverage: null, spatialCov: null, motion: [], motionExclusionPct: null },
-    },
-    step: disagreement ? 1 : 0,
+  useManifestStore.setState({ step: disagreement ? 1 : 0 });
+  vi.spyOn(useManifestStore.getState(), "loadQcData").mockImplementation(async () => {
+    useManifestStore.setState({
+      qcLoaded: true,
+      qcData: {
+        "sub-01_01": { coverage: null, spatialCov: null, motion: [], motionExclusionPct: null },
+      },
+    });
   });
-  vi.spyOn(useManifestStore.getState(), "loadQcData").mockResolvedValue();
   vi.spyOn(useManifestStore.getState(), "loadDataPar").mockResolvedValue();
   vi.spyOn(useManifestStore.getState(), "loadPriorModulesMtimes").mockResolvedValue();
-  vi.spyOn(useProcessingStore.getState(), "scanAvailableSubjects").mockResolvedValue();
-  vi.spyOn(useProcessingStore.getState(), "loadLockFileStatus").mockResolvedValue();
+  vi.spyOn(useProcessingStore.getState(), "scanAvailableSubjects").mockResolvedValue(
+    useProcessingStore.getState().availableSubjects,
+  );
+  vi.spyOn(useProcessingStore.getState(), "loadLockFileStatus").mockResolvedValue(true);
   vi.mocked(invoke).mockResolvedValue([]);
-  render(
-    <TestMantineProvider>
-      <ManifestPage />
-    </TestMantineProvider>,
+  await act(async () =>
+    render(
+      <TestMantineProvider>
+        <ManifestPage />
+      </TestMantineProvider>,
+    ),
   );
   return { snapshot, first, second };
 }
@@ -81,7 +86,7 @@ it.each(["notes", "Fail"])(
   "retains reviewer %s and save/Next guards across real tab and step unmounts and filters",
   async (kind) => {
     const user = userEvent.setup();
-    const { snapshot, first, second } = renderReview();
+    const { snapshot, first, second } = await renderReview();
     expect(screen.getByTestId("next-button")).toBeEnabled();
     const draft = "🧠".repeat(501);
     if (kind === "notes")
@@ -119,7 +124,7 @@ it.each(["notes", "Fail"])(
 
 it("retains pending Fail resolution across Back/Next and reconciles changed original ratings", async () => {
   const user = userEvent.setup();
-  const { snapshot, first } = renderReview(true);
+  const { snapshot, first } = await renderReview(true);
   expect(screen.getByTestId("resolution-next-button")).toBeEnabled();
   await user.click(
     within(screen.getByTestId("final-verdict-sub-01_01")).getByRole("radio", { name: "Fail" }),

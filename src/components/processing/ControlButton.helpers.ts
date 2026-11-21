@@ -65,15 +65,23 @@ export function findCompletedSubjects(
   const subjectsToCheck = selectedSubjects.length > 0 ? selectedSubjects : [];
   if (subjectsToCheck.length === 0) return [];
 
+  const completedBySession = new Map<string, Set<string>>();
+  for (const status of subjectStatuses) {
+    if (status.status !== "complete" || (status.module !== "structural" && status.module !== "asl"))
+      continue;
+    let modules = completedBySession.get(status.subjectSession);
+    if (!modules) {
+      modules = new Set<string>();
+      completedBySession.set(status.subjectSession, modules);
+    }
+    modules.add(status.module);
+  }
   const result: CompletedSubjectEntry[] = [];
 
   for (const subjectSession of subjectsToCheck) {
     const completedModules: string[] = [];
     for (const mod of relevantModules) {
-      const status = subjectStatuses.find(
-        (s) => s.subjectSession === subjectSession && s.module === mod,
-      );
-      if (status?.status === "complete") {
+      if (completedBySession.get(subjectSession)?.has(mod)) {
         completedModules.push(mod);
       }
     }

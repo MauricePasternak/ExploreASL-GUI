@@ -7,7 +7,7 @@ import { projectFixture } from "../test/projectFixtures";
 import { ProcessingRunSnapshotSchema } from "../schemas/processingSchemas";
 import { activateProjectLease, resetProjectLifecycleForTests } from "../lib/projectLifecycle";
 import { processingSnapshot, processingTerminal } from "../test/processingFixtures";
-import { renderWithMantine } from "../test/render";
+import { renderWithMantine, TestMantineProvider } from "../test/render";
 import SubjectSelection from "../components/processing/SubjectSelection";
 import PopulationSection from "../components/processing/PopulationSection";
 import { useProjectStore } from "./projectStore";
@@ -79,15 +79,22 @@ describe("native processing projection", () => {
       completedSteps: ["010_CreatePopulationTemplates"],
       locked: false,
     });
-    renderWithMantine(
-      createElement(
-        Fragment,
-        null,
-        createElement(SubjectSelection),
-        createElement(PopulationSection),
-      ),
-    );
+    const view = renderWithMantine(createElement(Fragment));
     const expectSubjectsReady = () => {
+      const state = useProcessingStore.getState();
+      view.rerender(
+        createElement(
+          TestMantineProvider,
+          { env: "test" },
+          createElement(SubjectSelection, {
+            ...state,
+            selectionDisabled: false,
+            historyState: "ready",
+            inventory: { logFiles: [], reports: new Set<string>() },
+          }),
+          createElement(PopulationSection, { ...state, logFiles: [] }),
+        ),
+      );
       expect(screen.getAllByTestId("status-complete")).toHaveLength(4);
       expect(screen.getByTestId("population-eligibility")).toHaveTextContent(
         "2 of 2 sessions ready",

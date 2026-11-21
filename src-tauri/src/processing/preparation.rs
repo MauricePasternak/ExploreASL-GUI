@@ -127,7 +127,7 @@ fn read_optional(directory: &ProjectDirectory, path: &str) -> Result<Option<Stri
 
 pub(crate) fn prepare(record: &ProcessingRecord) -> Result<LaunchTransaction> {
     let root = &record.project_root;
-    let inventory = super::subjects::list_subjects(
+    let inventory = super::subjects::list_subjects_impl(
         root.to_string_lossy().into(),
         Some(record.data_source.clone()),
     )

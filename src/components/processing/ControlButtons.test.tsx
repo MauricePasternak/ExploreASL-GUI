@@ -103,7 +103,14 @@ const { default: ControlButtons } = await import("./ControlButtons");
 function renderButtons(props?: { startDisabled?: boolean }) {
   return render(
     <MantineProvider env="test">
-      <ControlButtons startDisabled={props?.startDisabled} />
+      <ControlButtons
+        startDisabled={props?.startDisabled}
+        getStartAttempt={() => ({
+          subjects: [],
+          statuses: mockSubjectStatuses,
+          isCurrent: () => true,
+        })}
+      />
     </MantineProvider>,
   );
 }
@@ -391,6 +398,11 @@ describe("ControlButtons re-process confirmation", () => {
     expect(screen.getByText("sub-001_01")).toBeInTheDocument();
     expect(screen.getByTestId("confirm-reprocess-cancel")).toBeInTheDocument();
     expect(screen.getByTestId("confirm-reprocess-confirm")).toBeInTheDocument();
+    await user.click(screen.getByTestId("confirm-reprocess-cancel"));
+    expect(mockStartProcessing).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("start-btn"));
+    await user.click(await screen.findByTestId("confirm-reprocess-confirm"));
+    expect(mockStartProcessing).toHaveBeenCalled();
   });
 
   it("does not show confirmation when only pending subjects are selected", async () => {
@@ -432,44 +444,6 @@ describe("ControlButtons re-process confirmation", () => {
     expect(
       screen.queryByText(/re-processing will overwrite their existing output/i),
     ).not.toBeInTheDocument();
-    expect(mockStartProcessing).toHaveBeenCalled();
-  });
-
-  it("cancel prevents processing start when confirmation dialog is dismissed", async () => {
-    const user = userEvent.setup();
-    mockSubjectStatuses = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    renderButtons();
-
-    await user.click(screen.getByTestId("start-btn"));
-    await user.click(await screen.findByTestId("confirm-reprocess-cancel"));
-
-    expect(mockStartProcessing).not.toHaveBeenCalled();
-  });
-
-  it("confirm proceeds with processing", async () => {
-    const user = userEvent.setup();
-    mockSubjectStatuses = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    renderButtons();
-
-    await user.click(screen.getByTestId("start-btn"));
-    await user.click(await screen.findByTestId("confirm-reprocess-confirm"));
-
     expect(mockStartProcessing).toHaveBeenCalled();
   });
 
@@ -550,40 +524,53 @@ describe("findCompletedSubjects", () => {
     expect(result).toEqual([]);
   });
 
-  it("finds subjects complete for structural module", () => {
-    const statuses: SubjectModuleStatus[] = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    const result = findCompletedSubjects(["sub-001_01"], ["structural"], statuses);
-    expect(result).toEqual([{ subjectSession: "sub-001_01", modules: ["structural"] }]);
-  });
-
-  it("finds subjects complete for both modules", () => {
-    const statuses: SubjectModuleStatus[] = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-      {
-        subjectSession: "sub-001_01",
-        module: "asl",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    const result = findCompletedSubjects(["sub-001_01"], ["structural", "asl"], statuses);
-    expect(result).toEqual([{ subjectSession: "sub-001_01", modules: ["structural", "asl"] }]);
-  });
+  it.each(["incomplete", "complete"] as const)(
+    "finds completed selected modules with %s ASL run first",
+    (firstStatus) => {
+      const statuses: SubjectModuleStatus[] = [
+        {
+          subjectSession: "sub-001_01",
+          module: "structural",
+          status: "complete",
+          completedSteps: ["999_ready"],
+          locked: false,
+        },
+        {
+          subjectSession: "sub-001_01",
+          module: "asl",
+          run: "1",
+          status: firstStatus,
+          completedSteps: [],
+          locked: false,
+        },
+        {
+          subjectSession: "sub-001_01",
+          module: "asl",
+          run: "2",
+          status: firstStatus === "incomplete" ? "complete" : "incomplete",
+          completedSteps: [],
+          locked: false,
+        },
+        {
+          subjectSession: "sub-002_01",
+          module: "structural",
+          status: "pending",
+          completedSteps: [],
+          locked: false,
+        },
+      ];
+      const selected = ["sub-001_01", "sub-002_01"];
+      expect(findCompletedSubjects(selected, ["structural"], statuses)).toEqual([
+        { subjectSession: "sub-001_01", modules: ["structural"] },
+      ]);
+      expect(findCompletedSubjects(selected, ["asl"], statuses)).toEqual([
+        { subjectSession: "sub-001_01", modules: ["asl"] },
+      ]);
+      expect(findCompletedSubjects(selected, ["structural", "asl"], statuses)).toEqual([
+        { subjectSession: "sub-001_01", modules: ["structural", "asl"] },
+      ]);
+    },
+  );
 
   it("excludes subjects with outdated status", () => {
     const statuses: SubjectModuleStatus[] = [
@@ -611,27 +598,6 @@ describe("findCompletedSubjects", () => {
     ];
     const result = findCompletedSubjects(["sub-001_01"], ["structural"], statuses);
     expect(result).toEqual([]);
-  });
-
-  it("returns only subjects that have at least one completed module", () => {
-    const statuses: SubjectModuleStatus[] = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-      {
-        subjectSession: "sub-002_01",
-        module: "structural",
-        status: "pending",
-        completedSteps: [],
-        locked: false,
-      },
-    ];
-    const result = findCompletedSubjects(["sub-001_01", "sub-002_01"], ["structural"], statuses);
-    expect(result).toEqual([{ subjectSession: "sub-001_01", modules: ["structural"] }]);
   });
 });
 

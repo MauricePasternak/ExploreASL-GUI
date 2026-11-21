@@ -1,6 +1,7 @@
 use crate::processing::identifiers::{normalize_asl_run_id, normalize_asl_run_id_opt};
 use crate::processing::subjects::*;
 use std::fs;
+use tauri::async_runtime::block_on;
 
 // -------------------------------------------------------------------------
 // list_subjects
@@ -15,8 +16,11 @@ fn list_subjects_bids_direct_scans_project_root() {
     fs::write(perf.join("sub-01_asl.nii.gz"), b"fake").unwrap();
     fs::write(perf.join("sub-01_asl.json"), b"{}").unwrap();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), Some("bids".to_string()))
-        .expect("list_subjects should succeed for BIDS-direct");
+    let subjects = block_on(list_subjects(
+        root.to_string_lossy().to_string(),
+        Some("bids".to_string()),
+    ))
+    .expect("list_subjects should succeed for BIDS-direct");
 
     assert_eq!(subjects.len(), 1);
     assert_eq!(subjects[0].subject_session, "sub-01_1");
@@ -28,7 +32,7 @@ fn list_subjects_returns_empty_when_rawdata_missing() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
+    let subjects = block_on(list_subjects(root.to_string_lossy().to_string(), None))
         .expect("list_subjects should succeed");
 
     assert!(subjects.is_empty());
@@ -61,7 +65,7 @@ fn list_subjects_returns_subjects_with_sessions() {
     .unwrap();
     fs::create_dir_all(rawdata.join("sub-002").join("ses-02")).unwrap();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
+    let subjects = block_on(list_subjects(root.to_string_lossy().to_string(), None))
         .expect("list_subjects should succeed");
 
     assert_eq!(subjects.len(), 2);
@@ -87,7 +91,7 @@ fn list_subjects_skips_non_sub_directories() {
     fs::create_dir_all(rawdata.join("README")).unwrap();
     fs::create_dir_all(rawdata.join("dataset")).unwrap();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
+    let subjects = block_on(list_subjects(root.to_string_lossy().to_string(), None))
         .expect("list_subjects should succeed");
 
     assert_eq!(subjects.len(), 1);
@@ -104,7 +108,7 @@ fn list_subjects_cross_sectional_defaults_session_to_1() {
     fs::write(perf.join("sub-01_asl.nii.gz"), b"fake").unwrap();
     fs::write(perf.join("sub-01_asl.json"), b"{}").unwrap();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
+    let subjects = block_on(list_subjects(root.to_string_lossy().to_string(), None))
         .expect("list_subjects should succeed");
 
     assert_eq!(subjects.len(), 1);
@@ -128,7 +132,7 @@ fn list_subjects_parses_run_entities_from_filenames() {
     fs::write(perf.join("sub-01_ses-01_run-5_asl.nii.gz"), b"fake").unwrap();
     fs::write(perf.join("sub-01_ses-01_run-5_asl.json"), b"{}").unwrap();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
+    let subjects = block_on(list_subjects(root.to_string_lossy().to_string(), None))
         .expect("list_subjects should succeed");
 
     assert_eq!(subjects.len(), 1);
@@ -145,7 +149,7 @@ fn list_subjects_normalizes_zero_padded_bids_run_to_exploreasl_legacy() {
     fs::write(perf.join("sub-01_ses-01_run-01_asl.nii.gz"), b"fake").unwrap();
     fs::write(perf.join("sub-01_ses-01_run-01_asl.json"), b"{}").unwrap();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
+    let subjects = block_on(list_subjects(root.to_string_lossy().to_string(), None))
         .expect("list_subjects should succeed");
 
     assert_eq!(subjects.len(), 1);
@@ -162,7 +166,7 @@ fn list_subjects_normalizes_non_numeric_run_to_default() {
     fs::write(perf.join("sub-01_ses-01_run-pre_asl.nii.gz"), b"fake").unwrap();
     fs::write(perf.join("sub-01_ses-01_run-pre_asl.json"), b"{}").unwrap();
 
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
+    let subjects = block_on(list_subjects(root.to_string_lossy().to_string(), None))
         .expect("list_subjects should succeed");
 
     assert_eq!(subjects[0].asl_runs, vec!["1"]);
@@ -176,21 +180,4 @@ fn normalize_asl_run_id_matches_exploreasl_str2num() {
     assert_eq!(normalize_asl_run_id(""), "1");
     assert_eq!(normalize_asl_run_id("pre"), "1");
     assert_eq!(normalize_asl_run_id_opt(None), "1");
-}
-
-#[test]
-fn list_subjects_asl_run_default_when_no_run_entity() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let rawdata = root.join("rawdata");
-    let perf = rawdata.join("sub-01").join("ses-01").join("perf");
-    fs::create_dir_all(&perf).unwrap();
-    fs::write(perf.join("sub-01_ses-01_asl.nii.gz"), b"fake").unwrap();
-    fs::write(perf.join("sub-01_ses-01_asl.json"), b"{}").unwrap();
-
-    let subjects = list_subjects(root.to_string_lossy().to_string(), None)
-        .expect("list_subjects should succeed");
-
-    assert_eq!(subjects.len(), 1);
-    assert_eq!(subjects[0].asl_runs, vec!["1"]);
 }
