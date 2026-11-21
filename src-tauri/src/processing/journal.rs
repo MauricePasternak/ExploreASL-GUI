@@ -392,8 +392,7 @@ impl LaunchJournal {
             "{AUTHORITY}/runs/{}/backups",
             self.manifest.run_id
         ))?)?;
-        for index in 0..self.manifest.entries.len() {
-            let entry = self.manifest.entries[index].clone();
+        for entry in &self.manifest.entries {
             if let Some(prior) = entry.prior.as_ref() {
                 if !prior.matches(&directory, &entry.destination)? {
                     bail!(

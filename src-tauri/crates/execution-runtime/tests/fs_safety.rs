@@ -392,7 +392,11 @@ fn matches_root_identifies_matching_and_swapped_directories() {
     assert!(directory.matches_root(&root).unwrap());
 
     // Non-existent path returns an error.
-    assert!(directory.matches_root(&workspace.path().join("missing")).is_err());
+    assert!(
+        directory
+            .matches_root(&workspace.path().join("missing"))
+            .is_err()
+    );
 
     #[cfg(unix)]
     {
@@ -403,4 +407,3 @@ fn matches_root_identifies_matching_and_swapped_directories() {
         assert!(!directory.matches_root(&root).unwrap());
     }
 }
-
