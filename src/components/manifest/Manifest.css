@@ -211,17 +211,6 @@
   overflow-wrap: anywhere;
 }
 
-.manifest-preview summary {
-  cursor: pointer;
-  font-weight: 600;
-  padding-block: var(--mantine-spacing-xs);
-}
-
-.manifest-preview summary:focus-visible {
-  outline: 2px solid var(--mantine-primary-color-filled);
-  outline-offset: 2px;
-}
-
 @container manifest (min-width: 1900px) {
   .manifest-review-tools {
     display: grid;

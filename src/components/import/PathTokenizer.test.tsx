@@ -87,8 +87,6 @@ describe("PathTokenizer", () => {
     const toggle = screen.getByText("Show generated configuration");
     const preview = screen.getByTestId("tokenizer-regex-preview");
     expect(toggle).toBeVisible();
-    expect(toggle).toHaveStyle({ display: "flex", alignItems: "center" });
-    expect(screen.getByTestId("tokenizer-config-chevron")).toHaveAttribute("aria-hidden", "true");
     expect(toggle.closest("details")).not.toHaveAttribute("open");
     expect(preview).not.toBeVisible();
 

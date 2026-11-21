@@ -604,10 +604,7 @@ export default function BIDSReviewPanel() {
         icon={<IconInfoCircle size={16} />}
         data-testid="bids-review-participants-banner"
       >
-        <details
-          className="bids-review-source-details"
-          data-testid="bids-review-participants-details"
-        >
+        <details data-testid="bids-review-participants-details">
           <summary data-testid="bids-review-participants-toggle">
             How processing uses participant data
           </summary>

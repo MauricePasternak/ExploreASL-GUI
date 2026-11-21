@@ -84,11 +84,6 @@
   font-size: var(--mantine-font-size-xs);
 }
 
-.processing-resync summary {
-  cursor: pointer;
-  padding-block: 6px;
-}
-
 .processing-page [data-testid="processing-status-alert"] {
   grid-area: alert;
   overflow-wrap: anywhere;

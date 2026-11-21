@@ -1,5 +1,5 @@
 import { Badge, Button, Card, Code, Group, Select, Stack, Text } from "@mantine/core";
-import { IconArrowLeft, IconArrowRight, IconChevronRight, IconRoute } from "@tabler/icons-react";
+import { IconArrowLeft, IconArrowRight, IconRoute } from "@tabler/icons-react";
 import HeaderCard from "../common/HeaderCard";
 import { comboboxTestIds } from "../common/comboboxTestIds";
 import ImportStepLayout from "./ImportStepLayout";
@@ -180,24 +180,9 @@ function PatternCard({ pattern }: { pattern: PathPattern }) {
         </div>
 
         <details data-testid={`tokenizer-config-disclosure-${pattern.signature}`}>
-          <Text
-            component="summary"
-            size="xs"
-            c="dimmed"
-            mb={4}
-            className="tokenizer-config-toggle"
-            style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
-            data-testid={`tokenizer-config-toggle-${pattern.signature}`}
-          >
-            <IconChevronRight
-              size={14}
-              aria-hidden="true"
-              className="tokenizer-config-chevron"
-              style={{ flexShrink: 0 }}
-              data-testid="tokenizer-config-chevron"
-            />
+          <summary data-testid={`tokenizer-config-toggle-${pattern.signature}`}>
             Show generated configuration
-          </Text>
+          </summary>
           <RegexPreview hierarchy={hierarchy} ordering={ordering} />
         </details>
       </Stack>
@@ -398,7 +383,7 @@ function RegexPreview({
   const orderingLabels = ["Subject", "Session (Visit)", "Run (Session)", "Modality (Scan)"];
 
   return (
-    <Card withBorder p="xs" data-testid="tokenizer-regex-preview">
+    <Card withBorder p="xs" mt="xs" data-testid="tokenizer-regex-preview">
       <Text size="xs" fw={500} mb={4}>
         Generated Configuration
       </Text>

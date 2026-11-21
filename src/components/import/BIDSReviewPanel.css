@@ -35,14 +35,6 @@
   margin-top: 2px;
 }
 
-.bids-review-source-details > summary {
-  width: fit-content;
-  padding-block: 6px;
-  color: var(--mantine-color-anchor);
-  cursor: pointer;
-}
-
-.bids-review-source-details > summary:focus-visible,
 .bids-review-parameters-scroll:focus-visible {
   outline: 2px solid var(--mantine-primary-color-filled);
   outline-offset: 2px;

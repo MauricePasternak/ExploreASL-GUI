@@ -6,6 +6,15 @@ Define application-shell layout behavior, including navigation and processing st
 
 ## Requirements
 
+### Requirement: Global Settings tabs
+
+The Settings dialog SHALL group theme and update controls under **General**, profile management under **Execution Profiles**, and staging and tokenizer controls under **Import**. The toolbar Settings button SHALL open General. The onboarding **Open Settings** shortcut SHALL open Execution Profiles directly.
+
+#### Scenario: Settings content exceeds the available height
+
+- **WHEN** the selected tab's content does not fit in the dialog
+- **THEN** only the selected panel SHALL scroll, keeping the tabs and **Save & Close** visible
+
 ### Requirement: Processing Status Bar in Layout
 
 The active project's footer SHALL show per-module subject-session progress for non-idle processing without becoming a lifecycle authority.

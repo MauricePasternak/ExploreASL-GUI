@@ -5,12 +5,53 @@
   align-items: stretch;
 }
 
-.tokenizer-config-toggle::-webkit-details-marker {
+details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  min-height: 2rem;
+  padding: 0.375rem var(--mantine-spacing-xs);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  list-style: none;
+  cursor: pointer;
+}
+
+details > summary::-webkit-details-marker {
   display: none;
 }
 
-details[open] > .tokenizer-config-toggle .tokenizer-config-chevron {
-  transform: rotate(90deg);
+details > summary::after {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline: 0.25rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+details[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details > summary::after {
+    transition: transform 150ms ease;
+  }
+}
+
+details > summary:hover {
+  background-color: var(--mantine-color-default-hover);
+}
+
+details > summary:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
 }
 
 /* Fix invisible text insertion caret (cursor) and mouse text cursor (I-beam) in WebKit/WebView2 on Windows */
