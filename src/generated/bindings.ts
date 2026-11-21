@@ -2210,6 +2210,7 @@ export type VisualizationConfig_Deserialize = {
   identifiers?: Identifiers | null;
   levelOrderings?: { [key in string]: string[] } | null;
   axisAssignment?: AxisAssignment_Deserialize | null;
+  connectBy?: string | null;
   domainFilters?: DomainFilters_Deserialize | null;
   stage?: string | null;
   splitRatio?: number | null;
@@ -2219,6 +2220,9 @@ export type VisualizationConfig_Deserialize = {
   chartOpacity?: number | null;
   showGridX?: boolean | null;
   showGridY?: boolean | null;
+  showRightAxis?: boolean | null;
+  showSelectedPointIndicator?: boolean | null;
+  showPinnedPointIndicator?: boolean | null;
   nvRadiological?: boolean | null;
   nvColorbar?: boolean | null;
   nvCrosshair?: boolean | null;
@@ -2245,6 +2249,7 @@ export type VisualizationConfig_Serialize = {
   identifiers: Identifiers | null;
   levelOrderings?: { [key in string]: string[] };
   axisAssignment?: AxisAssignment_Serialize;
+  connectBy?: string;
   domainFilters?: DomainFilters_Serialize;
   stage?: string;
   splitRatio?: number;
@@ -2254,6 +2259,9 @@ export type VisualizationConfig_Serialize = {
   chartOpacity?: number;
   showGridX?: boolean;
   showGridY?: boolean;
+  showRightAxis?: boolean;
+  showSelectedPointIndicator?: boolean;
+  showPinnedPointIndicator?: boolean;
   nvRadiological?: boolean;
   nvColorbar?: boolean;
   nvCrosshair?: boolean;

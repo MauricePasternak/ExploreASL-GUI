@@ -1,8 +1,8 @@
-import { useEffect, useMemo } from "react";
-import { Stack, Text } from "@mantine/core";
+import { useEffect, useMemo, useState } from "react";
+import { Button, Stack, Text } from "@mantine/core";
 import { useMantineColorScheme } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
-import { ResponsiveScatterPlotCanvas } from "@nivo/scatterplot";
+import { ResponsiveScatterPlotCanvas, type ScatterPlotCustomCanvasLayer } from "@nivo/scatterplot";
 import { ResponsiveSwarmPlotCanvas } from "@nivo/swarmplot";
 
 import { useVisualizationStore, type ChartPoint } from "../../stores/visualizationStore";
@@ -15,9 +15,11 @@ import { buildNivoTheme } from "../../lib/nivoTheme";
 import { commands, unwrap } from "../../lib/ipc";
 
 interface NivoNode {
-  data?: ChartPoint;
+  data?: RenderPoint;
   id?: string;
 }
+
+type RenderPoint = ChartPoint & { originalX?: ChartPoint["x"] };
 
 function computeLinearScaleBounds(
   values: number[],
@@ -53,9 +55,13 @@ function computeLinearScaleBounds(
 
 export default function ChartPanel() {
   const axisAssignment = useProjectStore((s) => visualizationSettings(s.project).axisAssignment);
+  const connectBy = useProjectStore((s) => visualizationSettings(s.project).connectBy);
+  const setConnectBy = useVisualizationStore((s) => s.setConnectBy);
   const columnTypes = useProjectStore((s) => visualizationSettings(s.project).columnTypes);
+  const levelOrderings = useProjectStore((s) => visualizationSettings(s.project).levelOrderings);
   const inspection = useVisualizationStore((s) => s.inspection);
   const pinnedScan = useVisualizationStore((s) => s.pinnedScan);
+  const selectedPointId = useVisualizationStore((s) => s.selectedPointId);
   const qcbfSource = useProjectStore((s) => visualizationSettings(s.project).qcbfSource);
   const chartData = useVisualizationStore((s) => s.chartData);
   const setChartData = useVisualizationStore((s) => s.setChartData);
@@ -70,6 +76,13 @@ export default function ChartPanel() {
   const chartOpacity = useProjectStore((s) => visualizationSettings(s.project).chartOpacity);
   const showGridX = useProjectStore((s) => visualizationSettings(s.project).showGridX);
   const showGridY = useProjectStore((s) => visualizationSettings(s.project).showGridY);
+  const showRightAxis = useProjectStore((s) => visualizationSettings(s.project).showRightAxis);
+  const showSelectedPointIndicator = useProjectStore(
+    (s) => visualizationSettings(s.project).showSelectedPointIndicator,
+  );
+  const showPinnedPointIndicator = useProjectStore(
+    (s) => visualizationSettings(s.project).showPinnedPointIndicator,
+  );
 
   const xTickSize = useProjectStore((s) => visualizationSettings(s.project).xTickSize);
   const xTickPadding = useProjectStore((s) => visualizationSettings(s.project).xTickPadding);
@@ -105,8 +118,30 @@ export default function ChartPanel() {
     ? (columnTypes[yCol] ?? inspection?.columns.find((c) => c.name === yCol)?.inferredType)
     : null;
 
-  const isScatter = xType === "continuous" && yType === "continuous";
+  const automaticScatter = xType === "continuous" && yType === "continuous";
   const isUnsupported = yType !== "continuous" && yType !== null;
+  const connectionMetadata = inspection?.columns.find((c) => c.name === connectBy);
+  const connectionType = connectionMetadata
+    ? (columnTypes[connectionMetadata.name] ?? connectionMetadata.inferredType)
+    : null;
+  const availableConnection =
+    connectionMetadata && connectionType !== "excluded" ? connectionMetadata.name : null;
+  const timePointX =
+    xType === "ordinal" &&
+    inspection?.columns.some(
+      (c) => c.name === xCol && c.source === "qcbf" && c.originalName === "LongitudinalTimePoint",
+    );
+  const subjectMetadata = inspection?.columns.find(
+    (c) =>
+      c.source === "qcbf" &&
+      c.originalName === "subject" &&
+      c.isIdentifier &&
+      ["nominal", "ordinal"].includes(columnTypes[c.name] ?? c.inferredType),
+  );
+  const suggestedSubject =
+    !connectBy && timePointX && yType === "continuous" ? subjectMetadata?.name : undefined;
+  const connectionColumn = availableConnection ?? suggestedSubject ?? null;
+  const [loadedConnectionKey, setLoadedConnectionKey] = useState<string | null>(null);
 
   const projectRoot = project?.projectMeta.rootPath;
   const fileSourcePath = qcbfSource?.relativePath;
@@ -118,6 +153,18 @@ export default function ChartPanel() {
       c.originalName === "MeanMotion" &&
       (columnTypes[c.name] ?? c.inferredType) !== "excluded",
   )?.name;
+  const connectionKey = JSON.stringify([
+    projectRoot,
+    fileSourceHash,
+    inspection?.qcbfHash,
+    inspection?.externalHash,
+    xCol,
+    yCol,
+    colorByCol,
+    motionColumn,
+    connectionColumn,
+    columnTypesSerialized,
+  ]);
 
   useEffect(() => {
     const lease = captureProjectLease();
@@ -127,6 +174,13 @@ export default function ChartPanel() {
       const columnsToFetch = [xCol, yCol];
       if (colorByCol && !columnsToFetch.includes(colorByCol)) columnsToFetch.push(colorByCol);
       if (motionColumn && !columnsToFetch.includes(motionColumn)) columnsToFetch.push(motionColumn);
+      if (
+        connectionColumn &&
+        !["participant_id", "subject", "session", "run", ...columnsToFetch].includes(
+          connectionColumn,
+        )
+      )
+        columnsToFetch.push(connectionColumn);
       try {
         console.log("[ChartPanel] loading columns:", columnsToFetch);
         const rows = await unwrap(commands.readDataColumns(projectRoot, columnsToFetch));
@@ -138,11 +192,13 @@ export default function ChartPanel() {
           colorByCol,
           columnTypes,
           motionColumn,
+          connectionColumn,
         );
         console.log(
           `[ChartPanel] successfully loaded ${points.length} points (excluded ${excluded})`,
         );
         setChartData(points);
+        setLoadedConnectionKey(connectionKey);
         setExclusionCount({ plotted: points.length, excluded });
       } catch (err) {
         if (!active || (lease && !isCurrentProjectLease(lease))) return;
@@ -164,6 +220,8 @@ export default function ChartPanel() {
     setChartData,
     setExclusionCount,
     motionColumn,
+    connectionColumn,
+    connectionKey,
   ]);
 
   // Reset selected point only when axes or file sources change
@@ -182,18 +240,96 @@ export default function ChartPanel() {
     return data;
   }, [chartData, domainFilters]);
 
+  const swarmGroups = useMemo(() => {
+    if (!xCol || automaticScatter) return [];
+    const present = new Set(filteredData.map((p) => p.x as string));
+    const levels =
+      levelOrderings[xCol] ?? inspection?.columns.find((c) => c.name === xCol)?.levels ?? [];
+    const encountered = chartData.map((p) => p.x as string);
+    return Array.from(new Set([...levels, ...encountered])).filter((level) => present.has(level));
+  }, [chartData, filteredData, xCol, automaticScatter, levelOrderings, inspection]);
+
+  const connections = useMemo(() => {
+    const groups = new Map<string, ChartPoint[]>();
+    if (loadedConnectionKey === connectionKey && connectionColumn) {
+      for (const point of filteredData) {
+        if (point.connectionValue !== undefined) {
+          const group = groups.get(point.connectionValue) ?? [];
+          group.push(point);
+          groups.set(point.connectionValue, group);
+        }
+      }
+    }
+    const eligible = new Set<string>();
+    let ambiguous = 0;
+    for (const [value, points] of groups) {
+      if (new Set(points.map((p) => p.x)).size !== points.length) ambiguous++;
+      else if (points.length >= 2) eligible.add(value);
+    }
+    return { eligible, ambiguous };
+  }, [filteredData, loadedConnectionKey, connectionKey, connectionColumn]);
+  const connected =
+    !!availableConnection &&
+    yType === "continuous" &&
+    (xType === "ordinal" || xType === "continuous") &&
+    connections.eligible.size > 0;
+  const connectedOrdinal = connected && xType === "ordinal";
+  const isScatter = automaticScatter || connected;
+  const renderData: RenderPoint[] = connectedOrdinal
+    ? filteredData.map((point) => ({
+        ...point,
+        originalX: point.x,
+        x: swarmGroups.indexOf(String(point.x)),
+      }))
+    : filteredData;
+
+  const drawConnections: ScatterPlotCustomCanvasLayer<RenderPoint> = (ctx, { nodes }) => {
+    ctx.save();
+    ctx.strokeStyle = colorScheme === "dark" ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.3)";
+    ctx.lineWidth = 1;
+    const groups = new Map<string, typeof nodes>();
+    for (const node of nodes) {
+      const value = node.data.connectionValue;
+      if (value !== undefined && connections.eligible.has(value)) {
+        const group = groups.get(value) ?? [];
+        group.push(node);
+        groups.set(value, group);
+      }
+    }
+    for (const group of groups.values()) {
+      group.sort((a, b) => Number(a.data.x) - Number(b.data.x));
+      ctx.beginPath();
+      group.forEach((node, index) => {
+        if (index === 0) ctx.moveTo(node.x, node.y);
+        else ctx.lineTo(node.x, node.y);
+      });
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
   const colorByValues = useMemo(() => {
     if (!colorByCol) return [];
-    return Array.from(new Set(filteredData.map((p) => p.colorBy).filter(Boolean)));
-  }, [filteredData, colorByCol]);
+    const levels =
+      levelOrderings[colorByCol] ??
+      inspection?.columns.find((c) => c.name === colorByCol)?.levels ??
+      [];
+    const encountered = chartData.map((p) => p.colorBy).filter((value) => value !== undefined);
+    return Array.from(new Set([...levels, ...encountered]));
+  }, [chartData, colorByCol, levelOrderings, inspection]);
 
-  const colorMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    colorByValues.forEach((val, idx) => {
-      map[val!] = OKABE_ITO[idx % OKABE_ITO.length];
-    });
-    return map;
-  }, [colorByValues]);
+  const visibleColorByValues = useMemo(() => {
+    const present = new Set(filteredData.map((p) => p.colorBy));
+    return colorByValues.filter((value) => present.has(value));
+  }, [filteredData, colorByValues]);
+
+  const colorMap = useMemo(
+    () =>
+      Object.fromEntries(
+        colorByValues.map((value, idx) => [value, OKABE_ITO[idx % OKABE_ITO.length]]),
+      ),
+    [colorByValues],
+  );
 
   const nivoTheme = useMemo(() => buildNivoTheme(colorScheme), [colorScheme]);
 
@@ -201,11 +337,11 @@ export default function ChartPanel() {
   const chartMargin = useMemo(
     () => ({
       top: 20,
-      right: 20,
+      right: showRightAxis ? 70 : 20,
       bottom: isCompactChart ? 80 : 60,
       left: 70,
     }),
-    [isCompactChart],
+    [isCompactChart, showRightAxis],
   );
   const axisBottomConfig = useMemo(
     () => ({
@@ -289,16 +425,14 @@ export default function ChartPanel() {
   }
 
   const nivoData = colorByCol
-    ? colorByValues.map((group) => ({
-        id: group ?? "Unknown",
-        data: filteredData
-          .filter((p) => p.colorBy === group)
-          .map((p) => ({ ...p, x: p.x, y: p.y })),
+    ? visibleColorByValues.map((group) => ({
+        id: group,
+        data: renderData.filter((p) => p.colorBy === group).map((p) => ({ ...p, x: p.x, y: p.y })),
       }))
     : [
         {
           id: "data",
-          data: filteredData.map((p) => ({ ...p, x: p.x, y: p.y })),
+          data: renderData.map((p) => ({ ...p, x: p.x, y: p.y })),
         },
       ];
 
@@ -319,11 +453,11 @@ export default function ChartPanel() {
     }
   }
 
-  function renderTooltipContent(data: ChartPoint) {
+  function renderTooltipContent(data: RenderPoint) {
     const subject = data.subject ?? "";
     const session = data.session ?? "";
     const run = data.run ?? "";
-    const xVal = data.x ?? "";
+    const xVal = data.originalX ?? data.x ?? "";
     const yVal = data.y ?? "";
     const hueVal = data.colorBy ?? "";
 
@@ -383,12 +517,16 @@ export default function ChartPanel() {
     ctx.arc(node.x, node.y, node.size / 2, 0, Math.PI * 2);
     ctx.fillStyle = node.color;
     ctx.fill();
-    if (node.data.id === pinnedScan?.id) {
+    ctx.strokeStyle = colorScheme === "dark" ? "white" : "black";
+    ctx.lineWidth = 2;
+    if (showSelectedPointIndicator && node.data.id === selectedPointId) {
       ctx.beginPath();
       ctx.arc(node.x, node.y, node.size / 2 + 3, 0, Math.PI * 2);
-      ctx.strokeStyle = colorScheme === "dark" ? "white" : "black";
-      ctx.lineWidth = 2;
       ctx.stroke();
+    }
+    if (showPinnedPointIndicator && node.data.id === pinnedScan?.id) {
+      const halfSize = node.size / 2 + 6;
+      ctx.strokeRect(node.x - halfSize, node.y - halfSize, halfSize * 2, halfSize * 2);
     }
   }
 
@@ -401,6 +539,43 @@ export default function ChartPanel() {
         {exclusionCount.excluded > 0 &&
           ` (${exclusionCount.excluded} rows excluded due to missing data)`}
       </Text>
+      {connectBy && (
+        <Text size="xs" c="dimmed" px="sm" pb={4} data-testid="chart-connection-guidance">
+          {connected
+            ? connectBy === subjectMetadata?.name && timePointX
+              ? "Each line follows one subject across time points."
+              : `Each line follows one ${connectBy} group in ${xCol} order.`
+            : !availableConnection
+              ? `Connections unavailable: ${connectBy} is absent or excluded.`
+              : xType !== "ordinal" && xType !== "continuous"
+                ? "Connections require ordinal or continuous X."
+                : loadedConnectionKey !== connectionKey
+                  ? "Loading connection measurements."
+                  : "No groups have enough unambiguous measurements to connect."}
+          {connections.ambiguous > 0 &&
+            ` ${connections.ambiguous} group(s) have multiple measurements at the same X; their connections are omitted.`}
+        </Text>
+      )}
+      {suggestedSubject && connections.eligible.size > 0 && (
+        <Text size="xs" px="sm" pb={4} data-testid="chart-connection-suggestion">
+          Follow subjects across time points?{" "}
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            onClick={() => setConnectBy(suggestedSubject)}
+            data-testid="connect-by-subject"
+          >
+            Connect by Subject
+          </Button>
+        </Text>
+      )}
+      {(showSelectedPointIndicator || showPinnedPointIndicator) && (
+        <Text size="xs" c="dimmed" px="sm" pb={4} data-testid="chart-indicator-key">
+          {showSelectedPointIndicator && "○ Selected"}
+          {showSelectedPointIndicator && showPinnedPointIndicator && " · "}
+          {showPinnedPointIndicator && "□ Pinned"}
+        </Text>
+      )}
       <div
         ref={chartContainerRef}
         data-testid="chart-canvas-container"
@@ -419,19 +594,37 @@ export default function ChartPanel() {
             theme={nivoTheme}
             colors={
               colorByCol
-                ? colorByValues.map((v) => hexToRgba(colorMap[v!], chartOpacity))
+                ? visibleColorByValues.map((v) => hexToRgba(colorMap[v], chartOpacity))
                 : [hexToRgba(OKABE_ITO[0], chartOpacity)]
             }
             nodeSize={pointSize}
             renderNode={renderNode}
             onClick={handleClick}
-            axisBottom={axisBottomConfig}
+            axisBottom={
+              connectedOrdinal
+                ? {
+                    ...axisBottomConfig,
+                    tickValues: swarmGroups.map((_, index) => index),
+                    format: (value) => swarmGroups[Number(value)] ?? "",
+                  }
+                : axisBottomConfig
+            }
             axisLeft={axisLeftConfig}
             axisTop={null}
+            axisRight={showRightAxis ? {} : null}
             margin={chartMargin}
             useMesh={true}
             tooltip={renderScatterTooltip}
-            xScale={xScaleConfig}
+            xScale={
+              connectedOrdinal
+                ? { type: "linear", min: -0.5, max: swarmGroups.length - 0.5 }
+                : xScaleConfig
+            }
+            layers={
+              connected
+                ? ["grid", "axes", drawConnections, "nodes", "mesh", "legends", "annotations"]
+                : undefined
+            }
             yScale={yScaleConfig}
             enableGridX={showGridX}
             enableGridY={showGridY}
@@ -443,7 +636,7 @@ export default function ChartPanel() {
               group: p.x as string,
               value: p.y,
             }))}
-            groups={Array.from(new Set(filteredData.map((p) => p.x as string)))}
+            groups={swarmGroups}
             theme={nivoTheme}
             colors={(node: NivoNode) => {
               const colorByVal = node.data?.colorBy;
@@ -461,6 +654,7 @@ export default function ChartPanel() {
             axisBottom={axisBottomConfig}
             axisLeft={axisLeftConfig}
             axisTop={null}
+            axisRight={showRightAxis ? {} : null}
             margin={chartMargin}
             tooltip={renderSwarmTooltip}
             valueScale={yScaleConfig}

@@ -187,16 +187,16 @@ const HELP_DATA: Record<string, HelpContent> = {
   "viz-levelOrdering": {
     title: "Order Categorical Levels",
     subtitle: "Phase 4: Visualization Module",
-    goal: "Control the display order of categories for ordinal and nominal columns in this editor only.",
+    goal: "Control the display order of categories for ordinal and nominal columns in swarmplots and color-by palette assignments in both chart types.",
     steps: [
       "Each categorical column shows its discovered levels in the current order.",
       "Use the up/down arrow buttons to reorder levels for each column.",
       "Ordinal and nominal columns both default to file encounter order.",
-      "Saved ordering affects this editor only, not swarmplot tick order or statistics.",
+      "Saved ordering controls swarmplot tick order and color-by palette assignments, without changing statistics.",
     ],
-    tipTitle: "Chart Order Unchanged",
+    tipTitle: "Consistent Chart Ordering",
     tipContent:
-      "Swarmplots use the encounter order of categories in filtered chart rows, regardless of the saved level order.",
+      "Charts use the saved level order, or file encounter order by default. Filtering hides empty categories without changing the colors of remaining categories.",
   },
   manifest: {
     title: "Project Manifest",
@@ -217,8 +217,8 @@ const HELP_DATA: Record<string, HelpContent> = {
     subtitle: "Phase 4: Visualization Module",
     goal: "Assign axes, inspect charts, and view qCBF brain images for individual data points.",
     steps: [
-      "Use the X-axis, Y-axis, and Color-by dropdowns to configure the chart. Y-axis must be continuous.",
-      "Continuous × continuous produces a scatterplot; categorical × continuous produces a swarmplot.",
+      "Use X-axis, Y-axis, and Color by to configure the chart. Y-axis must be continuous. Connect measurements by independently groups exact non-missing values from any non-excluded column, or None, without changing column types.",
+      "Without eligible explicit connections, continuous X produces a scatterplot and categorical X a swarmplot. Connections follow observed measurements in ordinal or numeric X order, including across missing visits; ambiguous groups keep their markers without lines.",
       "Hover over points to see Subject, Session, Run, and axis values. Click a point to highlight it and load its qCBF image in the NiiVue viewer.",
       "Use the Filters panel (above the chart) to narrow the visible data range on either axis.",
     ],

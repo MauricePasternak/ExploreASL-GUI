@@ -15,7 +15,7 @@ import { comboboxTestIds } from "../common/comboboxTestIds";
 
 interface AxisComboboxItem extends ComboboxItem {
   type?: string;
-  source?: string;
+  sourceLabel?: string;
 }
 
 export default function AxisAssignment() {
@@ -23,6 +23,8 @@ export default function AxisAssignment() {
   const columnTypes = useProjectStore((s) => visualizationSettings(s.project).columnTypes);
   const axisAssignment = useProjectStore((s) => visualizationSettings(s.project).axisAssignment);
   const setAxisAssignment = useVisualizationStore((s) => s.setAxisAssignment);
+  const connectBy = useProjectStore((s) => visualizationSettings(s.project).connectBy);
+  const setConnectBy = useVisualizationStore((s) => s.setConnectBy);
   const filtersExpanded = useProjectStore((s) => visualizationSettings(s.project).filtersExpanded);
   const setFiltersExpanded = useVisualizationStore((s) => s.setFiltersExpanded);
 
@@ -31,6 +33,7 @@ export default function AxisAssignment() {
   const availableColumns = inspection.columns.filter(
     (c) => (columnTypes[c.name] ?? c.inferredType) !== "excluded",
   );
+  const showSources = new Set(availableColumns.map((c) => c.source)).size > 1;
 
   const categoricalColumns = availableColumns.filter((c) => {
     const type = columnTypes[c.name] ?? c.inferredType;
@@ -42,7 +45,7 @@ export default function AxisAssignment() {
       value: c.name,
       label: `${c.name}${c.units ? ` (${c.units})` : ""}`,
       type: columnTypes[c.name] ?? c.inferredType,
-      source: c.source,
+      sourceLabel: c.source === "qcbf" ? "ExploreASL stats" : "External table",
     }));
   }
 
@@ -66,13 +69,13 @@ export default function AxisAssignment() {
         </Badge>
         <span className="dataviz-column-name" data-testid={`axis-option-name-${option.value}`}>
           {option.label}
-        </span>
-        {option.source && (
+        </span>{" "}
+        {showSources && option.sourceLabel && (
           <span
             className="dataviz-option-source"
             data-testid={`axis-option-source-${option.value}`}
           >
-            {option.source}
+            {option.sourceLabel}
           </span>
         )}
       </Group>
@@ -108,6 +111,14 @@ export default function AxisAssignment() {
         onChange={(val) => setAxisAssignment({ colorBy: val || null })}
         renderOption={renderOption}
         {...comboboxTestIds("color-by-select")}
+      />
+      <Select
+        label="Connect measurements by"
+        data={[{ value: "", label: "None" }, ...xData]}
+        value={connectBy ?? ""}
+        onChange={(val) => setConnectBy(val || null)}
+        renderOption={renderOption}
+        {...comboboxTestIds("connect-by-select")}
       />
       <Button
         leftSection={<IconAdjustmentsHorizontal size={14} />}

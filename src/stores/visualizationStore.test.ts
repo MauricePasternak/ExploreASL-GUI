@@ -20,6 +20,19 @@ describe("visualizationStore", () => {
     resetProjectLifecycleForTests();
   });
 
+  it("defaults the X-axis title offset to 48 without overriding saved offsets", () => {
+    expect(acceptedVisualizationSettings().connectBy).toBeNull();
+    expect(acceptedVisualizationSettings().xLegendOffset).toBe(48);
+    useProjectStore.setState({
+      project: projectView(
+        projectFixture("project-1", "Project", "/project", {
+          uiState: { dataVis: { xLegendOffset: 36 } },
+        }),
+      ),
+    });
+    expect(acceptedVisualizationSettings().xLegendOffset).toBe(36);
+  });
+
   it("selectPoint sets selectedPointId", () => {
     const { selectPoint } = useVisualizationStore.getState();
     selectPoint("sub-X_01_ASL_1");

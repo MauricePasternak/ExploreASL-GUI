@@ -368,7 +368,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     }
     let visualization: VisualizationConfig = serde_json::from_value(serde_json::json!({
         "qcbfSource":{"relativePath":"qcbf.tsv","fileHash":"q"}, "joinConfig":{"externalSource":{"absolutePath":copy.path().join("external.csv"),"fileHash":"same","sheetName":null},"keys":[{"left":"subject","right":"id"}],"dropRightOn":true,"naTokens":["NA"],"delimiter":","},
-        "columnTypes":{"group":"nominal"},"levelOrderings":{"group":["A","B"]},"identifiers":{"subject":"subject","session":"session","run":"run"},"axisAssignment":{"x":"group","y":"qcbf","colorBy":null},"domainFilters":{"xMin":null,"xMax":null,"yMin":1,"yMax":2},"stage":"visualize","pointSize":14,"nvColormap":"hot"
+        "columnTypes":{"group":"nominal"},"levelOrderings":{"group":["A","B"]},"identifiers":{"subject":"subject","session":"session","run":"run"},"axisAssignment":{"x":"group","y":"qcbf","colorBy":null},"connectBy":"subject","domainFilters":{"xMin":null,"xMax":null,"yMin":1,"yMax":2},"stage":"visualize","pointSize":14,"showRightAxis":true,"showSelectedPointIndicator":false,"showPinnedPointIndicator":true,"nvColormap":"hot"
     })).unwrap();
     let mut values = expected.data_par.clone();
     values.Quality = Some(1_u8.try_into().unwrap());
@@ -417,6 +417,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
             vis.identifiers = None;
             vis.level_orderings = Some(Default::default());
             vis.axis_assignment = Some(Default::default());
+            vis.connect_by = None;
             vis.domain_filters = Some(Default::default());
             vis.stage = Some("selectData".into());
         }
@@ -430,12 +431,12 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
             .document,
             expected
         );
+        config::save_for_state(&state, generation).unwrap();
+        assert_eq!(
+            crate::project::validation::parse_document(&fs::read(&copy_path).unwrap()).unwrap(),
+            expected
+        );
     }
-    config::save_for_state(&state, generation).unwrap();
-    assert_eq!(
-        crate::project::validation::parse_document(&fs::read(&copy_path).unwrap()).unwrap(),
-        expected
-    );
     let log_dir = copy.path().join("derivatives/ExploreASL/log");
     fs::create_dir_all(&log_dir).unwrap();
     let log = log_dir.join("xASL_module_ASL_sub-01_01_ASL_2.log");

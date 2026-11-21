@@ -1,14 +1,21 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { TestMantineProvider as MantineProvider } from "../../test/render";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useVisualizationStore } from "../../stores/visualizationStore";
 import SettingsDrawer from "./SettingsDrawer";
 import { useProjectStore } from "../../stores/projectStore";
 import { projectView } from "../../schemas/project";
 import { projectFixture } from "../../test/projectFixtures";
+import { activateProjectLease, resetProjectLifecycleForTests } from "../../lib/projectLifecycle";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useProjectStore.getState().cancelAutosave();
+  resetProjectLifecycleForTests();
+});
 
 function renderComponent() {
   return render(
@@ -73,6 +80,8 @@ describe("SettingsDrawer", () => {
     expect(screen.getByTestId("setting-chart-opacity")).toBeInTheDocument();
     expect(screen.getByTestId("setting-show-grid-x")).toBeInTheDocument();
     expect(screen.getByTestId("setting-show-grid-y")).toBeInTheDocument();
+    expect(screen.getByTestId("setting-show-selected-point-indicator")).toBeChecked();
+    expect(screen.getByTestId("setting-show-pinned-point-indicator")).toBeChecked();
     expect(screen.getByTestId("filter-x-min")).toBeInTheDocument();
     expect(screen.getByTestId("filter-x-max")).toBeInTheDocument();
     expect(screen.getByTestId("filter-y-min")).toBeInTheDocument();
@@ -88,6 +97,7 @@ describe("SettingsDrawer", () => {
     expect(screen.getByTestId("setting-y-tick-size")).toBeInTheDocument();
     expect(screen.getByTestId("setting-y-tick-padding")).toBeInTheDocument();
     expect(screen.getByTestId("setting-y-tick-rotation")).toBeInTheDocument();
+    expect(screen.getByTestId("setting-show-right-axis")).not.toBeChecked();
     expect(screen.getByTestId("setting-nv-slice-type")).toBeInTheDocument();
     expect(screen.getByTestId("setting-nv-colormap")).toBeInTheDocument();
     expect(screen.getByTestId("setting-nv-back-color")).toBeInTheDocument();
@@ -95,5 +105,37 @@ describe("SettingsDrawer", () => {
     expect(screen.getByTestId("setting-nv-crosshair")).toBeInTheDocument();
     expect(screen.getByTestId("setting-nv-radiological")).toBeInTheDocument();
     expect(screen.getByTestId("setting-nv-corner-orientation")).toBeInTheDocument();
+  });
+
+  it("toggles the right Y-axis through accepted project preferences", async () => {
+    resetProjectLifecycleForTests();
+    activateProjectLease("project-1", "/project");
+    vi.mocked(invoke).mockClear();
+    const settings = useProjectStore.getState().project!.uiState.dataVis;
+    Object.assign(settings!, { filtersExpanded: true });
+    const user = userEvent.setup();
+    renderComponent();
+    await user.click(screen.getByTestId("settings-tab-axes"));
+    const toggle = screen.getByTestId("setting-show-right-axis");
+    expect(toggle).not.toBeChecked();
+
+    let revision = 0;
+    for (const showRightAxis of [true, false]) {
+      vi.mocked(invoke).mockResolvedValueOnce({
+        ...projectFixture("project-1", "Project", "/project", {
+          uiState: { dataVis: { ...settings, showRightAxis } },
+        }),
+        acceptedRevision: ++revision,
+      });
+      await user.click(toggle);
+      await act(async () => useProjectStore.getState().flushEdits());
+      expect(toggle).toHaveProperty("checked", showRightAxis);
+      expect(invoke).toHaveBeenLastCalledWith(
+        "accept_project_edit",
+        expect.objectContaining({
+          edit: { kind: "visualization", config: expect.objectContaining({ showRightAxis }) },
+        }),
+      );
+    }
   });
 });

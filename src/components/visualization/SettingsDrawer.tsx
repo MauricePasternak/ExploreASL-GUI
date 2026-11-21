@@ -44,6 +44,16 @@ export default function SettingsDrawer() {
   const setShowGridX = useVisualizationStore((s) => s.setShowGridX);
   const showGridY = useProjectStore((s) => visualizationSettings(s.project).showGridY);
   const setShowGridY = useVisualizationStore((s) => s.setShowGridY);
+  const showSelectedPointIndicator = useProjectStore(
+    (s) => visualizationSettings(s.project).showSelectedPointIndicator,
+  );
+  const setShowSelectedPointIndicator = useVisualizationStore(
+    (s) => s.setShowSelectedPointIndicator,
+  );
+  const showPinnedPointIndicator = useProjectStore(
+    (s) => visualizationSettings(s.project).showPinnedPointIndicator,
+  );
+  const setShowPinnedPointIndicator = useVisualizationStore((s) => s.setShowPinnedPointIndicator);
 
   // NiiVue Settings
   const nvRadiological = useProjectStore((s) => visualizationSettings(s.project).nvRadiological);
@@ -76,6 +86,8 @@ export default function SettingsDrawer() {
   const xLegendOffset = useProjectStore((s) => visualizationSettings(s.project).xLegendOffset);
   const setXLegendOffset = useVisualizationStore((s) => s.setXLegendOffset);
 
+  const showRightAxis = useProjectStore((s) => visualizationSettings(s.project).showRightAxis);
+  const setShowRightAxis = useVisualizationStore((s) => s.setShowRightAxis);
   const yTickSize = useProjectStore((s) => visualizationSettings(s.project).yTickSize);
   const setYTickSize = useVisualizationStore((s) => s.setYTickSize);
   const yTickPadding = useProjectStore((s) => visualizationSettings(s.project).yTickPadding);
@@ -220,6 +232,22 @@ export default function SettingsDrawer() {
                     data-testid="setting-show-grid-y"
                   />
                 </Group>
+                <Switch
+                  label="Show selected datapoint"
+                  description="Circular ring"
+                  checked={showSelectedPointIndicator}
+                  onChange={(e) => setShowSelectedPointIndicator(e.currentTarget.checked)}
+                  size="xs"
+                  data-testid="setting-show-selected-point-indicator"
+                />
+                <Switch
+                  label="Show pinned datapoint"
+                  description="Square outline"
+                  checked={showPinnedPointIndicator}
+                  onChange={(e) => setShowPinnedPointIndicator(e.currentTarget.checked)}
+                  size="xs"
+                  data-testid="setting-show-pinned-point-indicator"
+                />
               </Stack>
             </div>
 
@@ -304,7 +332,7 @@ export default function SettingsDrawer() {
                     <NumberInput
                       label="Legend Offset"
                       value={xLegendOffset}
-                      onChange={(val) => setXLegendOffset(typeof val === "number" ? val : 36)}
+                      onChange={(val) => setXLegendOffset(typeof val === "number" ? val : 48)}
                       size="xs"
                       {...numberInputTestIds("setting-x-legend-offset")}
                     />
@@ -348,6 +376,13 @@ export default function SettingsDrawer() {
                 Y-Axis Label & Ticks
               </Text>
               <Stack gap="xs">
+                <Switch
+                  label="Show right Y-axis"
+                  checked={showRightAxis}
+                  onChange={(e) => setShowRightAxis(e.currentTarget.checked)}
+                  size="xs"
+                  data-testid="setting-show-right-axis"
+                />
                 <TextInput
                   label="Axis Label (Legend)"
                   placeholder={axisAssignment.y ? translateColumnName(axisAssignment.y) : "Y-axis"}

@@ -49,6 +49,7 @@ export function transformToChartData(
   colorByCol: string | null,
   columnTypes: Record<string, string> = {},
   motionColumn?: string,
+  connectionColumn?: string | null,
 ): { points: ChartPoint[]; excluded: number } {
   const points: ChartPoint[] = [];
   let excluded = 0;
@@ -86,6 +87,8 @@ export function transformToChartData(
       y: yVal,
       id: `${participantId}_${run}`,
       colorBy,
+      connectionValue:
+        connectionColumn && !isMissing(row[connectionColumn]) ? row[connectionColumn] : undefined,
       participantId,
       subject,
       session,

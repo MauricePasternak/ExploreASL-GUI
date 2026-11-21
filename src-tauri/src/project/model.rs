@@ -765,6 +765,8 @@ pub struct VisualizationConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub axis_assignment: Option<AxisAssignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_filters: Option<DomainFilters>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
@@ -786,6 +788,12 @@ pub struct VisualizationConfig {
     pub show_grid_x: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_grid_y: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_right_axis: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_selected_point_indicator: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_pinned_point_indicator: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nv_radiological: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

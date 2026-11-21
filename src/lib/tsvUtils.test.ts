@@ -53,11 +53,13 @@ describe("transformToChartData", () => {
       null,
       columnTypes,
       "MeanMotion_x",
+      "subject",
     );
     expect(points).toHaveLength(2);
     expect(excluded).toBe(0);
     expect(points[0].y).toBe(0.64);
     expect(points.map((p) => p.meanMotion)).toEqual([0.12, undefined]);
+    expect(points.map((p) => p.connectionValue)).toEqual(["sub-X", "sub-X"]);
   });
 
   it("excludes rows with missing Y values", () => {

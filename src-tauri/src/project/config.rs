@@ -925,6 +925,7 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
                 visualization.identifiers = None;
                 visualization.level_orderings = Some(BTreeMap::new());
                 visualization.axis_assignment = Some(AxisAssignment::default());
+                visualization.connect_by = None;
                 visualization.domain_filters = Some(DomainFilters::default());
                 visualization.stage = Some("selectData".into());
             }

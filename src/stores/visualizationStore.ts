@@ -28,6 +28,7 @@ export interface ChartPoint {
   y: number;
   id: string;
   colorBy?: string;
+  connectionValue?: string;
   participantId: string;
   subject: string;
   session: string;
@@ -76,6 +77,7 @@ interface VisualizationActions {
   setLevelOrdering: (column: string, levels: string[]) => void;
   setLevelOrderings: (orderings: Record<string, string[]>) => void;
   setAxisAssignment: (axis: Partial<AxisAssignment>) => void;
+  setConnectBy: (column: string | null) => void;
   setDomainFilters: (filters: Partial<DomainFilters>) => void;
   setStage: (stage: StepperStage) => void;
   setSplitRatio: (ratio: number) => void;
@@ -88,6 +90,9 @@ interface VisualizationActions {
   setChartOpacity: (opacity: number) => void;
   setShowGridX: (show: boolean) => void;
   setShowGridY: (show: boolean) => void;
+  setShowRightAxis: (show: boolean) => void;
+  setShowSelectedPointIndicator: (show: boolean) => void;
+  setShowPinnedPointIndicator: (show: boolean) => void;
   setNvRadiological: (val: boolean) => void;
   setNvColorbar: (val: boolean) => void;
   setNvCrosshair: (val: boolean) => void;
@@ -129,7 +134,7 @@ interface VisualizationActions {
 
 type VisualizationState = EphemeralState & VisualizationActions;
 
-const INITIAL_PERSISTED: Required<VisualizationConfig> = {
+const INITIAL_PERSISTED: Required<Omit<VisualizationConfig, "connectBy">> = {
   qcbfSource: null,
   joinConfig: null,
   columnTypes: {},
@@ -146,6 +151,9 @@ const INITIAL_PERSISTED: Required<VisualizationConfig> = {
   chartOpacity: 0.8,
   showGridX: true,
   showGridY: true,
+  showRightAxis: false,
+  showSelectedPointIndicator: true,
+  showPinnedPointIndicator: true,
 
   nvRadiological: false,
   nvColorbar: true,
@@ -159,7 +167,7 @@ const INITIAL_PERSISTED: Required<VisualizationConfig> = {
   xTickPadding: 5,
   xTickRotation: -20,
   xLegendOverride: null,
-  xLegendOffset: 36,
+  xLegendOffset: 48,
 
   yTickSize: 5,
   yTickPadding: 5,
@@ -190,7 +198,7 @@ function createInitialVisualizationState() {
 
 /** Presentation defaults only; no editable persisted slice. */
 export function visualizationSettings(project: ProjectFile | null) {
-  return { ...INITIAL_PERSISTED, ...project?.uiState.dataVis };
+  return { connectBy: null, ...INITIAL_PERSISTED, ...project?.uiState.dataVis };
 }
 export const acceptedVisualizationSettings = () =>
   visualizationSettings(useProjectStore.getState().project);
@@ -205,7 +213,7 @@ const EMPTY_CONFIG: VisualizationConfig = {
 function editVisualization(
   update:
     | Partial<VisualizationConfig>
-    | ((settings: Required<VisualizationConfig>) => Partial<VisualizationConfig>),
+    | ((settings: ReturnType<typeof visualizationSettings>) => Partial<VisualizationConfig>),
 ) {
   void useProjectStore
     .getState()
@@ -250,6 +258,7 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
     editVisualization((state) => ({
       axisAssignment: { ...state.axisAssignment, ...axis },
     })),
+  setConnectBy: (column) => editVisualization({ connectBy: column ?? undefined }),
   setDomainFilters: (filters) =>
     editVisualization((state) => ({
       domainFilters: { ...state.domainFilters, ...filters },
@@ -271,6 +280,9 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
   setChartOpacity: (opacity) => editVisualization({ chartOpacity: opacity }),
   setShowGridX: (show) => editVisualization({ showGridX: show }),
   setShowGridY: (show) => editVisualization({ showGridY: show }),
+  setShowRightAxis: (show) => editVisualization({ showRightAxis: show }),
+  setShowSelectedPointIndicator: (show) => editVisualization({ showSelectedPointIndicator: show }),
+  setShowPinnedPointIndicator: (show) => editVisualization({ showPinnedPointIndicator: show }),
   setNvRadiological: (val) => editVisualization({ nvRadiological: val }),
   setNvColorbar: (val) => editVisualization({ nvColorbar: val }),
   setNvCrosshair: (val) => editVisualization({ nvCrosshair: val }),

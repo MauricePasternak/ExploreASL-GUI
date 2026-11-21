@@ -56,9 +56,9 @@ export default function LevelOrdering() {
           Categorical level ordering
         </Text>
         <Text size="sm" c="dimmed">
-          Reorder levels for categorical columns in this editor. Swarmplots keep categories in
-          encounter order from filtered chart rows. Moves use full-list positions, including hidden
-          and off-page neighbors.
+          Reorder levels to control categorical X positions, including explicitly connected ordinal
+          measurements, and color-by palette assignments. Ordering alone does not connect
+          measurements. Moves use full-list positions, including hidden and off-page neighbors.
         </Text>
         <Select
           label={`Categorical column · ${categoricalColumns.length} total`}

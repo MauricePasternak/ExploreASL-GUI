@@ -49,7 +49,7 @@ Pin current SHALL capture raw participant identifier, Run, and display identifie
 #### Scenario: Locate the reference
 
 - **WHEN** filtering changes whether the pinned point is visible
-- **THEN** a visible pin SHALL have a distinct chart marker without recoloring categorical groups or styling selected points; a hidden pin SHALL remain identified in comparison controls
+- **THEN** a visible pin SHALL have a square chart outline when "Show pinned datapoint" is on (default), distinguishable from the optional selected-point circular ring without recoloring categorical groups; a hidden pin SHALL remain identified in comparison controls, and disabling its indicator SHALL NOT clear the reference
 
 ### Requirement: Spatial navigation linking
 
