@@ -703,23 +703,40 @@ export class NativeGuiSession {
     return { from: start, to: end };
   }
 
-  async navigate(route: string): Promise<void> {
-    await this.browser.execute(async (target) => {
-      const bridge = (
-        window as unknown as {
-          __E2E__?: { navigate(route: string): Promise<void>; ready(): Promise<void> };
-        }
-      ).__E2E__;
-      if (bridge) {
-        await bridge.navigate(target);
-        await bridge.ready();
-      } else {
-        window.location.hash = `#${target}`;
-      }
-    }, route);
-    await this.browser.waitUntil(async () => (await this.browser.getUrl()).endsWith(`#${route}`), {
-      timeout: 15_000,
-    });
+  async navigate(requestedRoute: string) {
+    const browser = this.browser;
+    await browser.execute(async (target) => {
+      const bridge = (window as Window & { __E2E__?: { navigate(path: string): Promise<void> } })
+        .__E2E__;
+      if (bridge) await bridge.navigate(target);
+      else window.location.hash = `#${target}`;
+    }, requestedRoute);
+
+    let route = "";
+    await browser.waitUntil(
+      async () => {
+        const previous = route;
+        route = await browser.execute(() => {
+          const current = window.location.hash.slice(1, 4097) || "/";
+          const bridge = (window as Window & { __E2E__?: { currentRoute: string | null } }).__E2E__;
+          if (
+            (bridge && bridge.currentRoute !== current) ||
+            !document.querySelector('[data-testid="app-ready"]') ||
+            document.querySelector('[data-testid="project-restoring"]')
+          )
+            return "";
+          return current;
+        });
+        // ponytail: sample the route twice; verify later page work with a destination control.
+        return route !== "" && route === previous;
+      },
+      {
+        timeout: 15_000,
+        interval: 100,
+        timeoutMsg: `App route did not settle after requesting ${requestedRoute}.`,
+      },
+    );
+    return { requested_route: requestedRoute, route, matched: route === requestedRoute };
   }
 }
 

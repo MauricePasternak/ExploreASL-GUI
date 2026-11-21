@@ -117,6 +117,62 @@ test("MCP advertises native controls, validates inputs and reports missing launc
   }
 });
 
+test("navigation reports the settled route with or without the E2E bridge", async () => {
+  const missingProject = "/project/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/manifest";
+  for (const withBridge of [false, true]) {
+    const gui = new NativeGuiSession();
+    const location = { hash: "#/" };
+    const bridge = {
+      currentRoute: "/",
+      async navigate(path: string) {
+        location.hash = `#${path}`;
+        bridge.currentRoute = path;
+      },
+    };
+    let restoring = false;
+    const document = {
+      querySelector: (selector: string) =>
+        selector === '[data-testid="app-ready"]' ||
+        (selector === '[data-testid="project-restoring"]' && restoring),
+    };
+    Object.defineProperty(gui, "browser", {
+      value: {
+        execute: (fn: (...args: never[]) => unknown, arg?: string) =>
+          vm.runInNewContext(`(${fn.toString()})(arg)`, {
+            window: { location, __E2E__: withBridge ? bridge : undefined },
+            document,
+            arg,
+          }),
+        async waitUntil(condition: () => Promise<boolean>) {
+          if (location.hash === `#${missingProject}`) {
+            restoring = true;
+            assert.equal(await condition(), false);
+            assert.equal(await condition(), false);
+            restoring = false;
+            // The requested route may briefly appear before a project guard redirects.
+            assert.equal(await condition(), false);
+            location.hash = "#/";
+            if (withBridge) assert.equal(await condition(), false);
+            bridge.currentRoute = "/";
+          }
+          assert.equal(await condition(), false);
+          assert.equal(await condition(), true);
+        },
+      },
+    });
+    assert.deepEqual(await gui.navigate(missingProject), {
+      requested_route: missingProject,
+      route: "/",
+      matched: false,
+    });
+    assert.deepEqual(await gui.navigate("/overview"), {
+      requested_route: "/overview",
+      route: "/overview",
+      matched: true,
+    });
+  }
+});
+
 test("size bounds and capacity checks reject before native input; metrics distinguish CSS/image units", async () => {
   for (const width of [0, -1, 1.5, 4097, Infinity])
     assert.equal(SizeSchema.safeParse({ width, height: 900 }).success, false);

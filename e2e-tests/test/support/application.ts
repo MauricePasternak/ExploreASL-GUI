@@ -1,5 +1,5 @@
 import { browser } from "@wdio/globals";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectFixture } from "../../../src/test/projectFixtures";
@@ -143,15 +143,16 @@ export async function resetAndLoadScenario(
   ).document;
   document.projectMeta.currentPhase = "manifest";
   document.projectMeta.dataSource = "bids";
+  const subjectRows = [
+    { id: "sub-01_01", subject: "sub-01", session: "01", groupId: "ungrouped" },
+    { id: "sub-02_01", subject: "sub-02", session: "01", groupId: "ungrouped" },
+    { id: "sub-03_01", subject: "sub-03", session: "01", groupId: "ungrouped" },
+  ];
   document.mappingState = {
     sourceDataPath: ".",
     ingestionComplete: true,
     metadataGroups: [],
-    subjectRows: [
-      { id: "sub-01_01", subject: "sub-01", session: "01", groupId: "ungrouped" },
-      { id: "sub-02_01", subject: "sub-02", session: "01", groupId: "ungrouped" },
-      { id: "sub-03_01", subject: "sub-03", session: "01", groupId: "ungrouped" },
-    ],
+    subjectRows,
   };
   document.uiState.processing = {
     population: {
@@ -181,6 +182,17 @@ export async function resetAndLoadScenario(
     },
   };
   manifest.resolvedVerdicts = { "sub-01_01": { status: "pass", setAt: 0 } };
+  for (const { id, subject, session } of subjectRows) {
+    const perf = join(scenarioRoot, subject, `ses-${session}`, "perf");
+    const output = join(scenarioRoot, "derivatives", "ExploreASL", id);
+    await mkdir(perf, { recursive: true });
+    await mkdir(output, { recursive: true });
+    await writeFile(join(perf, `${subject}_ses-${session}_asl.nii.gz`), "");
+    await writeFile(
+      join(output, `QC_collection_${id}.json`),
+      JSON.stringify({ ASL: { ASL_1: { ASL_Coverage_Perc: 95 } } }),
+    );
+  }
   const easlPath = join(scenarioRoot, "project.easl");
   await writeFile(easlPath, JSON.stringify(document));
   await assertBridgeCall("seed", scenario, easlPath);

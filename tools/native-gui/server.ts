@@ -376,7 +376,7 @@ export function createServer() {
 
   register(
     "navigate",
-    "Navigate logical hash-router path. Reuses E2E navigation/readiness bridge when present. Does not load projects or bypass access gates.",
+    "Navigate a logical hash-router path. Returns requested_route, observed route, and matched (false if the app settled on a different route). Inspect the observed destination after a redirect; wait for a destination control to verify page readiness. Does not bypass project access gates.",
     {
       route: z
         .string()
@@ -384,10 +384,7 @@ export function createServer() {
         .regex(/^\/(?!\/)/)
         .describe("App route such as /overview; no URL or hash prefix."),
     },
-    async (args, gui) => {
-      await gui.navigate(args.route);
-      return text({ route: args.route });
-    },
+    async (args, gui) => text(await gui.navigate(args.route)),
   );
 
   register(

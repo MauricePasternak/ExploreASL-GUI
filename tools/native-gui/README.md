@@ -195,7 +195,10 @@ interaction failure, inspect the exact target with `include_hidden: true` and ta
 screenshot instead of blindly repeating clicks or adding arbitrary sleeps.
 `wait` text uses DOM `textContent`, matching native E2E tests; WebKit can return empty
 `getText()` for rendered buttons. `navigate` accepts logical routes such as `/overview`,
-not full URLs or hash-prefixed paths, and does not bypass project-access checks.
+not full URLs or hash-prefixed paths, and does not bypass project-access checks. It
+returns `requested_route`, the observed `route`, and `matched`. If `matched` is false,
+inspect the reported destination instead of retrying the request. Route observation
+does not replace waiting for a destination control.
 
 ### Manual paths and pointer input
 

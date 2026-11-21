@@ -88,6 +88,7 @@ try {
   );
   assert.equal(typeof opened.observed.route, "string");
   await call("wait", { selector: '[data-testid="settings-modal"]' });
+  await call("click", { selector: '[data-testid="settings-tab-import"]' });
   const filled = JSON.parse(
     resultText(
       await call("fill", { selector: '[data-testid="settings-add-delimiter-input"]', value: ";" }),
@@ -181,9 +182,14 @@ try {
   await call("close", {}, "ses_native_gui_smoke_b");
   await call("click", { selector: '[data-testid="settings-save-close-btn"]' });
   await call("wait", { selector: '[data-testid="settings-modal"]', state: "hidden" });
-  await call("navigate", { route: "/overview" });
+  const overview = JSON.parse(resultText(await call("navigate", { route: "/overview" })));
+  assert.deepEqual(overview, { requested_route: "/overview", route: "/overview", matched: true });
   await call("wait", { selector: '[data-testid="overview-page"]' });
   await call("keys", { keys: ["Tab"] });
+  const missingProject = "/project/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/manifest";
+  const redirected = JSON.parse(resultText(await call("navigate", { route: missingProject })));
+  assert.deepEqual(redirected, { requested_route: missingProject, route: "/", matched: false });
+  await call("wait", { selector: '[data-testid="welcome-card"]' });
   await call("close");
   const closedDiagnostics = JSON.parse(resultText(await call("diagnostics")));
   assert.equal(closedDiagnostics.driver.process_running, false);
@@ -192,6 +198,7 @@ try {
   const relaunched = JSON.parse(resultText(await call("launch")));
   assert.equal(relaunched.workspace, launched.workspace);
   await call("click", { selector: '[data-testid="layout-open-settings-btn"]' });
+  await call("click", { selector: '[data-testid="settings-tab-import"]' });
   await call("wait", { selector: '[data-testid="settings-delimiter-btn-;"]' });
   await call("click", { selector: '[data-testid="settings-save-close-btn"]' });
   await call("close");
@@ -228,7 +235,10 @@ try {
   await call("wait", { selector: '[data-testid="welcome-card"]', state: "hidden" });
   await call("wait", { selector: '[data-testid="landing-invalid-profiles-alert"]' });
   await call("click", { selector: '[data-testid="layout-open-settings-btn"]' });
+  await call("click", { selector: '[data-testid="settings-tab-profiles"]' });
   await call("wait", { selector: `[data-testid="profile-invalid-${profile.id}"]` });
+  await call("click", { selector: '[data-testid="settings-tab-import"]' });
+  await call("wait", { selector: '[data-testid="settings-add-delimiter-input"]' });
   await call("wait", { selector: '[data-testid="settings-delimiter-btn-;"]', state: "hidden" });
   const { identifier } = JSON.parse(
     await readFile(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"),
