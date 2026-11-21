@@ -1,16 +1,13 @@
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { TestMantineProvider as MantineProvider } from "./test/render";
 import { MemoryRouter } from "react-router";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
-import { seedValidProfileGate } from "./test/landingProfileGate";
+import { seedValidProfileGate, seedZeroProfilesGate } from "./test/landingProfileGate";
 import { useGlobalStore } from "./stores/globalStore";
 import { useProjectStore } from "./stores/projectStore";
 import App from "./App";
-
-vi.mock("./components/settings/SettingsModal", () => ({
-  default: () => <div data-testid="mock-settings-modal" />,
-}));
 
 describe("App", () => {
   beforeEach(() => {
@@ -90,5 +87,30 @@ describe("App", () => {
     await waitFor(() =>
       expect(onReady).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/" })),
     );
+  });
+
+  it("opens General from the toolbar and Execution Profiles from onboarding", async () => {
+    seedZeroProfilesGate();
+    const user = userEvent.setup();
+    render(
+      <MantineProvider env="test">
+        <MemoryRouter initialEntries={["/"]}>
+          <App e2e={{ enabled: true, onReady: vi.fn() }} />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+
+    await user.click(screen.getByTestId("layout-open-settings-btn"));
+    expect(screen.getByRole("tab", { name: "General", selected: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeDisabled();
+    expect(
+      screen.getByText("Update checks are only available in production builds."),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save & Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(screen.getByRole("tab", { name: "Execution Profiles", selected: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add Profile" })).toBeVisible();
   });
 });

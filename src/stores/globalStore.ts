@@ -34,6 +34,7 @@ interface GlobalState {
   validateAllProfiles: () => Promise<void>;
   hasValidProfile: () => boolean;
   setTheme: (theme: "light" | "dark") => void;
+  setCheckForUpdatesAutomatically: (enabled: boolean) => void;
   setTokenSubDelimiters: (delimiters: string[]) => void;
   setPreserveStagingDir: (preserve: boolean) => void;
   addRecentProject: (path: string, projectId?: string, name?: string) => void;
@@ -367,6 +368,12 @@ export const useGlobalStore = create<GlobalState>((set, get) => ({
   setTheme: (theme) => {
     set((state) => ({
       settings: { ...state.settings, theme },
+    }));
+  },
+
+  setCheckForUpdatesAutomatically: (enabled) => {
+    set((state) => ({
+      settings: { ...state.settings, checkForUpdatesAutomatically: enabled },
     }));
   },
 

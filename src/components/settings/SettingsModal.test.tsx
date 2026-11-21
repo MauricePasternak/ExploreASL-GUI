@@ -74,6 +74,7 @@ describe("SettingsModal", () => {
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
 
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Execution Profiles" }));
     await userEvent.click(within(dialog).getByTestId("profile-manager-add-btn"));
     fireEvent.change(within(dialog).getByTestId("profile-form-label"), {
       target: { value: "Detected MATLAB" },
@@ -108,13 +109,14 @@ describe("SettingsModal", () => {
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
 
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Import" }));
     fireEvent.change(within(dialog).getByLabelText(/add delimiter/i), {
-      target: { value: "-" },
+      target: { value: ";" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: /add delimiter/i }));
 
     await waitFor(() => {
-      expect(useGlobalStore.getState().settings.tokenSubDelimiters).toEqual(["_", "-"]);
+      expect(useGlobalStore.getState().settings.tokenSubDelimiters).toEqual(["_", "-", ";"]);
     });
   });
 
@@ -127,6 +129,7 @@ describe("SettingsModal", () => {
 
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Import" }));
     const toggle = within(dialog).getByTestId("settings-preserve-staging-dir");
     expect(toggle).not.toBeChecked();
 
@@ -147,6 +150,7 @@ describe("SettingsModal", () => {
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
 
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Import" }));
     fireEvent.change(within(dialog).getByLabelText(/add delimiter/i), {
       target: { value: " _ " },
     });
@@ -157,7 +161,7 @@ describe("SettingsModal", () => {
     });
   });
 
-  it("renders existing profiles from the global store", () => {
+  it("renders existing profiles from the global store", async () => {
     const profile = makeMatlabProfile({ id: "stored-profile-id", label: "Stored Profile" });
     useGlobalStore.setState({
       settings: { ...DEFAULT_SETTINGS, executionProfiles: [profile] },
@@ -172,6 +176,7 @@ describe("SettingsModal", () => {
 
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
-    expect(within(dialog).getByTestId(`profile-row-${profile.id}`)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Execution Profiles" }));
+    expect(within(dialog).getByTestId(`profile-row-${profile.id}`)).toBeVisible();
   });
 });

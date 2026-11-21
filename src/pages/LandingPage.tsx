@@ -95,7 +95,7 @@ function projectErrorDetails(
 export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: LandingPageProps = {}) {
   const navigate = useNavigate();
   const outletContext = useOutletContext<LayoutOutletContext | undefined>();
-  const onOpenSettings = onOpenSettingsProp ?? outletContext?.onOpenSettings ?? (() => {});
+  const onOpenSettings = onOpenSettingsProp ?? (() => outletContext?.onOpenSettings("profiles"));
   const [loading, setLoading] = useState(false);
   const menuTargets = useRef<Record<string, HTMLButtonElement | null>>({});
   const createProject = useProjectStore((state) => state.createProject);
@@ -1018,7 +1018,7 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
                   data-testid="bids-setup-details"
                   style={{ fontSize: "var(--mantine-font-size-sm)" }}
                 >
-                  <summary data-testid="bids-setup-details-toggle" style={{ cursor: "pointer" }}>
+                  <summary data-testid="bids-setup-details-toggle">
                     Technical details: planned file changes
                   </summary>
                   <Stack

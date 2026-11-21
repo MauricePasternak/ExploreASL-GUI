@@ -37,6 +37,7 @@ export const RecentProjectsSchema = z.array(z.unknown()).transform((entries) => 
 export const GlobalSettingsSchema = z.object({
   executionProfiles: z.array(ExecutionProfileSchema).default([]),
   theme: z.enum(["light", "dark"]).default("light"),
+  checkForUpdatesAutomatically: z.boolean().default(true),
   recentProjects: RecentProjectsSchema.default([]),
   tokenSubDelimiters: z
     .array(TokenSubDelimiterSchema)
@@ -55,6 +56,7 @@ export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>;
 export const DEFAULT_SETTINGS: GlobalSettings = {
   executionProfiles: [],
   theme: "light",
+  checkForUpdatesAutomatically: true,
   recentProjects: [],
   tokenSubDelimiters: ["_", "-"],
   import: {

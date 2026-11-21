@@ -54,11 +54,7 @@ const PHASE_NAV = [
 ] as const;
 
 export interface LayoutOutletContext {
-  onOpenSettings: () => void;
-}
-
-interface LayoutProps {
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: "profiles") => void;
 }
 
 function showCloseError(projectId: string, title: string, error: unknown) {
@@ -74,7 +70,7 @@ function showCloseError(projectId: string, title: string, error: unknown) {
   });
 }
 
-export default function Layout({ onOpenSettings }: LayoutProps) {
+export default function Layout({ onOpenSettings }: LayoutOutletContext) {
   const [opened, { toggle, close: closeMobileNav }] = useDisclosure(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [leaveTarget, setLeaveTarget] = useState<"home" | "exit">("home");
@@ -410,7 +406,7 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
                 aria-label="Open settings"
                 variant="subtle"
                 color="blue"
-                onClick={onOpenSettings}
+                onClick={() => onOpenSettings()}
                 data-testid="layout-open-settings-btn"
               >
                 <IconSettings size={18} />

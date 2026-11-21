@@ -9,12 +9,14 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useGlobalStore } from "../stores/globalStore";
 import { useImportStore } from "../stores/importStore";
 import { useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
 import { __resetStartupUpdateCheckForTests } from "../lib/updateStartup";
 import { showErrorNotification } from "../lib/errorNotifications";
 import UpdateManager from "./UpdateManager";
+import SettingsModal from "./settings/SettingsModal";
 
 vi.mock("../lib/errorNotifications", () => ({ showErrorNotification: vi.fn() }));
 
@@ -65,6 +67,7 @@ describe("UpdateManager", () => {
 
   afterEach(() => {
     cleanup();
+    useGlobalStore.setState(useGlobalStore.getInitialState(), true);
     vi.restoreAllMocks();
   });
 
@@ -90,6 +93,46 @@ describe("UpdateManager", () => {
 
     await Promise.resolve();
     expect(check).not.toHaveBeenCalled();
+  });
+
+  it("remembers the automatic-check opt-out without blocking a manual check", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const renderSettings = () =>
+      render(
+        <MantineProvider env="test">
+          <UpdateManager
+            enabled
+            renderSettings={(updateCheckControls) => (
+              <SettingsModal opened onClose={onClose} updateCheckControls={updateCheckControls} />
+            )}
+          />
+        </MantineProvider>,
+      );
+
+    const firstLaunch = renderSettings();
+    await waitFor(() => expect(check).toHaveBeenCalledOnce());
+    const automaticCheckToggle = () =>
+      screen.getByRole("switch", { name: /^Check for updates automatically/ });
+    const toggle = automaticCheckToggle();
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: "Save & Close" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    firstLaunch.unmount();
+
+    __resetStartupUpdateCheckForTests();
+    useGlobalStore.setState(useGlobalStore.getInitialState(), true);
+    await useGlobalStore.getState().loadSettings();
+    renderSettings();
+    await Promise.resolve();
+    expect(check).toHaveBeenCalledOnce();
+    expect(automaticCheckToggle()).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("ExploreASL GUI is up to date.")).toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(check).toHaveBeenLastCalledWith({ timeout: 30_000 });
   });
 
   it("does nothing when no update is available", async () => {
