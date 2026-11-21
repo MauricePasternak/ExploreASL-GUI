@@ -614,9 +614,17 @@ Import progress SHALL use matching native snapshots while attached, otherwise au
 - **WHEN** discovery finds a native run or falls back to committed artifacts
 - **THEN** status authority, Preparing initialization, and staleness SHALL follow these rules:
 
-When discovery finds no active or replayable native run, the progress table SHALL use `read_import_status` to audit committed project artifacts, then compute staleness by diffing current config against `mostRecentConfig`. While a native run is attached, its matching snapshots SHALL determine authoritative status and terminal outcomes.
+When Step 5 discovery finds no active or replayable native run, the progress table SHALL use `read_import_status` to audit committed project artifacts, then compute staleness by diffing accepted config against `mostRecentConfig`. While a native run is attached, its matching snapshots SHALL determine authoritative status and terminal outcomes.
 
 Run-correlated structured events MAY update provisional running diagnostics, but parser completion SHALL NOT establish completed status. Every selected subject SHALL start pending when its reservation enters Preparing; only verified committed native outcomes or safe committed-artifact audit SHALL establish completion.
+
+#### Scenario: Historical audit is pending or fails after run discovery
+
+- **WHEN** Step 5 has found no active or replayable native run and the committed-artifact audit is pending or fails
+- **THEN** Step 5 SHALL show the history loading state or an actionable audit error, keep Back and Next usable, and disable Start Import and subject selection until the audit succeeds
+- **AND** an audit error SHALL NOT be interpreted as empty history
+
+If an authoritative native run supersedes a pending audit, Step 5 SHALL wait until the run is no longer attached and obtain fresh history before enabling Start Import or subject selection.
 
 #### Scenario: Table shows reconstructed status on re-visit
 

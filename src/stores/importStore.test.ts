@@ -733,6 +733,55 @@ describe("importStore BIDS review slice", () => {
     expect(state.bidsReview.skippedSubjects).toEqual([]);
   });
 
+  it("ignores an older scan success after a newer scan completes", async () => {
+    let resolveOld!: (value: unknown) => void;
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+    );
+    const oldScan = useImportStore.getState().startBidsScan("/old-project");
+    vi.mocked(invoke).mockResolvedValueOnce({ groups: [], skipped: ["sub-current_1"] });
+    await useImportStore.getState().startBidsScan("/current-project");
+    const currentReview = useImportStore.getState().bidsReview;
+
+    resolveOld({ groups: [SAMPLE_SIDECAR_GROUP], skipped: [] });
+    await oldScan;
+
+    expect(useImportStore.getState().bidsReview).toBe(currentReview);
+    expect(currentReview).toMatchObject({
+      scanComplete: true,
+      scanError: null,
+      detectedGroups: [],
+      skippedSubjects: ["sub-current_1"],
+    });
+  });
+
+  it("ignores a pending scan failure after project reset", async () => {
+    let rejectOld!: (error: Error) => void;
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectOld = reject;
+        }),
+    );
+    const oldScan = useImportStore.getState().startBidsScan("/closed-project");
+    useImportStore.getState().resetImport();
+    const resetReview = useImportStore.getState().bidsReview;
+
+    rejectOld(new Error("obsolete scan failure"));
+    await oldScan;
+
+    expect(useImportStore.getState().bidsReview).toBe(resetReview);
+    expect(resetReview).toEqual({
+      scanComplete: false,
+      scanError: null,
+      detectedGroups: [],
+      skippedSubjects: [],
+    });
+  });
+
   it("retryBidsScan clears scanError and re-invokes scan_bids_sidecars", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
 

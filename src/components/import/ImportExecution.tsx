@@ -24,16 +24,15 @@ import {
   setupImportListeners,
 } from "../../lib/importEvents";
 import { buildImportPlan, selectImportEntries } from "../../lib/importPlan";
+import { computeStaleness } from "../../lib/importStaleness";
+import { readImportStatus } from "../../lib/importStatus";
 import {
   captureProjectLease,
   isCurrentProjectLease,
   isProjectWorkAccepted,
   registerProjectTask,
 } from "../../lib/projectLifecycle";
-import {
-  reconcileCommittedImportStatus,
-  reconcileImportTerminal,
-} from "../../lib/importTerminalCoordinator";
+import { reconcileImportTerminal } from "../../lib/importTerminalCoordinator";
 import { resolveLogicalSource } from "../../lib/projectPaths";
 import { useGlobalStore } from "../../stores/globalStore";
 import {
@@ -60,6 +59,10 @@ const PHASE_META: Record<ImportPhase, { label: string; color: string }> = {
   interrupted: { label: "Interrupted", color: "yellow" },
 };
 const ACTIVE: ImportPhase[] = ["preparing", "running", "finalizing", "cancelling"];
+
+type Discovery =
+  | { status: "checking-run" | "loading-history" | "ready" }
+  | { status: "run-error" | "history-error"; message: string };
 
 function importPlan(projectRoot: string) {
   const store = acceptedImportSettings();
@@ -132,6 +135,11 @@ function ImportLogPanel({ lines }: { lines: string[] }) {
 }
 
 export default function ImportExecution() {
+  const generation = useProjectStore((s) => s.project?.activationGeneration);
+  return <ImportExecutionContent key={generation} generation={generation} />;
+}
+
+function ImportExecutionContent({ generation }: { generation: number | undefined }) {
   const navigate = useNavigate();
   const phase = useImportStore((state) => state.importPhase);
   const progress = useImportStore((state) => state.importProgress);
@@ -158,10 +166,9 @@ export default function ImportExecution() {
     selectedProfileId ??
     executionProfiles.find((profile) => validation[profile.id]?.valid)?.id ??
     null;
-  const [discovery, setDiscovery] = useState<"loading" | "ready" | "error">(() =>
-    captureProjectLease() ? "loading" : "ready",
-  );
-  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [discovery, setDiscovery] = useState<Discovery>(() => ({
+    status: generation !== undefined && captureProjectLease() ? "checking-run" : "ready",
+  }));
   const [selectedSubjectOverride, setSelectedSubjectOverride] = useState<string[] | null>(null);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -197,10 +204,60 @@ export default function ImportExecution() {
   useEffect(() => {
     let disposed = false;
     const lease = captureProjectLease();
-    if (!lease)
-      return () => {
-        disposed = true;
-      };
+    if (!lease || generation === undefined) return;
+    const isCurrent = () => !disposed && isCurrentProjectLease(lease);
+    let stopWaitingForRun: (() => void) | undefined;
+    const loadHistory = async () => {
+      if (!isCurrent()) return;
+      const before = useImportStore.getState();
+      if (before.activeRunId || before.terminalRunId) {
+        stopWaitingForRun = useImportStore.subscribe((state) => {
+          if (state.activeRunId || state.terminalRunId) return;
+          stopWaitingForRun?.();
+          stopWaitingForRun = undefined;
+          void loadHistory();
+        });
+        return;
+      }
+      const result = await readImportStatus(generation).then(
+        (statuses) => ({ statuses }),
+        (error: unknown) => ({ error }),
+      );
+      if (!isCurrent()) return;
+      const current = useImportStore.getState();
+      if (
+        current.activeRunId ||
+        current.terminalRunId ||
+        current.importProgress !== before.importProgress
+      ) {
+        // An intervening run may already have been acknowledged. Its snapshot
+        // covers only selected subjects; re-audit before allowing another Start.
+        void loadHistory();
+        return;
+      }
+      if ("error" in result) {
+        const { error } = result;
+        console.error(
+          "[import] History audit failed",
+          { projectGeneration: lease.generation },
+          error,
+        );
+        setDiscovery({
+          status: "history-error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      const settings = acceptedImportSettings();
+      const subjects = [...new Set(settings.subjectRows.map((row) => row.subject))];
+      const lastConfig = useProjectStore.getState().project?.uiState.import?.mostRecentConfig;
+      current.reconstructProgressFromLockFiles(
+        result.statuses,
+        subjects,
+        computeStaleness(settings, lastConfig ?? null),
+      );
+      setDiscovery({ status: "ready" });
+    };
     const context = {
       operation: "setup_discovery_listeners",
       runId: null as string | null,
@@ -210,14 +267,14 @@ export default function ImportExecution() {
     const discover = async () => {
       try {
         const listeners = await setupImportDiscoveryListeners(lease);
-        cleanupRef.current = listeners.cleanup;
-        if (disposed || !isCurrentProjectLease(lease)) {
+        if (!isCurrent()) {
           listeners.cleanup();
           return;
         }
+        cleanupRef.current = listeners.cleanup;
         context.operation = "get_active_import_run";
         const run = await getActiveImportRun();
-        if (disposed || !lease || !isCurrentProjectLease(lease)) return;
+        if (!isCurrent()) return;
         if (run) {
           context.runId = run.runId;
           context.phase = run.lifecycle;
@@ -225,7 +282,7 @@ export default function ImportExecution() {
           listeners.bindRun(run.runId);
           context.operation = "attach_import_run";
           const attached = await attachImportRun(run.runId);
-          if (disposed || !isCurrentProjectLease(lease)) {
+          if (!isCurrent()) {
             listeners.cleanup();
             return;
           }
@@ -238,29 +295,40 @@ export default function ImportExecution() {
             void reconcileImportTerminal(attached.runId, lease).catch(() => undefined);
           }
         } else {
-          context.operation = "reconstruct_import_status";
-          await reconcileCommittedImportStatus(lease);
+          setDiscovery({ status: "loading-history" });
+          await loadHistory();
+          return;
         }
-        if (!disposed) setDiscovery("ready");
+        setDiscovery({ status: "ready" });
       } catch (error) {
+        if (!isCurrent()) return;
         console.error("[import] Run discovery failed", context, error);
-        if (!disposed) {
-          setDiscoveryError(error instanceof Error ? error.message : String(error));
-          setDiscovery("error");
-        }
+        setDiscovery({
+          status: "run-error",
+          message: error instanceof Error ? error.message : String(error),
+        });
       }
     };
     void discover();
     return () => {
       disposed = true;
+      stopWaitingForRun?.();
       cleanupRef.current?.();
       cleanupRef.current = null;
     };
-  }, [bindListeners]);
+  }, [generation]);
+
+  const navigationLocked =
+    discovery.status === "checking-run" ||
+    discovery.status === "run-error" ||
+    activeRunId !== null ||
+    ACTIVE.includes(phase);
+  const runAdmissionLocked =
+    navigationLocked || terminalRunId !== null || discovery.status !== "ready";
 
   const startAttempt = useCallback(
     async (confirmed?: { subjects: string[]; plan: RelocationPlan }) => {
-      if (starting || discovery !== "ready" || activeRunId) return;
+      if (starting || runAdmissionLocked) return;
       const lease = captureProjectLease();
       if (!lease || !isCurrentProjectLease(lease) || !isProjectWorkAccepted()) return;
       if (!useProjectStore.getState().project?.uiState.import?.selectedProfileId) {
@@ -368,10 +436,9 @@ export default function ImportExecution() {
       }
     },
     [
-      activeRunId,
       bindListeners,
-      discovery,
       effectiveProfileId,
+      runAdmissionLocked,
       selectedSubjects,
       starting,
       subjectRows,
@@ -499,8 +566,6 @@ export default function ImportExecution() {
     }
   }, [confirmationRequired, confirmingStoppedGeneration, confirmingStoppedRunId, terminalRunId]);
 
-  const locked = ACTIVE.includes(phase) || discovery !== "ready";
-  const runAdmissionLocked = locked || terminalRunId !== null;
   const profileValid = Boolean(effectiveProfileId && validation[effectiveProfileId]?.valid);
   const sourceAvailable = ["available", "unconfigured"].includes(sourceAvailability.status);
   const meta = PHASE_META[phase];
@@ -512,14 +577,14 @@ export default function ImportExecution() {
           <Button
             leftSection={<IconArrowLeft size={16} />}
             variant="default"
-            disabled={locked}
+            disabled={navigationLocked}
             onClick={() => setActiveStep(4)}
             data-testid="import-back-btn"
           >
             Back: Preview
           </Button>
           <Button
-            disabled={locked}
+            disabled={navigationLocked}
             onClick={async () => {
               const lease = captureProjectLease();
               const project = useProjectStore.getState().project;
@@ -554,16 +619,30 @@ export default function ImportExecution() {
           </Badge>
         }
       />
-      {discovery === "loading" ? (
+      {discovery.status === "checking-run" ? (
         <Alert data-testid="import-discovery-loading">Checking native import work…</Alert>
       ) : null}
-      {discoveryError ? (
+      {discovery.status === "run-error" ? (
         <Alert
           color="red"
           icon={<IconAlertTriangle size={16} />}
           data-testid="import-discovery-error"
         >
-          {discoveryError}
+          {discovery.message}
+        </Alert>
+      ) : null}
+      {discovery.status === "loading-history" && !activeRunId && !terminalRunId ? (
+        <Alert data-testid="import-history-loading">Checking committed import history…</Alert>
+      ) : null}
+      {discovery.status === "history-error" ? (
+        <Alert
+          color="red"
+          icon={<IconAlertTriangle size={16} />}
+          title="Could not check committed import history"
+          data-testid="import-history-error"
+        >
+          {discovery.message} Check that the project directory and its files are readable, then
+          return from Preview to try again.
         </Alert>
       ) : null}
       {runError ? (

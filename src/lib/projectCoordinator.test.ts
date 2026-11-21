@@ -42,7 +42,6 @@ beforeEach(() => {
     }
     if (command === "activate_project") return projectFixture("b", "B", "/b");
     if (command === "get_active_import_run" || command === "get_active_run") return null;
-    if (command === "read_import_status") return [];
     if (command === "shutdown_project_runtime")
       return {
         success: true,
@@ -112,6 +111,7 @@ describe("project coordinator", () => {
     const projectA = projectView(projectFixture("a", "A", "/a"));
     const projectB = projectFixture("b", "B", "/b");
     projectB.document.mappingState = { sourceDataPath: "./source" };
+    projectB.document.uiState.import = { completed: true, mostRecentConfig: null };
     useProjectStore.setState({ project: projectA, loaded: true, isDirty: false });
     useImportStore.setState({ importLog: ["A"] });
     activateProjectLease("a", "/a");
@@ -154,7 +154,6 @@ describe("project coordinator", () => {
       "get_project_snapshot",
       "inspect_source_path",
       "get_active_import_run",
-      "read_import_status",
       "get_active_run",
     ]);
   });

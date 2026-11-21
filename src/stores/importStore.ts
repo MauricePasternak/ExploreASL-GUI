@@ -402,6 +402,8 @@ async function scanBidsSidecars(rootPath: string) {
 // Store
 // =============================================================================
 
+let latestBidsScan: symbol | undefined;
+
 export const useImportStore = create<ImportState>((set, get) => ({
   ...INITIAL_STATE,
 
@@ -978,6 +980,7 @@ export const useImportStore = create<ImportState>((set, get) => ({
   },
 
   resetImport: () => {
+    latestBidsScan = undefined;
     set(createInitialImportState());
   },
 
@@ -986,9 +989,12 @@ export const useImportStore = create<ImportState>((set, get) => ({
   // ---------------------------------------------------------------------------
 
   startBidsScan: async (rootPath: string) => {
+    const request = Symbol();
+    latestBidsScan = request;
     console.debug("[importStore] startBidsScan:", rootPath);
     try {
       const { detectedGroups, skippedSubjects } = await scanBidsSidecars(rootPath);
+      if (latestBidsScan !== request) return;
 
       console.debug("[importStore] scan_bids_sidecars success:", {
         groups: detectedGroups.length,
@@ -1004,6 +1010,7 @@ export const useImportStore = create<ImportState>((set, get) => ({
         },
       });
     } catch (err) {
+      if (latestBidsScan !== request) return;
       const message = err instanceof Error ? err.message : String(err);
       console.error("[importStore] startBidsScan error:", message, err);
       set({
@@ -1062,6 +1069,7 @@ export const useImportStore = create<ImportState>((set, get) => ({
    * The calling component must call `navigate("/")` separately.
    */
   backToLanding: () => {
+    latestBidsScan = undefined;
     console.debug("[importStore] backToLanding");
     set({
       bidsReview: {
@@ -1074,6 +1082,7 @@ export const useImportStore = create<ImportState>((set, get) => ({
   },
 
   resetBidsReview: () => {
+    latestBidsScan = undefined;
     set({
       bidsReview: {
         scanComplete: false,

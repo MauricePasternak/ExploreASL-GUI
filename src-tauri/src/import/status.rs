@@ -2,6 +2,7 @@ use super::output::{validate_project_root_for_staging, validate_subject_componen
 use super::types::{ImportSubjectStatus, ImportSubjectStatusKind};
 use super::validation::validate_staging_root;
 use crate::app::state::AppState;
+use crate::error::MutexExt;
 use anyhow::{Context, Result as AnyResult};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,18 +71,28 @@ pub fn copy_lock_files_paths(
     Ok(())
 }
 
-pub(super) fn read_import_status_for_state(
+pub(super) async fn read_import_status_for_state(
     state: &AppState,
+    generation: u64,
 ) -> AnyResult<Vec<ImportSubjectStatus>> {
-    let project_root = state
-        .active_project_root
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Active project state lock was poisoned"))?
-        .clone()
-        .context("No active project root")?;
-    let project_root =
-        fs::canonicalize(project_root).context("Failed to canonicalize active project root")?;
-    read_import_status_impl(project_root)
+    // Tauri may schedule the async command after the active project has changed.
+    let ownership = {
+        let config = state.project_config.lock_or_bail("Project configuration")?;
+        let active = config
+            .active
+            .as_ref()
+            .context("No active project configuration")?;
+        anyhow::ensure!(
+            active.generation == generation,
+            "Project activation expired"
+        );
+        active.ownership.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        ownership.verify_root_identity()?;
+        read_import_status_impl(ownership.root().to_path_buf())
+    })
+    .await?
 }
 
 pub(super) fn is_committed_import_subject(project_root: &Path, subject: &str) -> AnyResult<bool> {

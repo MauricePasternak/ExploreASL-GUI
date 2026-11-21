@@ -172,8 +172,11 @@ pub fn acknowledge_import_run(
 
 #[tauri::command]
 #[specta::specta]
-pub fn read_import_status(
+pub async fn read_import_status(
     state: State<'_, AppState>,
+    generation: u64,
 ) -> Result<Vec<ImportSubjectStatus>, CommandError> {
-    super::status::read_import_status_for_state(&state).into_command_result()
+    super::status::read_import_status_for_state(&state, generation)
+        .await
+        .into_command_result()
 }

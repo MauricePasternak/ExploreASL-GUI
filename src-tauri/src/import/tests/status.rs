@@ -4,13 +4,30 @@ use crate::import::status::{
     read_import_status_impl,
 };
 use crate::import::types::ImportSubjectStatusKind;
+use crate::project::{
+    config,
+    model::{DataSource, ProjectSnapshot},
+};
 use std::fs;
 use std::path::{Path, PathBuf};
+use tauri::async_runtime::block_on;
 
 fn status_root(root: &Path, subject: &str) -> PathBuf {
     let lock = import_lock_dir(root, subject);
     fs::create_dir_all(&lock).unwrap();
     lock
+}
+
+fn activate_dicom(state: &AppState, root: &Path) -> ProjectSnapshot {
+    let candidate = config::create_for_state(
+        state,
+        root.to_string_lossy().into_owned(),
+        "Project".into(),
+        DataSource::Dicom,
+        "profile".into(),
+    )
+    .unwrap();
+    config::activate_for_state(state, candidate.candidate_id, false).unwrap()
 }
 
 #[test]
@@ -66,14 +83,36 @@ fn audit_rejects_symlinked_roots_and_marks_special_subject_entries_failed() {
 
 #[test]
 fn state_owned_audit_rejects_missing_active_project() {
-    assert!(read_import_status_for_state(&AppState::default()).is_err());
+    assert!(block_on(read_import_status_for_state(&AppState::default(), 1)).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn current_activation_cannot_audit_replacement_directory() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let state = AppState::default();
+    let active = activate_dicom(&state, &root);
+    fs::rename(&root, workspace.path().join("moved-project")).unwrap();
+    fs::create_dir(&root).unwrap();
+
+    let error = block_on(read_import_status_for_state(
+        &state,
+        active.activation_generation,
+    ))
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Project directory identity changed while active"
+    );
 }
 
 #[test]
 fn active_root_audit_classifies_ready_dangling_partial_absent_and_special_entries() {
     let temp = tempfile::tempdir().unwrap();
     let state = AppState::default();
-    crate::project::ownership::own_project(&state, temp.path());
+    let active = activate_dicom(&state, temp.path());
     let complete = status_root(temp.path(), "COMPLETE");
     fs::write(complete.join("999_ready.status"), "ready").unwrap();
     fs::create_dir_all(temp.path().join("rawdata/sub-COMPLETE")).unwrap();
@@ -93,7 +132,11 @@ fn active_root_audit_classifies_ready_dangling_partial_absent_and_special_entrie
         "not a dir",
     )
     .unwrap();
-    let actual = read_import_status_for_state(&state).unwrap();
+    let actual = block_on(read_import_status_for_state(
+        &state,
+        active.activation_generation,
+    ))
+    .unwrap();
     assert!(
         actual
             .iter()
@@ -109,4 +152,22 @@ fn active_root_audit_classifies_ready_dangling_partial_absent_and_special_entrie
         );
     }
     assert!(!actual.iter().any(|s| s.subject == "ABSENT"));
+
+    let candidate = config::inspect_for_state(
+        &state,
+        temp.path()
+            .join("project.easl")
+            .to_string_lossy()
+            .into_owned(),
+        vec![],
+    )
+    .unwrap();
+    let reopened = config::activate_for_state(&state, candidate.candidate_id, false).unwrap();
+    assert_ne!(active.activation_generation, reopened.activation_generation);
+    let expired = block_on(read_import_status_for_state(
+        &state,
+        active.activation_generation,
+    ))
+    .unwrap_err();
+    assert_eq!(expired.to_string(), "Project activation expired");
 }

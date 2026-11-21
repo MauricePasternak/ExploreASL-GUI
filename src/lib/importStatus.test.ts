@@ -13,16 +13,16 @@ describe("readImportStatus", () => {
 
     vi.mocked(invoke).mockResolvedValueOnce(mockStatuses);
 
-    const result = await readImportStatus();
+    const result = await readImportStatus(17);
 
-    expect(invoke).toHaveBeenCalledWith("read_import_status");
+    expect(invoke).toHaveBeenCalledWith("read_import_status", { generation: 17 });
     expect(result).toEqual(mockStatuses);
   });
 
   it("returns empty array when no subjects have lock files", async () => {
     vi.mocked(invoke).mockResolvedValueOnce([]);
 
-    const result = await readImportStatus();
+    const result = await readImportStatus(17);
 
     expect(result).toEqual([]);
   });

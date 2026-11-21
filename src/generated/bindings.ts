@@ -140,8 +140,10 @@ export const commands = {
     typedError<ImportRunSnapshot_Serialize, CommandError>(
       __TAURI_INVOKE("confirm_import_worker_stopped", { runId }),
     ),
-  readImportStatus: () =>
-    typedError<ImportSubjectStatus[], CommandError>(__TAURI_INVOKE("read_import_status")),
+  readImportStatus: (generation: number) =>
+    typedError<ImportSubjectStatus[], CommandError>(
+      __TAURI_INVOKE("read_import_status", { generation }),
+    ),
   listSubjects: (projectRoot: string, dataSource: string | null) =>
     typedError<SubjectInfo[], CommandError>(
       __TAURI_INVOKE("list_subjects", { projectRoot, dataSource }),

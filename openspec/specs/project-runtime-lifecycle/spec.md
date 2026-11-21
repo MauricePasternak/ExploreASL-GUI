@@ -219,7 +219,7 @@ Activation SHALL inspect native import-run metadata after import-relocation reco
 #### Scenario: No durable import run exists
 
 - **WHEN** no native import record exists
-- **THEN** normal configuration exposure and committed-artifact status reconstruction SHALL continue
+- **THEN** activation SHALL expose accepted configuration without waiting for a committed-artifact audit; the Import execution view SHALL reconstruct committed status if its discovery finds no active or replayable native run
 
 ### Requirement: Single-instance project activation
 

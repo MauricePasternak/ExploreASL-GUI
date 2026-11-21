@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 
 import ImportExecution from "./ImportExecution";
-import { useImportStore } from "../../stores/importStore";
+import { EMPTY_IMPORT_SETTINGS, useImportStore } from "../../stores/importStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { projectView } from "../../schemas/project";
 import { projectFixture } from "../../test/projectFixtures";
@@ -18,6 +18,7 @@ import { activateProjectLease, resetProjectLifecycleForTests } from "../../lib/p
 import { useGlobalStore } from "../../stores/globalStore";
 import { DEFAULT_SETTINGS } from "../../schemas/globalSettings";
 import { processingProfile } from "../../test/processingFixtures";
+import type { ImportSubjectStatus } from "../../lib/importStatus";
 
 beforeEach(() => {
   vi.mocked(listen)
@@ -47,6 +48,244 @@ function renderExecution() {
     </MantineProvider>,
   );
 }
+
+describe("ImportExecution history audit", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((settle, fail) => {
+      resolve = settle;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function openHistoryProject() {
+    const subjectRows = ["FRESH", "STALE", "FAILED", "NEW"].map((subject) => ({
+      id: `${subject}/01`,
+      subject,
+      session: "01",
+      groupId: subject === "STALE" ? "changed" : "global",
+    }));
+    const mostRecentConfig = {
+      ...EMPTY_IMPORT_SETTINGS,
+      subjectRows,
+      metadataGroups: [{ id: "changed", label: "Changed", bidsParams: {} }],
+    };
+    const project = projectFixture("project-1", "Project", "/project", {
+      mappingState: mostRecentConfig,
+      uiState: { import: { mostRecentConfig, selectedProfileId: processingProfile.id } },
+    });
+    useProjectStore.getState().acceptSnapshot(project);
+    activateProjectLease("project-1", "/project");
+    useGlobalStore.setState({
+      settings: { ...DEFAULT_SETTINGS, executionProfiles: [processingProfile] },
+      profileValidationState: { [processingProfile.id]: { valid: true, errors: [] } },
+    });
+    useImportStore.setState({
+      importProgress: { FRESH: { subject: "FRESH", session: "01", status: "completed" } },
+    });
+    return project;
+  }
+
+  function expectAuditLocks() {
+    expect(screen.getByTestId("start-import-btn")).toBeDisabled();
+    expect(screen.getByTestId("import-subject-select-matching")).toBeDisabled();
+    expect(screen.getByTestId("import-back-btn")).toBeEnabled();
+    expect(screen.getByTestId("import-next-params-btn")).toBeEnabled();
+  }
+
+  it("renders during discovery and audit, then selects only subjects needing import", async () => {
+    const project = openHistoryProject();
+    const discovery = deferred<null>();
+    const history = deferred<ImportSubjectStatus[]>();
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_active_import_run") return discovery.promise;
+      if (command === "read_import_status") return history.promise;
+      return [];
+    });
+
+    renderExecution();
+    expect(screen.getByTestId("import-execution")).toBeInTheDocument();
+    expect(screen.getByTestId("import-discovery-loading")).toBeInTheDocument();
+    expect(screen.getByTestId("import-back-btn")).toBeDisabled();
+    expect(screen.getByTestId("import-next-params-btn")).toBeDisabled();
+    expect(invoke).not.toHaveBeenCalledWith("read_import_status", expect.anything());
+
+    await act(async () => discovery.resolve(null));
+    expect(await screen.findByTestId("import-history-loading")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("read_import_status", { generation: 1 });
+    expectAuditLocks();
+
+    const edited = structuredClone(project);
+    edited.acceptedRevision += 1;
+    edited.document.mappingState = {
+      ...edited.document.mappingState,
+      metadataGroups: [
+        { id: "changed", label: "Changed", bidsParams: { ArterialSpinLabelingType: "PCASL" } },
+      ],
+    };
+    await act(async () => {
+      useProjectStore.getState().acceptSnapshot(edited);
+      history.resolve([
+        { subject: "FRESH", status: "completed" },
+        { subject: "STALE", status: "completed" },
+        { subject: "FAILED", status: "failed" },
+      ]);
+    });
+    expect(screen.queryByTestId("import-history-loading")).not.toBeInTheDocument();
+    expect(screen.getByTestId("start-import-btn")).toBeEnabled();
+    for (const [subject, status, selected] of [
+      ["FRESH", "completed", false],
+      ["STALE", "completed", true],
+      ["FAILED", "failed", true],
+      ["NEW", "pending", true],
+    ] as const) {
+      const row = within(screen.getByText(subject).closest("tr")!);
+      expect(row.getByTestId(`status-${status}`)).toBeInTheDocument();
+      expect(row.getByTestId(`import-table-select-${subject}`)).toHaveProperty("checked", selected);
+    }
+    expect(screen.getByTestId("stale-overlay")).toBeInTheDocument();
+  });
+
+  it("shows a local actionable error without treating a failed audit as empty history", async () => {
+    openHistoryProject();
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_active_import_run") return null;
+      if (command === "read_import_status") throw new Error("Access denied");
+      return [];
+    });
+
+    renderExecution();
+    const alert = await screen.findByTestId("import-history-error");
+    expect(alert).toHaveTextContent("Access denied");
+    expect(alert).toHaveTextContent("return from Preview to try again");
+    expect(screen.queryByTestId("import-discovery-error")).not.toBeInTheDocument();
+    expectAuditLocks();
+    expect(useImportStore.getState().importProgress.FRESH.status).toBe("completed");
+  });
+
+  it.each(["remount", "replacement"])("discards an audit response after %s", async (change) => {
+    const project = openHistoryProject();
+    const oldHistory = deferred<ImportSubjectStatus[]>();
+    let auditCount = 0;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_active_import_run") return null;
+      if (command === "read_import_status" && auditCount++ === 0) return oldHistory.promise;
+      return [];
+    });
+
+    const view = renderExecution();
+    await screen.findByTestId("import-history-loading");
+    if (change === "remount") {
+      view.unmount();
+      renderExecution();
+    } else {
+      await act(async () => {
+        activateProjectLease("project-1", "/project");
+        useProjectStore.setState({ project: projectView({ ...project, activationGeneration: 2 }) });
+      });
+    }
+    await vi.waitFor(() => expect(screen.getByTestId("start-import-btn")).toBeEnabled());
+    await act(async () => oldHistory.resolve([{ subject: "FRESH", status: "completed" }]));
+    expect(useImportStore.getState().importProgress.FRESH.status).toBe("pending");
+  });
+
+  it.each(["discovery", "acknowledged", "attached"])("audits history after %s", async (race) => {
+    openHistoryProject();
+    const discovery = deferred<null>();
+    const history = deferred<ImportSubjectStatus[]>();
+    const refreshed = deferred<ImportSubjectStatus[]>();
+    const duringDiscovery = race === "discovery";
+    let auditCount = 0;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_active_import_run") return discovery.promise;
+      if (command === "read_import_status") {
+        auditCount += 1;
+        return !duringDiscovery && auditCount === 1 ? history.promise : refreshed.promise;
+      }
+      return [];
+    });
+    renderExecution();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("get_active_import_run"));
+    if (!duringDiscovery) {
+      await act(async () => discovery.resolve(null));
+      await screen.findByTestId("import-history-loading");
+    }
+
+    const run = {
+      runId: "native-run",
+      lifecycle: "running" as const,
+      ownershipGeneration: 1,
+      profileId: processingProfile.id,
+      selectedSubjects: ["FRESH"],
+      createdAtMs: 1,
+      updatedAtMs: 2,
+      subjectOutcomes: [],
+      confirmationRequired: false,
+    };
+    act(() => useImportStore.getState().bindImportRunSnapshot(run));
+    if (duringDiscovery) {
+      await act(async () => discovery.resolve(null));
+      expect(auditCount).toBe(0);
+      expect(screen.queryByTestId("import-discovery-loading")).not.toBeInTheDocument();
+    }
+    expect(screen.getByTestId("import-back-btn")).toBeDisabled();
+    expect(screen.getByTestId("import-next-params-btn")).toBeDisabled();
+    act(() => {
+      useImportStore.getState().reconcileImportRunSnapshot({
+        ...run,
+        lifecycle: "failed",
+        terminalResult: "failed",
+        updatedAtMs: 3,
+        subjectOutcomes: [
+          {
+            subject: "FRESH",
+            outcome: "failed",
+            committed: false,
+            readyLockVerified: false,
+            rawdataVerified: false,
+          },
+        ],
+      });
+    });
+    const acknowledge = () =>
+      useImportStore.setState({ terminalRunId: null, ownershipGeneration: null });
+    if (duringDiscovery) {
+      expect(auditCount).toBe(0);
+      expectAuditLocks();
+      await act(async () => acknowledge());
+    } else if (race === "acknowledged") {
+      act(acknowledge);
+      expectAuditLocks();
+      expect(auditCount).toBe(1);
+      await act(async () => history.resolve([{ subject: "FRESH", status: "completed" }]));
+    } else {
+      await act(async () => history.reject(new Error("Superseded audit failed")));
+      expect(auditCount).toBe(1);
+      expectAuditLocks();
+      expect(screen.queryByTestId("import-history-error")).not.toBeInTheDocument();
+      await act(async () => acknowledge());
+    }
+    expect(auditCount).toBe(duringDiscovery ? 1 : 2);
+    expectAuditLocks();
+    expect(screen.getByTestId("import-history-loading")).toBeInTheDocument();
+    expect(useImportStore.getState().importProgress.FRESH.status).toBe("failed");
+    expect(useImportStore.getState().importProgress.STALE).toBeUndefined();
+
+    await act(async () =>
+      refreshed.resolve([
+        { subject: "FRESH", status: "failed" },
+        { subject: "STALE", status: "completed" },
+      ]),
+    );
+    expect(screen.getByTestId("start-import-btn")).toBeEnabled();
+    expect(screen.getByTestId("import-table-select-FRESH")).toBeChecked();
+    expect(screen.getByTestId("import-table-select-STALE")).not.toBeChecked();
+    expect(useImportStore.getState().importProgress.STALE.status).toBe("completed");
+    expect(auditCount).toBe(duringDiscovery ? 1 : 2);
+  });
+});
 
 describe("ImportExecution authoritative lifecycle", () => {
   it("updates live subject status and conversion steps without granting parser completion authority", async () => {
@@ -346,6 +585,7 @@ describe("ImportExecution authoritative lifecycle", () => {
     expect(await screen.findByText("Running")).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("get_active_import_run");
     expect(invoke).toHaveBeenCalledWith("attach_import_run", { runId: "import-run-1" });
+    expect(invoke).not.toHaveBeenCalledWith("read_import_status", expect.anything());
     expect(screen.getByTestId("start-import-btn")).toBeDisabled();
     expect(useImportStore.getState().activeRunId).toBe("import-run-1");
   });
@@ -412,6 +652,7 @@ describe("ImportExecution authoritative lifecycle", () => {
     ).toBe(false);
     expect(useProjectStore.getState().project?.uiState.import?.completed).toBe(true);
     expect(useImportStore.getState().terminalRunId).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("read_import_status", expect.anything());
   });
 
   it("blocks Start and shows actionable discovery failures", async () => {
@@ -432,6 +673,8 @@ describe("ImportExecution authoritative lifecycle", () => {
       "native unavailable",
     );
     expect(screen.getByTestId("start-import-btn")).toBeDisabled();
+    expect(screen.getByTestId("import-back-btn")).toBeDisabled();
+    expect(screen.getByTestId("import-next-params-btn")).toBeDisabled();
     expect(console.error).toHaveBeenCalledExactlyOnceWith(
       "[import] Run discovery failed",
       {
@@ -709,6 +952,10 @@ describe("ImportExecution authoritative lifecycle", () => {
     activateProjectLease("project-1", "/project");
     let finish!: () => void;
     let fail!: (error: Error) => void;
+    let finishHistory!: (statuses: ImportSubjectStatus[]) => void;
+    const history = new Promise<ImportSubjectStatus[]>((resolve) => {
+      finishHistory = resolve;
+    });
     let saves = 0;
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "accept_project_edit") return configured;
@@ -720,9 +967,11 @@ describe("ImportExecution authoritative lifecycle", () => {
         });
         return configured;
       }
-      return command === "read_import_status" || command === "list_module_logs" ? [] : null;
+      if (command === "read_import_status") return history;
+      return command === "list_module_logs" ? [] : null;
     });
     renderExecution();
+    await screen.findByTestId("import-history-loading");
     await userEvent.click(screen.getByTestId("import-next-params-btn"));
     await vi.waitFor(() => expect(saves).toBe(1));
     expect(screen.queryByTestId("parameters-route")).not.toBeInTheDocument();
@@ -735,5 +984,6 @@ describe("ImportExecution authoritative lifecycle", () => {
     await vi.waitFor(() => expect(saves).toBe(2));
     finish();
     expect(await screen.findByTestId("parameters-route")).toBeInTheDocument();
+    await act(async () => finishHistory([]));
   });
 });

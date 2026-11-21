@@ -7,11 +7,9 @@ import {
   registerProjectTask,
   type ProjectLease,
 } from "./projectLifecycle";
-import { acceptedImportSettings, useImportStore } from "../stores/importStore";
+import { useImportStore } from "../stores/importStore";
 import { useProjectStore } from "../stores/projectStore";
 import { ImportRunSnapshotSchema, type ImportRunSnapshot } from "../schemas/importSchemas";
-import { computeStaleness } from "./importStaleness";
-import { readImportStatus } from "./importStatus";
 import { projectRequest } from "./projectPersistence";
 
 function ownsTerminal(runId: string, lease: ProjectLease): boolean {
@@ -71,10 +69,7 @@ export async function reconcileImportRunForActivation(): Promise<ImportRunSnapsh
   if (!lease || !isCurrentProjectLease(lease)) return null;
   const raw = await unwrap(commands.getActiveImportRun());
   if (!isCurrentProjectLease(lease)) return null;
-  if (raw == null) {
-    await reconcileCommittedImportStatus(lease);
-    return null;
-  }
+  if (raw == null) return null;
   const snapshot = ImportRunSnapshotSchema.parse(raw);
   useImportStore.getState().bindImportRunSnapshot(snapshot);
   if (
@@ -84,22 +79,4 @@ export async function reconcileImportRunForActivation(): Promise<ImportRunSnapsh
     await reconcileImportTerminal(snapshot.runId, lease);
   }
   return snapshot;
-}
-
-export async function reconcileCommittedImportStatus(
-  lease: ProjectLease | null = captureProjectLease(),
-): Promise<void> {
-  if (!lease || !isCurrentProjectLease(lease)) return;
-  const statuses = await readImportStatus();
-  if (!isCurrentProjectLease(lease)) return;
-  const store = useImportStore.getState();
-  const subjects = [...new Set(acceptedImportSettings().subjectRows.map((row) => row.subject))];
-  store.reconstructProgressFromLockFiles(
-    statuses,
-    subjects,
-    computeStaleness(
-      acceptedImportSettings(),
-      useProjectStore.getState().project?.uiState.import?.mostRecentConfig ?? null,
-    ),
-  );
 }
