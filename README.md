@@ -348,6 +348,8 @@ pnpm tauri dev
 > [!TIP]
 > `pnpm dev` serves the frontend at `http://localhost:1420`, but native APIs are not mocked there. Use `pnpm tauri dev` for application workflows requiring settings, filesystem access, dialogs, or execution. Vitest tests provide their own Tauri mocks.
 
+OpenSpec checks (`pnpm spec:validate` and `pnpm spec:doctor`) require OpenSpec 2 installed globally: `npm install --global @fission-ai/openspec@2`.
+
 ### Typed native commands
 
 Rust command definitions are the source of truth for application IPC. Tauri Specta
