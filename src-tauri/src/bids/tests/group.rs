@@ -1,4 +1,5 @@
 use super::*;
+use crate::bids::inventory::Inventory;
 use std::fs;
 use tempfile::TempDir;
 
@@ -91,7 +92,13 @@ fn test_group_by_fingerprint_single_group() {
     fs::write(perf2.join("sub-02_aslcontext.tsv"), context_tsv).unwrap();
 
     let subjects = crate::bids::scan::parse_bids_structure(root).unwrap();
-    let result = group_by_fingerprint(root, &subjects).unwrap();
+    let result = group_by_fingerprint(
+        root,
+        &subjects,
+        &mut Inventory::default(),
+        &mut ParseCache::default(),
+    )
+    .unwrap();
     assert_eq!(result.groups.len(), 1);
     assert_eq!(result.groups[0].subjects.len(), 2);
     assert!(result.skipped.is_empty());
@@ -126,7 +133,13 @@ fn test_group_by_fingerprint_multi_group() {
     .unwrap();
 
     let subjects = crate::bids::scan::parse_bids_structure(root).unwrap();
-    let result = group_by_fingerprint(root, &subjects).unwrap();
+    let result = group_by_fingerprint(
+        root,
+        &subjects,
+        &mut Inventory::default(),
+        &mut ParseCache::default(),
+    )
+    .unwrap();
     assert_eq!(result.groups.len(), 2);
     assert!(result.skipped.is_empty());
 }
@@ -159,7 +172,13 @@ fn test_group_by_fingerprint_skipped_missing_sidecar() {
     .unwrap();
 
     let subjects = crate::bids::scan::parse_bids_structure(root).unwrap();
-    let result = group_by_fingerprint(root, &subjects).unwrap();
+    let result = group_by_fingerprint(
+        root,
+        &subjects,
+        &mut Inventory::default(),
+        &mut ParseCache::default(),
+    )
+    .unwrap();
     assert_eq!(result.groups.len(), 1);
     assert_eq!(result.groups[0].subjects.len(), 1);
     assert_eq!(result.skipped.len(), 1);
@@ -195,7 +214,13 @@ fn test_group_by_fingerprint_skipped_partial_missing_sidecar() {
     .unwrap();
 
     let subjects = crate::bids::scan::parse_bids_structure(root).unwrap();
-    let result = group_by_fingerprint(root, &subjects).unwrap();
+    let result = group_by_fingerprint(
+        root,
+        &subjects,
+        &mut Inventory::default(),
+        &mut ParseCache::default(),
+    )
+    .unwrap();
     assert_eq!(result.groups.len(), 0);
     assert_eq!(result.skipped.len(), 1);
     assert_eq!(result.skipped[0], "sub-01_1");
@@ -250,7 +275,13 @@ fn test_group_by_fingerprint_derived_m0type_governs_over_raw_sidecar_label() {
     fs::write(perf_b.join("sub-02_aslcontext.tsv"), context_tsv).unwrap();
 
     let subjects = crate::bids::scan::parse_bids_structure(root).unwrap();
-    let result = group_by_fingerprint(root, &subjects).unwrap();
+    let result = group_by_fingerprint(
+        root,
+        &subjects,
+        &mut Inventory::default(),
+        &mut ParseCache::default(),
+    )
+    .unwrap();
     // Both subjects have identical remaining fingerprint fields and both
     // derive M0Type=Separate (m0scan file present). MUST group together
     // despite raw sidecar M0Type differing ("Included" vs "Absent").
@@ -348,7 +379,13 @@ fn group_params_do_not_claim_first_members_differing_raw_values() {
     }
     let subjects = crate::bids::scan::parse_bids_structure(tmp.path()).unwrap();
     for subjects in [subjects.clone(), subjects.into_iter().rev().collect()] {
-        let scan = group_by_fingerprint(tmp.path(), &subjects).unwrap();
+        let scan = group_by_fingerprint(
+            tmp.path(),
+            &subjects,
+            &mut Inventory::default(),
+            &mut ParseCache::default(),
+        )
+        .unwrap();
         assert_eq!(scan.groups.len(), 1);
         let group = &scan.groups[0];
         assert_eq!(group.subjects.len(), 3);
@@ -447,7 +484,12 @@ fn multi_run_membership_and_late_context_contracts() {
         subjects[0].sessions[0]
             .asl_files
             .sort_by(|a, b| a.path.cmp(&b.path));
-        let scan = group_by_fingerprint(root, &subjects);
+        let scan = group_by_fingerprint(
+            root,
+            &subjects,
+            &mut Inventory::default(),
+            &mut ParseCache::default(),
+        );
         if group_count == 0 {
             let error = format!("{:#}", scan.unwrap_err());
             assert!(

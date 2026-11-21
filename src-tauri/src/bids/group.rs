@@ -8,8 +8,7 @@ use std::path::Path;
 use crate::bids::scan::BidsSubject;
 use crate::bids::schema::BidsAslMetadata;
 use crate::bids::sidecar::{
-    canonicalize_number, discover_metadata, extract_fingerprint, load_effective_json,
-    parse_asl_context,
+    ParseCache, canonicalize_number, discover_metadata, extract_fingerprint, load_effective_json,
 };
 use crate::bids::vendor::{
     derive_labeling_type, derive_m0_type, derive_sequence, derive_vendor,
@@ -237,7 +236,12 @@ fn validate_acquisition_metadata(metadata: &BidsAslMetadata) -> AnyResult<()> {
 /// Group subjects by fingerprint hash.
 ///
 /// Preflight image-owned JSON/associations per session; read context late while grouping.
-pub fn group_by_fingerprint(root: &Path, subjects: &[BidsSubject]) -> AnyResult<BidsSidecarScan> {
+pub(super) fn group_by_fingerprint(
+    root: &Path,
+    subjects: &[BidsSubject],
+    inventory: &mut super::inventory::Inventory,
+    cache: &mut ParseCache,
+) -> AnyResult<BidsSidecarScan> {
     // Map: hash → (SidecarGroup-under-construction, first sidecar JSON)
     use std::collections::BTreeMap;
 
@@ -274,7 +278,7 @@ pub fn group_by_fingerprint(root: &Path, subjects: &[BidsSubject]) -> AnyResult<
                 .map(|image| {
                     let path = Path::new(&image.path);
                     let resolved = (|| -> anyhow::Result<_> {
-                        let sources = discover_metadata(root, path)?;
+                        let sources = discover_metadata(root, path, inventory)?;
                         let context = sources
                             .context_path
                             .as_ref()
@@ -285,7 +289,7 @@ pub fn group_by_fingerprint(root: &Path, subjects: &[BidsSubject]) -> AnyResult<
                                 )
                             })?
                             .clone();
-                        let json = load_effective_json(&sources)?;
+                        let json = load_effective_json(&sources, cache)?;
                         Ok((path, json, context))
                     })();
                     resolved.map_err(|error| anyhow::anyhow!("Image {}: {error:#}", path.display()))
@@ -300,8 +304,8 @@ pub fn group_by_fingerprint(root: &Path, subjects: &[BidsSubject]) -> AnyResult<
                 }
             };
             for (image_path, sidecar, context_path) in acquisitions {
-                let asl_context = match parse_asl_context(&context_path) {
-                    Ok(context) => Some(context),
+                let asl_context = match cache.context(&context_path) {
+                    Ok(context) => Some(context.to_string()),
                     Err(error) => {
                         log::warn!("Skipping {key}, image {}: {error:#}", image_path.display());
                         skipped.push(key.clone());
@@ -315,8 +319,8 @@ pub fn group_by_fingerprint(root: &Path, subjects: &[BidsSubject]) -> AnyResult<
                 // scanner/sequence (but different raw sidecar M0Type labels caused by
                 // converter inconsistency) still group together.
                 let sidecar_m0type = sidecar.get("M0Type").and_then(|v| v.as_str());
-                let perf_path = image_path.parent().expect("discovered image has a parent");
-                let derived_m0 = derive_m0_type(perf_path, asl_context.as_deref(), sidecar_m0type);
+                let derived_m0 =
+                    derive_m0_type(session.has_m0_image, asl_context.as_deref(), sidecar_m0type);
 
                 validate_acquisition_metadata(&derive_bids_metadata(
                     &sidecar,

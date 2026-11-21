@@ -1,4 +1,5 @@
 use super::*;
+use crate::bids::inventory::Inventory;
 use std::fs;
 use tempfile::TempDir;
 
@@ -42,7 +43,7 @@ fn test_resolve_sessions_cross_sectional_default() {
     fs::create_dir(&sub_dir).unwrap();
     fs::create_dir(sub_dir.join("perf")).unwrap();
 
-    let sessions = resolve_sessions(&sub_dir);
+    let sessions = resolve_sessions(&sub_dir, &mut Inventory::default());
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_label, "1");
     assert!(!sessions[0].has_explicit_session);
@@ -55,7 +56,7 @@ fn test_resolve_sessions_explicit_ses01() {
     fs::create_dir(&sub_dir).unwrap();
     fs::create_dir(sub_dir.join("ses-01")).unwrap();
 
-    let sessions = resolve_sessions(&sub_dir);
+    let sessions = resolve_sessions(&sub_dir, &mut Inventory::default());
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_label, "01");
     assert!(sessions[0].has_explicit_session);
@@ -68,7 +69,7 @@ fn test_resolve_sessions_non_numeric_baseline() {
     fs::create_dir(&sub_dir).unwrap();
     fs::create_dir(sub_dir.join("ses-baseline")).unwrap();
 
-    let sessions = resolve_sessions(&sub_dir);
+    let sessions = resolve_sessions(&sub_dir, &mut Inventory::default());
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_label, "baseline");
     assert!(sessions[0].has_explicit_session);
@@ -82,7 +83,7 @@ fn test_resolve_sessions_longitudinal() {
     fs::create_dir(sub_dir.join("ses-01")).unwrap();
     fs::create_dir(sub_dir.join("ses-02")).unwrap();
 
-    let mut sessions = resolve_sessions(&sub_dir);
+    let mut sessions = resolve_sessions(&sub_dir, &mut Inventory::default());
     sessions.sort_by(|a, b| a.session_label.cmp(&b.session_label));
     assert_eq!(sessions.len(), 2);
     assert_eq!(sessions[0].session_label, "01");
@@ -98,7 +99,7 @@ fn test_resolve_sessions_cross_sectional_anat_only() {
     fs::create_dir(&sub_dir).unwrap();
     fs::create_dir(sub_dir.join("anat")).unwrap();
 
-    let sessions = resolve_sessions(&sub_dir);
+    let sessions = resolve_sessions(&sub_dir, &mut Inventory::default());
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_label, "1");
     assert!(!sessions[0].has_explicit_session);
@@ -111,7 +112,7 @@ fn test_resolve_sessions_explicit_ses1() {
     fs::create_dir(&sub_dir).unwrap();
     fs::create_dir(sub_dir.join("ses-1")).unwrap();
 
-    let sessions = resolve_sessions(&sub_dir);
+    let sessions = resolve_sessions(&sub_dir, &mut Inventory::default());
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_label, "1");
     assert!(sessions[0].has_explicit_session);
@@ -124,6 +125,6 @@ fn test_resolve_sessions_no_perf_no_anat_no_ses() {
     let sub_dir = tmp.path().join("sub-01");
     fs::create_dir(&sub_dir).unwrap();
 
-    let sessions = resolve_sessions(&sub_dir);
+    let sessions = resolve_sessions(&sub_dir, &mut Inventory::default());
     assert!(sessions.is_empty());
 }

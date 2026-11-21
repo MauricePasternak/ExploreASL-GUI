@@ -1,5 +1,7 @@
 use crate::bids::group::{BidsSidecarScan, group_by_fingerprint};
-use crate::bids::scan::parse_bids_structure;
+use crate::bids::inventory::Inventory;
+use crate::bids::scan::parse_bids_structure_with_inventory;
+use crate::bids::sidecar::ParseCache;
 use crate::bids::sidecar::discover_metadata;
 use crate::error::{CommandError, IntoCommandResult};
 use crate::project::setup::{self, SetupCommandError, SetupCommitResult, SetupMode, SetupPlan};
@@ -51,24 +53,30 @@ pub struct BidsCheckResult {
 
 #[tauri::command]
 #[specta::specta]
-pub fn check_bids_dataset(
-    state: tauri::State<'_, crate::app::state::AppState>,
+pub async fn check_bids_dataset(
+    app: tauri::AppHandle,
     root_path: String,
 ) -> Result<BidsCheckResult, CommandError> {
-    let trace = CommandTrace::new("check_bids_dataset");
-    trace.arg("root_path", &root_path);
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let trace = CommandTrace::new("check_bids_dataset");
+        trace.arg("root_path", &root_path);
 
-    let _transition = state
-        .project_transition
-        .lock()
-        .map_err(|_| "Project transition lock was poisoned".to_string())?;
-    let root = Path::new(&root_path);
-    let ownership = crate::project::ownership::for_setup(&state, root)?;
-    let recovery = setup::recover_root_owned(&ownership).into_command_result()?;
-    let mut result = check_bids_dataset_impl(root).into_command_result()?;
-    result.setup_recovered = recovery.recovered;
-    trace.success(&result);
-    Ok(result)
+        let state = app.state::<crate::app::state::AppState>();
+        let _transition = state
+            .project_transition
+            .lock()
+            .map_err(|_| "Project transition lock was poisoned".to_string())?;
+        let root = Path::new(&root_path);
+        let ownership = crate::project::ownership::for_setup(&state, root)?;
+        let recovery = setup::recover_root_owned(&ownership).into_command_result()?;
+        let mut result = check_bids_dataset_impl(root).into_command_result()?;
+        result.setup_recovered = recovery.recovered;
+        trace.success(&result);
+        Ok(result)
+    })
+    .await
+    .map_err(|error| CommandError::from(anyhow::Error::from(error)))?
 }
 
 pub(crate) fn check_bids_dataset_impl(root: &Path) -> AnyResult<BidsCheckResult> {
@@ -100,7 +108,8 @@ pub(crate) fn check_bids_dataset_impl(root: &Path) -> AnyResult<BidsCheckResult>
     }
 
     // Step 2: Parse BIDS structure
-    let bids_subjects = parse_bids_structure(root)?;
+    let mut inventory = Inventory::default();
+    let bids_subjects = parse_bids_structure_with_inventory(root, &mut inventory)?;
     log::debug!(
         "check_bids_dataset: parsed {} subjects from {}",
         bids_subjects.len(),
@@ -143,7 +152,7 @@ pub(crate) fn check_bids_dataset_impl(root: &Path) -> AnyResult<BidsCheckResult>
             for asl_file in &session.asl_files {
                 session_has_asl_files = true;
                 let nii_path = Path::new(&asl_file.path);
-                let metadata = discover_metadata(root, nii_path)?;
+                let metadata = discover_metadata(root, nii_path, &mut inventory)?;
 
                 if metadata.json_paths.is_empty() {
                     session_has_missing_sidecars = true;
@@ -218,24 +227,29 @@ pub(crate) fn check_bids_dataset_impl(root: &Path) -> AnyResult<BidsCheckResult>
 
 #[tauri::command]
 #[specta::specta]
-pub fn scan_bids_sidecars(root_path: String) -> Result<BidsSidecarScan, CommandError> {
-    let trace = CommandTrace::new("scan_bids_sidecars");
-    trace.arg("root_path", &root_path);
+pub async fn scan_bids_sidecars(root_path: String) -> Result<BidsSidecarScan, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trace = CommandTrace::new("scan_bids_sidecars");
+        trace.arg("root_path", &root_path);
 
-    let root = Path::new(&root_path);
-    let result = scan_bids_sidecars_impl(root).into_command_result()?;
-    trace.success(&result);
-    Ok(result)
+        let root = Path::new(&root_path);
+        let result = scan_bids_sidecars_impl(root).into_command_result()?;
+        trace.success(&result);
+        Ok(result)
+    })
+    .await
+    .map_err(|error| CommandError::from(anyhow::Error::from(error)))?
 }
 
 fn scan_bids_sidecars_impl(root: &Path) -> AnyResult<BidsSidecarScan> {
-    let subjects = parse_bids_structure(root)?;
+    let mut inventory = Inventory::default();
+    let subjects = parse_bids_structure_with_inventory(root, &mut inventory)?;
     log::debug!(
         "scan_bids_sidecars: {} subjects, {} total sessions",
         subjects.len(),
         subjects.iter().map(|s| s.sessions.len()).sum::<usize>()
     );
-    group_by_fingerprint(root, &subjects)
+    group_by_fingerprint(root, &subjects, &mut inventory, &mut ParseCache::default())
 }
 
 #[tauri::command]

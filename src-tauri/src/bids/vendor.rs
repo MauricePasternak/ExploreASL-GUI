@@ -1,5 +1,3 @@
-use std::path::Path;
-
 /// Helper to fuzzy match tokens in a string split by delimiters against a target.
 pub fn fuzzy_match_token(value: &str, target: &str, threshold: f64) -> bool {
     let lower_val = value.to_lowercase();
@@ -127,11 +125,11 @@ pub fn derive_labeling_type(asl_type: Option<&str>) -> String {
 /// Derive M0Type per D8.
 ///
 /// 1. If sidecar's M0Type == "Estimate" → "Estimate"
-/// 2. Else if *_m0scan.nii.gz present in perf_path → "Separate"
+/// 2. Else if a separate M0 NIfTI was observed → "Separate"
 /// 3. Else if aslcontext contains "m0scan" → "Included"
 /// 4. Else → "Absent"
 pub fn derive_m0_type(
-    perf_path: &Path,
+    has_m0_image: bool,
     aslcontext: Option<&str>,
     sidecar_m0type: Option<&str>,
 ) -> String {
@@ -139,43 +137,21 @@ pub fn derive_m0_type(
     if let Some(m0type) = sidecar_m0type
         && m0type == "Estimate"
     {
-        log::debug!(
-            "derive_m0_type: sidecar=Estimate for {}",
-            perf_path.display()
-        );
         return "Estimate".to_string();
     }
 
-    // Rule 2: Check for *_m0scan.nii.gz in perf_path
-    if let Ok(entries) = std::fs::read_dir(perf_path) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with("_m0scan.nii") || name.ends_with("_m0scan.nii.gz") {
-                log::debug!(
-                    "derive_m0_type: m0scan file found → Separate for {}",
-                    perf_path.display()
-                );
-                return "Separate".to_string();
-            }
-        }
+    if has_m0_image {
+        return "Separate".to_string();
     }
 
     // Rule 3: Check aslcontext for "m0scan" token
     if let Some(ctx) = aslcontext
         && ctx.split(',').any(|t| t.trim() == "m0scan")
     {
-        log::debug!(
-            "derive_m0_type: aslcontext has m0scan → Included for {}",
-            perf_path.display()
-        );
         return "Included".to_string();
     }
 
     // Rule 4: Default
-    log::debug!(
-        "derive_m0_type: defaulting to Absent for {}",
-        perf_path.display()
-    );
     "Absent".to_string()
 }
 

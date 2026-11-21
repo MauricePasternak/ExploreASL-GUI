@@ -1,4 +1,5 @@
 use super::*;
+use crate::bids::inventory::Inventory;
 use std::fs;
 use tempfile::TempDir;
 
@@ -26,6 +27,11 @@ fn test_parse_sidecar_invalid_json() {
     fs::write(&json_path, "not json").unwrap();
 
     assert!(parse_sidecar(&json_path).is_err());
+    let mut cache = ParseCache::default();
+    for _ in 0..2 {
+        assert!(cache.json(&json_path).is_err());
+    }
+    assert_eq!(cache.json_reads[&json_path], 1);
 }
 
 // ---- adjacent applicability ----
@@ -41,7 +47,7 @@ fn test_adjacent_context_basic() {
     fs::write(perf.join("sub-01_aslcontext.tsv"), b"volume_type\n").unwrap();
 
     let image = perf.join("sub-01_asl.nii.gz");
-    let sources = discover_metadata(tmp.path(), &image).unwrap();
+    let sources = discover_metadata(tmp.path(), &image, &mut Inventory::default()).unwrap();
     assert_eq!(sources.json_paths, vec![sidecar_path]);
     let ctx = sources.context_path.unwrap();
     assert_eq!(ctx, perf.join("sub-01_aslcontext.tsv"));
@@ -58,7 +64,7 @@ fn test_adjacent_context_with_ses() {
     fs::write(perf.join("sub-01_ses-01_aslcontext.tsv"), b"volume_type\n").unwrap();
 
     let image = perf.join("sub-01_ses-01_asl.nii");
-    let ctx = discover_metadata(tmp.path(), &image)
+    let ctx = discover_metadata(tmp.path(), &image, &mut Inventory::default())
         .unwrap()
         .context_path
         .unwrap();
@@ -89,6 +95,12 @@ fn test_parse_asl_context_empty() {
 
     let result = parse_asl_context(&tsv_path).unwrap();
     assert_eq!(result, "");
+    fs::remove_file(&tsv_path).unwrap();
+    let mut cache = ParseCache::default();
+    for _ in 0..2 {
+        assert!(cache.context(&tsv_path).is_err());
+    }
+    assert_eq!(cache.context_reads[&tsv_path], 1);
 }
 
 // ---- extract_fingerprint ----
@@ -106,7 +118,7 @@ fn applicability_matches_exact_generic_entities() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join(candidate), "{}").unwrap();
         let image = tmp.path().join("sub-01_echo-2_acq-fast_run-01_asl.nii");
-        let sources = discover_metadata(tmp.path(), &image).unwrap();
+        let sources = discover_metadata(tmp.path(), &image, &mut Inventory::default()).unwrap();
         assert_eq!(!sources.json_paths.is_empty(), applies, "{candidate}");
     }
 }
@@ -128,7 +140,12 @@ fn applicability_stays_inside_image_ancestors_and_selected_root() {
     }
     fs::write(perf.join("sub-01_m0scan.json"), "{}").unwrap();
     fs::write(perf.join("sub-01_asl.json.bak"), "{}").unwrap();
-    let sources = discover_metadata(&root, &perf.join("sub-01_asl.nii.gz")).unwrap();
+    let sources = discover_metadata(
+        &root,
+        &perf.join("sub-01_asl.nii.gz"),
+        &mut Inventory::default(),
+    )
+    .unwrap();
     assert!(sources.json_paths.is_empty());
     assert!(sources.context_path.is_none());
 }
@@ -159,8 +176,13 @@ fn effective_json_replaces_whole_values_without_fingerprint_normalization() {
     ] {
         fs::write(root.join(path), json).unwrap();
     }
-    let sources = discover_metadata(root, &perf.join("sub-01_ses-01_asl.nii.gz")).unwrap();
-    let effective = load_effective_json(&sources).unwrap();
+    let sources = discover_metadata(
+        root,
+        &perf.join("sub-01_ses-01_asl.nii.gz"),
+        &mut Inventory::default(),
+    )
+    .unwrap();
+    let effective = load_effective_json(&sources, &mut ParseCache::default()).unwrap();
     assert_eq!(
         effective,
         serde_json::json!({
@@ -176,9 +198,16 @@ fn effective_json_reports_unreadable_source() {
     let tmp = TempDir::new().unwrap();
     let source = tmp.path().join("asl.json");
     fs::write(&source, "{}").unwrap();
-    let sources = discover_metadata(tmp.path(), &tmp.path().join("sub-01_asl.nii")).unwrap();
+    let sources = discover_metadata(
+        tmp.path(),
+        &tmp.path().join("sub-01_asl.nii"),
+        &mut Inventory::default(),
+    )
+    .unwrap();
     fs::remove_file(&source).unwrap();
-    let error = load_effective_json(&sources).unwrap_err().to_string();
+    let error = load_effective_json(&sources, &mut ParseCache::default())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains(source.to_str().unwrap()));
 }
 

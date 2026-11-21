@@ -61,52 +61,35 @@ fn derived_vendor_uses_fingerprint_normalization() {
 
 #[test]
 fn test_derive_m0_type_estimate_honored() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let perf = tmp.path().join("perf");
-    std::fs::create_dir(&perf).unwrap();
-
     // Sidecar says Estimate, no m0 file, no m0scan in context
     assert_eq!(
-        derive_m0_type(&perf, Some("control,label"), Some("Estimate")),
+        derive_m0_type(false, Some("control,label"), Some("Estimate")),
         "Estimate"
     );
 }
 
 #[test]
 fn test_derive_m0_type_separate_m0_file() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let perf = tmp.path().join("perf");
-    std::fs::create_dir(&perf).unwrap();
-    std::fs::write(perf.join("sub-01_m0scan.nii.gz"), b"fake").unwrap();
-
     // m0scan file present, sidecar says Included (ignored)
     assert_eq!(
-        derive_m0_type(&perf, Some("control,label"), Some("Included")),
+        derive_m0_type(true, Some("control,label"), Some("Included")),
         "Separate"
     );
 }
 
 #[test]
 fn test_derive_m0_type_included_in_context() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let perf = tmp.path().join("perf");
-    std::fs::create_dir(&perf).unwrap();
-
     // No m0scan file, but aslcontext has m0scan
     assert_eq!(
-        derive_m0_type(&perf, Some("m0scan,control,label"), None),
+        derive_m0_type(false, Some("m0scan,control,label"), None),
         "Included"
     );
 }
 
 #[test]
 fn test_derive_m0_type_absent() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let perf = tmp.path().join("perf");
-    std::fs::create_dir(&perf).unwrap();
-
     assert_eq!(
-        derive_m0_type(&perf, Some("control,label"), Some("Absent")),
+        derive_m0_type(false, Some("control,label"), Some("Absent")),
         "Absent"
     );
 }

@@ -77,8 +77,43 @@ pub struct ApplicableMetadata {
     pub context_path: Option<PathBuf>,
 }
 
+pub(super) struct MetadataCandidate {
+    path: PathBuf,
+    json: bool,
+    entities: HashMap<String, String>,
+}
+
+pub(super) fn metadata_candidates(entries: &[super::inventory::Entry]) -> Vec<MetadataCandidate> {
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let name = &entry.name;
+        let Some(name) = name.to_str() else { continue };
+        for (extension, expected_suffix, json) in
+            [(".json", "asl", true), (".tsv", "aslcontext", false)]
+        {
+            if let Some((suffix, entities)) = filename_identity(name, extension)
+                && suffix == expected_suffix
+            {
+                candidates.push(MetadataCandidate {
+                    path: entry.path.clone(),
+                    json,
+                    entities: entities
+                        .into_iter()
+                        .map(|(key, value)| (key.to_string(), value.to_string()))
+                        .collect(),
+                });
+            }
+        }
+    }
+    candidates
+}
+
 /// Discover associations without reading JSON or TSV contents.
-pub fn discover_metadata(root: &Path, image: &Path) -> AnyResult<ApplicableMetadata> {
+pub(super) fn discover_metadata(
+    root: &Path,
+    image: &Path,
+    inventory: &mut super::inventory::Inventory,
+) -> AnyResult<ApplicableMetadata> {
     let directory = image
         .parent()
         .context("ASL image has no parent directory")?;
@@ -103,28 +138,26 @@ pub fn discover_metadata(root: &Path, image: &Path) -> AnyResult<ApplicableMetad
     for ancestor in directory.ancestors() {
         let mut json = Vec::new();
         let mut context = Vec::new();
-        for entry in std::fs::read_dir(ancestor).with_context(|| {
-            format!(
-                "Cannot inspect {} for image {}",
-                ancestor.display(),
-                image.display()
-            )
-        })? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            for (extension, expected_suffix, candidates) in [
-                (".json", "asl", &mut json),
-                (".tsv", "aslcontext", &mut context),
-            ] {
-                if let Some((candidate_suffix, candidate_entities)) =
-                    filename_identity(name, extension)
-                    && candidate_suffix == expected_suffix
-                    && candidate_entities
-                        .iter()
-                        .all(|(key, value)| entities.get(key) == Some(value))
-                {
-                    candidates.push(entry.path());
+        let directory = inventory.directory(ancestor);
+        if let Some(error) = &directory.error {
+            return Err(std::io::Error::new(error.kind(), error.to_string())).with_context(|| {
+                format!(
+                    "Cannot inspect {} for image {}",
+                    ancestor.display(),
+                    image.display()
+                )
+            });
+        }
+        for candidate in &directory.candidates {
+            if candidate
+                .entities
+                .iter()
+                .all(|(key, value)| entities.get(key.as_str()).copied() == Some(value.as_str()))
+            {
+                if candidate.json {
+                    json.push(candidate.path.clone());
+                } else {
+                    context.push(candidate.path.clone());
                 }
             }
         }
@@ -153,20 +186,65 @@ pub fn discover_metadata(root: &Path, image: &Path) -> AnyResult<ApplicableMetad
 }
 
 /// Merge whole top-level values, retaining all keys independently of projection.
-pub fn load_effective_json(sources: &ApplicableMetadata) -> AnyResult<Value> {
+pub(super) fn load_effective_json(
+    sources: &ApplicableMetadata,
+    cache: &mut ParseCache,
+) -> AnyResult<Value> {
     anyhow::ensure!(
         !sources.json_paths.is_empty(),
         "Missing applicable ASL JSON metadata"
     );
     let mut effective = serde_json::Map::new();
     for path in &sources.json_paths {
-        let parsed = parse_sidecar(path)?;
+        let parsed = cache.json(path)?;
         let object = parsed
             .as_object()
             .with_context(|| format!("ASL JSON must be an object: {}", path.display()))?;
         effective.extend(object.clone());
     }
     Ok(Value::Object(effective))
+}
+
+/// Source outcomes are reused, never merged acquisitions or validation results.
+#[derive(Default)]
+pub(super) struct ParseCache {
+    json: HashMap<PathBuf, Result<Value, String>>,
+    context: HashMap<PathBuf, Result<String, String>>,
+    #[cfg(test)]
+    pub json_reads: HashMap<PathBuf, usize>,
+    #[cfg(test)]
+    pub context_reads: HashMap<PathBuf, usize>,
+}
+
+impl ParseCache {
+    pub fn json(&mut self, path: &Path) -> AnyResult<&Value> {
+        self.json
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                #[cfg(test)]
+                {
+                    *self.json_reads.entry(path.to_path_buf()).or_default() += 1;
+                }
+                parse_sidecar(path).map_err(|error| format!("{error:#}"))
+            })
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    pub fn context(&mut self, path: &Path) -> AnyResult<&str> {
+        self.context
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                #[cfg(test)]
+                {
+                    *self.context_reads.entry(path.to_path_buf()).or_default() += 1;
+                }
+                parse_asl_context(path).map_err(|error| format!("{error:#}"))
+            })
+            .as_ref()
+            .map(String::as_str)
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
 }
 
 /// Parse a JSON sidecar file.

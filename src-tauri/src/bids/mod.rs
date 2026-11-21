@@ -2,6 +2,7 @@
 //! Project creation and compatibility repair belong to project::setup.
 pub mod commands;
 pub mod group;
+mod inventory;
 pub mod path;
 pub mod scan;
 pub mod schema;

@@ -1,3 +1,4 @@
+use super::inventory::Inventory;
 use crate::bids::path::{is_subject_dir, resolve_sessions};
 use anyhow::{Context, Result as AnyResult};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ pub struct BidsSession {
     pub has_anat: bool,
     pub asl_files: Vec<AslFile>,
     pub has_m0: bool,
+    #[serde(skip)]
+    pub(super) has_m0_image: bool,
     pub anat_files: Vec<String>,
 }
 
@@ -37,26 +40,40 @@ pub struct AslFile {
 /// Path-agnostic: scans whatever path it receives for `sub-*/` directories.
 /// Handles cross-sectional (sub-*/perf/) and longitudinal (sub-*/ses-*/perf/) layouts.
 pub fn parse_bids_structure(bids_root: &Path) -> AnyResult<Vec<BidsSubject>> {
+    parse_bids_structure_with_inventory(bids_root, &mut Inventory::default())
+}
+
+pub(super) fn parse_bids_structure_with_inventory(
+    bids_root: &Path,
+    inventory: &mut Inventory,
+) -> AnyResult<Vec<BidsSubject>> {
     let mut subjects = Vec::new();
 
-    let entries = std::fs::read_dir(bids_root)
-        .with_context(|| format!("Failed to read BIDS root {}", bids_root.display()))?;
+    let directory = inventory.directory(bids_root);
+    // Root open failures are fatal, but iteration failures remain tolerated.
+    if directory.open_failed
+        && let Some(error) = &directory.error
+    {
+        return Err(std::io::Error::new(error.kind(), error.to_string()))
+            .with_context(|| format!("Failed to read BIDS root {}", bids_root.display()));
+    }
+    let subject_dirs: Vec<_> = directory
+        .entries
+        .iter()
+        .filter(|entry| entry.file_type.map(|ft| ft.is_dir()).unwrap_or(false))
+        .map(|entry| (entry.name.to_string_lossy().to_string(), entry.path.clone()))
+        .collect();
 
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
+    for (name, subject_dir) in subject_dirs {
         if !is_subject_dir(&name) {
             continue;
         }
 
-        let subject_dir = entry.path();
         let subject_label = name.clone();
 
-        let subject_anat_files = scan_anat_dir(&subject_dir.join("anat"));
+        let subject_anat_files = scan_anat_dir(&subject_dir.join("anat"), inventory);
 
-        let session_labels = resolve_sessions(&subject_dir);
+        let session_labels = resolve_sessions(&subject_dir, inventory);
         let mut sessions = Vec::new();
 
         for resolved in session_labels {
@@ -78,17 +95,17 @@ pub fn parse_bids_structure(bids_root: &Path) -> AnyResult<Vec<BidsSubject>> {
             let perf_path = base_path.join("perf");
             let has_perf = perf_path.is_dir();
             let session_anat_path = base_path.join("anat");
-            let session_anat_files = scan_anat_dir(&session_anat_path);
+            let session_anat_files = scan_anat_dir(&session_anat_path, inventory);
             let mut anat_files = session_anat_files.clone();
             if anat_files.is_empty() {
                 anat_files = subject_anat_files.clone();
             }
             let has_anat = !anat_files.is_empty();
 
-            let (asl_files, has_m0, _) = if has_perf {
-                scan_perf_dir(&perf_path)
+            let (asl_files, has_m0, has_m0_image) = if has_perf {
+                scan_perf_dir(&perf_path, inventory)
             } else {
-                (Vec::new(), false, Vec::new())
+                (Vec::new(), false, false)
             };
 
             sessions.push(BidsSession {
@@ -103,6 +120,7 @@ pub fn parse_bids_structure(bids_root: &Path) -> AnyResult<Vec<BidsSubject>> {
                 has_anat,
                 asl_files,
                 has_m0,
+                has_m0_image,
                 anat_files,
             });
         }
@@ -196,16 +214,16 @@ fn is_anat_file(name: &str) -> bool {
 }
 
 /// Scan an `anat/` directory for structural NIfTI files.
-fn scan_anat_dir(anat_path: &Path) -> Vec<String> {
+fn scan_anat_dir(anat_path: &Path, inventory: &mut Inventory) -> Vec<String> {
     let mut anat_files = Vec::new();
     if !anat_path.is_dir() {
         return anat_files;
     }
-    if let Ok(entries) = std::fs::read_dir(anat_path) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+    {
+        for entry in &inventory.directory(anat_path).entries {
+            let name = entry.name.to_string_lossy().to_string();
             if is_anat_file(&name) {
-                anat_files.push(entry.path().to_string_lossy().to_string());
+                anat_files.push(entry.path.to_string_lossy().to_string());
             }
         }
     }
@@ -214,15 +232,15 @@ fn scan_anat_dir(anat_path: &Path) -> Vec<String> {
 }
 
 /// Scan a `perf/` directory for ASL images, M0, and structural files.
-fn scan_perf_dir(perf_path: &Path) -> (Vec<AslFile>, bool, Vec<String>) {
+fn scan_perf_dir(perf_path: &Path, inventory: &mut Inventory) -> (Vec<AslFile>, bool, bool) {
     let mut asl_files = Vec::new();
     let mut has_m0 = false;
-    let mut anat_files = Vec::new();
+    let mut has_m0_image = false;
 
-    if let Ok(entries) = std::fs::read_dir(perf_path) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let path_str = entry.path().to_string_lossy().to_string();
+    {
+        for entry in &inventory.directory(perf_path).entries {
+            let name = entry.name.to_string_lossy().to_string();
+            let path_str = entry.path.to_string_lossy().to_string();
 
             if is_asl_nifti(&name) {
                 asl_files.push(AslFile {
@@ -232,13 +250,12 @@ fn scan_perf_dir(perf_path: &Path) -> (Vec<AslFile>, bool, Vec<String>) {
                 });
             } else if is_m0_file(&name) {
                 has_m0 = true;
-            } else if is_anat_file(&name) {
-                anat_files.push(path_str);
+                has_m0_image |= name.ends_with(".nii") || name.ends_with(".nii.gz");
             }
         }
     }
 
-    (asl_files, has_m0, anat_files)
+    (asl_files, has_m0, has_m0_image)
 }
 
 #[cfg(test)]

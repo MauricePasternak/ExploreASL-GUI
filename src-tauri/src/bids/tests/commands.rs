@@ -81,6 +81,15 @@ fn check_bids_corrupt_dataset_description() {
 
 // Scenario 4: Empty or non-BIDS folder
 #[test]
+fn missing_review_root_preserves_actionable_io_advice() {
+    let tmp = TempDir::new().unwrap();
+    let error = scan_bids_sidecars_impl(&tmp.path().join("removed"))
+        .into_command_result()
+        .unwrap_err();
+    assert!(error.details.contains("still exists"), "{error:?}");
+}
+
+#[test]
 fn check_bids_empty_folder() {
     let tmp = TempDir::new().unwrap();
 
@@ -379,7 +388,17 @@ fn inherited_metadata_detects_and_reviews_two_subjects() {
     assert_eq!(detected.asl_session_count, 2);
     assert!(detected.missing_sidecars.is_empty());
     assert_eq!(detected.missing_aslcontext_count, 0);
-    let result = scan_bids_sidecars_impl(root).unwrap();
+    let mut inventory = Inventory::default();
+    let mut cache = ParseCache::default();
+    let subjects = parse_bids_structure_with_inventory(root, &mut inventory).unwrap();
+    let result = group_by_fingerprint(root, &subjects, &mut inventory, &mut cache).unwrap();
+    assert_eq!(inventory.reads.len(), 5);
+    assert!(inventory.reads.values().all(|count| *count == 1));
+    assert_eq!(cache.json_reads, [(root.join("asl.json"), 1)].into());
+    assert_eq!(
+        cache.context_reads,
+        [(root.join("aslcontext.tsv"), 1)].into()
+    );
 
     assert_eq!(result.groups.len(), 1);
     assert_eq!(result.groups[0].subjects.len(), 2);
@@ -485,9 +504,11 @@ fn invalid_ancestor_json_is_detected_structurally_but_not_bypassed_during_review
         fs::write(&source, invalid).unwrap();
         assert_eq!(check_bids_dataset_impl(root).unwrap().asl_subject_count, 2);
         let image = root.join("sub-01").join("perf").join("sub-01_asl.nii.gz");
-        let sources = crate::bids::sidecar::discover_metadata(root, &image).unwrap();
+        let sources =
+            crate::bids::sidecar::discover_metadata(root, &image, &mut Inventory::default())
+                .unwrap();
         assert!(
-            crate::bids::sidecar::load_effective_json(&sources)
+            crate::bids::sidecar::load_effective_json(&sources, &mut ParseCache::default())
                 .unwrap_err()
                 .to_string()
                 .contains(source.to_str().unwrap())

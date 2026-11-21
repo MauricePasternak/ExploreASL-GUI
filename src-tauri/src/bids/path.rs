@@ -24,16 +24,19 @@ pub struct ResolvedSession {
 /// If no `ses-*` but `perf/` or `anat/` present directly, returns one session with
 /// label `"1"` and `has_explicit_session = false` (D2).
 /// Otherwise returns empty vec.
-pub fn resolve_sessions(subject_dir: &Path) -> Vec<ResolvedSession> {
+pub(super) fn resolve_sessions(
+    subject_dir: &Path,
+    inventory: &mut super::inventory::Inventory,
+) -> Vec<ResolvedSession> {
     let mut sessions = Vec::new();
     let mut has_ses_dirs = false;
 
-    if let Ok(entries) = std::fs::read_dir(subject_dir) {
-        for entry in entries.flatten() {
-            if let Ok(ft) = entry.file_type()
+    {
+        for entry in &inventory.directory(subject_dir).entries {
+            if let Some(ft) = entry.file_type
                 && ft.is_dir()
             {
-                let name = entry.file_name().to_string_lossy().to_string();
+                let name = entry.name.to_string_lossy().to_string();
                 if is_session_dir(&name) {
                     has_ses_dirs = true;
                     sessions.push(ResolvedSession {
