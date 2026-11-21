@@ -133,16 +133,24 @@ describe("VisualizeStep", () => {
         expect.objectContaining({ url: "niivue://localhost/qCBF/sub-B_2/ASL_2.nii.gz" }),
       ),
     );
-    expect(screen.getByTestId("companion-viewer-header")).toHaveTextContent("Subject: A");
+    const selectedHeader = screen.getByTestId("nifti-viewer-header");
+    const companionHeader = screen.getByTestId("companion-viewer-header");
+    expect(selectedHeader).toHaveTextContent("Selected · ASL · qCBF");
+    expect(selectedHeader).toHaveTextContent("Subject: B");
+    expect(companionHeader).toHaveTextContent("Pinned reference · ASL · qCBF");
+    expect(companionHeader).toHaveTextContent("Subject: A");
     fireEvent.change(screen.getByTestId("companion-mode"), { target: { value: "structural" } });
     await waitFor(() =>
       expect(NVImage.loadFromUrl).toHaveBeenCalledWith(
         expect.objectContaining({ url: "niivue://localhost/rT1/sub-B_2" }),
       ),
     );
+    expect(companionHeader).toHaveTextContent("Structural · rT1");
+    expect(companionHeader).not.toHaveTextContent("Pinned reference");
     fireEvent.change(screen.getByTestId("companion-mode"), { target: { value: "pinned" } });
     act(() => useVisualizationStore.getState().selectPoint(null));
-    expect(screen.getByTestId("companion-viewer-header")).toHaveTextContent("Subject: A");
+    expect(companionHeader).toHaveTextContent("Pinned reference · ASL · qCBF");
+    expect(companionHeader).toHaveTextContent("Subject: A");
     expect(screen.getAllByRole("combobox", { name: "Companion" })).toHaveLength(1);
     fireEvent.click(screen.getByTestId("unpin"));
     expect(screen.queryByTestId("companion-canvas")).not.toBeInTheDocument();

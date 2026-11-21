@@ -57,6 +57,8 @@ export default function NiftiViewer({
     nvSliceType,
     nvBackColor,
   } = visualizationSettings(project);
+  const volumeLabel =
+    modality === "rT1" ? "Structural" : pane === "primary" ? "Selected" : "Pinned reference";
   const participantId = scan?.participantId;
   const run = modality === "qCBF" ? scan?.run : undefined;
   const requestKey = JSON.stringify([modality, participantId, run]);
@@ -353,7 +355,7 @@ export default function NiftiViewer({
         {scan ? (
           <>
             <Text size="sm" fw={600} data-testid={`${pane}-modality`}>
-              {modality === "qCBF" ? "ASL · qCBF" : "Structural · rT1"}
+              {volumeLabel} · {modality === "qCBF" ? "ASL · qCBF" : "rT1"}
             </Text>
             <Text size="xs" data-testid={`${pane}-identity`}>
               Subject: {scan.subject || scan.participantId} | Session: {scan.session || "01"}
@@ -402,7 +404,7 @@ export default function NiftiViewer({
         <canvas
           ref={canvasRef}
           data-testid={pane === "primary" ? "niivue-canvas" : "companion-canvas"}
-          aria-label={`${modality} volume. Click or scroll slices; drag 3D to rotate.`}
+          aria-label={`${volumeLabel} ${modality} volume. Click or scroll slices; drag 3D to rotate.`}
           style={{
             position: "absolute",
             inset: 0,

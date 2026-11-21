@@ -39,6 +39,7 @@ Pin current SHALL capture raw participant identifier, Run, and display identifie
 
 - **WHEN** scan A is pinned and point B is clicked
 - **THEN** primary SHALL display B, companion SHALL retain A, and the pin SHALL remain associated with A
+- **AND** the pane headers SHALL label B as Selected and A as Pinned reference in both side-by-side and stacked layouts
 
 #### Scenario: Inspect anatomy without losing reference
 
