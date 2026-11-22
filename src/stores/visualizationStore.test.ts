@@ -73,6 +73,32 @@ describe("visualizationStore", () => {
     });
   });
 
+  it("clears selection only when changed axes are accepted and keeps the pinned scan", async () => {
+    const { selectPoint, setAxisAssignment, pinScan } = useVisualizationStore.getState();
+    const scan = { id: "A", participantId: "A", subject: "A", session: "1", run: "1" };
+    selectPoint(scan.id);
+    pinScan(scan);
+    vi.mocked(invoke).mockResolvedValueOnce(projectFixture());
+    setAxisAssignment({ colorBy: null });
+    await useProjectStore.getState().flushEdits();
+    expect(useVisualizationStore.getState().selectedPointId).toBe(scan.id);
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      ...projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { axisAssignment: { x: null, y: null, colorBy: "group" } } },
+      }),
+      acceptedRevision: 1,
+    });
+    setAxisAssignment({ colorBy: "group" });
+    expect(useVisualizationStore.getState().selectedPointId).toBe(scan.id);
+    await useProjectStore.getState().flushEdits();
+    expect(useVisualizationStore.getState()).toMatchObject({
+      selectedPointId: null,
+      pinnedScan: scan,
+      companionMode: "pinned",
+    });
+  });
+
   it("reset clears all state", () => {
     const store = useVisualizationStore.getState();
     store.setChartData([

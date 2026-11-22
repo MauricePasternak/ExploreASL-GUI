@@ -1,3 +1,4 @@
+import type { NVImage } from "@niivue/niivue";
 import { create } from "zustand";
 import type {
   DataInspection_Serialize as DataInspection,
@@ -52,6 +53,11 @@ interface EphemeralState {
   inspection: DataInspection | null;
   chartData: ChartPoint[];
   selectedPointId: string | null;
+  selectedVolume: {
+    key: string;
+    image: NVImage;
+    calibration: [NVImage["cal_min"], NVImage["cal_max"]];
+  } | null;
   pinnedScan: ScanIdentity | null;
   companionMode: CompanionMode;
   linkNavigation: boolean;
@@ -176,11 +182,13 @@ const INITIAL_PERSISTED: Required<Omit<VisualizationConfig, "connectBy">> = {
   yLegendOffset: -40,
 };
 
+const INITIAL_SELECTION = { selectedPointId: null, selectedVolume: null };
+
 const INITIAL_EPHEMERAL: EphemeralState = {
   availableFiles: [],
   inspection: null,
   chartData: [],
-  selectedPointId: null,
+  ...INITIAL_SELECTION,
   ...INITIAL_COMPARISON,
   exclusionCount: { plotted: 0, excluded: 0 },
   _lastExtMtime: null,
@@ -202,6 +210,14 @@ export function visualizationSettings(project: ProjectFile | null) {
 }
 export const acceptedVisualizationSettings = () =>
   visualizationSettings(useProjectStore.getState().project);
+
+export function pointSelectionContext(project: ProjectFile | null) {
+  const {
+    axisAssignment: { x, y, colorBy },
+    qcbfSource,
+  } = visualizationSettings(project);
+  return JSON.stringify([x, y, colorBy, qcbfSource?.relativePath, qcbfSource?.fileHash]);
+}
 
 const EMPTY_CONFIG: VisualizationConfig = {
   qcbfSource: null,
@@ -234,11 +250,11 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
   setQcbfSource: (source) => {
     const previous = acceptedVisualizationSettings().qcbfSource;
     if (previous?.relativePath !== source?.relativePath || previous?.fileHash !== source?.fileHash)
-      set({ ...INITIAL_COMPARISON, selectedPointId: null, chartData: [] });
+      set({ ...INITIAL_COMPARISON, ...INITIAL_SELECTION, chartData: [] });
     editVisualization({ qcbfSource: source });
   },
   setJoinConfig: (config) => {
-    set({ ...INITIAL_COMPARISON });
+    set({ ...INITIAL_COMPARISON, selectedVolume: null });
     editVisualization((state) => ({
       joinConfig: typeof config === "function" ? config(state.joinConfig) : config,
     }));
@@ -267,7 +283,7 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
   setSplitRatio: (ratio) => editVisualization({ splitRatio: ratio }),
   setFiltersExpanded: (expanded) => editVisualization({ filtersExpanded: expanded }),
   invalidateContract: () => {
-    set({ ...INITIAL_COMPARISON, selectedPointId: null, chartData: [], inspection: null });
+    set({ ...INITIAL_COMPARISON, ...INITIAL_SELECTION, chartData: [], inspection: null });
     void useProjectStore
       .getState()
       .submitEdit({ kind: "visualization", config: EMPTY_CONFIG })
@@ -315,12 +331,14 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
         JSON.stringify(previous.columns) !== JSON.stringify(inspection.columns));
     set(
       changed
-        ? { inspection, ...INITIAL_COMPARISON, chartData: [], selectedPointId: null }
+        ? { inspection, ...INITIAL_COMPARISON, ...INITIAL_SELECTION, chartData: [] }
         : { inspection },
     );
   },
   setChartData: (data) => set({ chartData: data }),
-  selectPoint: (id) => set({ selectedPointId: id }),
+  selectPoint: (id) => {
+    if (id !== get().selectedPointId) set({ ...INITIAL_SELECTION, selectedPointId: id });
+  },
   pinScan: ({ id, participantId, subject, session, run }) =>
     set({
       pinnedScan: { id, participantId, subject, session, run },
@@ -375,7 +393,7 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
             },
             inspection: null,
             chartData: [],
-            selectedPointId: null,
+            ...INITIAL_SELECTION,
             ...INITIAL_COMPARISON,
             exclusionCount: { plotted: 0, excluded: 0 },
           });

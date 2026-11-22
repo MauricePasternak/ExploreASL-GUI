@@ -1,6 +1,16 @@
-import { Box, Button, Checkbox, Group, NativeSelect, Stack, Text } from "@mantine/core";
+import {
+  Box,
+  Button,
+  Checkbox,
+  Group,
+  NativeSelect,
+  Select,
+  Stack,
+  Text,
+  type OptionsFilter,
+} from "@mantine/core";
 import type { Niivue } from "@niivue/niivue";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   useVisualizationStore,
@@ -8,10 +18,25 @@ import {
   type CompanionMode,
 } from "../../stores/visualizationStore";
 import { useProjectStore } from "../../stores/projectStore";
+import { filterChartPoints, formatScanLabel } from "../../lib/tsvUtils";
+import { comboboxTestIds } from "../common/comboboxTestIds";
 import NiftiViewer, { type CbfWindow } from "./NiftiViewer";
+
+const filterScans: OptionsFilter = ({ options, search, limit }) => {
+  const terms = search.toLowerCase().trim().split(/\s+/);
+  const matches = [];
+  for (const option of options) {
+    if (!("label" in option)) continue;
+    const label = option.label.toLowerCase();
+    if (terms.every((term) => label.includes(term))) matches.push(option);
+    if (matches.length === limit) break;
+  }
+  return matches;
+};
 
 export default function ScanComparisonPanel() {
   const selectedId = useVisualizationStore((s) => s.selectedPointId);
+  const selectPoint = useVisualizationStore((s) => s.selectPoint);
   const points = useVisualizationStore((s) => s.chartData);
   const pinned = useVisualizationStore((s) => s.pinnedScan);
   const mode = useVisualizationStore((s) => s.companionMode);
@@ -19,8 +44,23 @@ export default function ScanComparisonPanel() {
   const shared = useVisualizationStore((s) => s.shareCbfWindow);
   const inspection = useVisualizationStore((s) => s.inspection);
   const project = useProjectStore((s) => s.project);
-  const { axisAssignment, qcbfSource, columnTypes } = visualizationSettings(project);
+  const { axisAssignment, qcbfSource, columnTypes, domainFilters } = visualizationSettings(project);
   const primary = points.find((p) => p.id === selectedId) ?? null;
+  const yType = axisAssignment.y
+    ? (columnTypes[axisAssignment.y] ??
+      inspection?.columns.find((column) => column.name === axisAssignment.y)?.inferredType)
+    : null;
+  const scanOptions = useMemo(() => {
+    if (!axisAssignment.x || yType !== "continuous") return [];
+    return Array.from(
+      new Map(
+        filterChartPoints(points, domainFilters).map((point) => [
+          point.id,
+          { value: point.id, label: formatScanLabel(point) },
+        ]),
+      ).values(),
+    );
+  }, [axisAssignment.x, yType, points, domainFilters]);
   const companion = mode === "pinned" ? pinned : mode === "structural" ? primary : null;
   const viewers = useRef<{ primary: Niivue | null; companion: Niivue | null }>({
     primary: null,
@@ -63,9 +103,9 @@ export default function ScanComparisonPanel() {
   useEffect(() => {
     const { primary: a, companion: b } = viewers.current;
     if (!loaded.primary || !loaded.companion || !a || !b || !linked) return;
-    b.scene.crosshairPos = b.mm2frac(a.frac2mm(a.scene.crosshairPos));
-    b.scene.pan2Dxyzmm = [...a.scene.pan2Dxyzmm] as typeof b.scene.pan2Dxyzmm;
+    a.doSync2d(b);
     b.drawScene();
+    b.onLocationChange(undefined);
     a.broadcastTo(b, { "2d": true, "3d": false });
     b.broadcastTo(a, { "2d": true, "3d": false });
     return () => {
@@ -93,9 +133,38 @@ export default function ScanComparisonPanel() {
 
   return (
     <Stack data-testid="scan-comparison-panel" className="dataviz-comparison" gap="xs">
-      <Text component="h2" size="md" fw={600} m={0} data-testid="comparison-heading">
-        {mode === "off" ? "Selected volume" : "Paired volumes"}
-      </Text>
+      <Group gap="xs" wrap="nowrap" data-testid="find-scan-row">
+        <Text
+          component="label"
+          htmlFor="visualization-find-scan"
+          size="sm"
+          fw={600}
+          flex="none"
+          data-testid="find-scan-label"
+        >
+          Find a scan
+        </Text>
+        <Select
+          id="visualization-find-scan"
+          aria-label="Find a scan"
+          size="sm"
+          flex={1}
+          miw={0}
+          placeholder={
+            scanOptions.length ? "Search by subject, session, or run" : "No scans plotted"
+          }
+          data={scanOptions}
+          value={scanOptions.some(({ value }) => value === selectedId) ? selectedId : null}
+          onChange={selectPoint}
+          searchable
+          allowDeselect={false}
+          disabled={scanOptions.length === 0}
+          filter={filterScans}
+          limit={50}
+          nothingFoundMessage="No matching scans"
+          {...comboboxTestIds("find-scan")}
+        />
+      </Group>
       <Group data-testid="comparison-controls" gap="sm" justify="space-between" align="flex-end">
         <Group data-testid="comparison-mode-controls" gap="xs" align="flex-end">
           <Text
@@ -222,6 +291,7 @@ export default function ScanComparisonPanel() {
           onDisconnect={onDisconnect}
           onWindowChange={onWindowChange}
           windowLimits={shared && mode === "pinned" ? limits : null}
+          showCrosshairReadout={mode === "pinned"}
         />
         {mode !== "off" && (
           <NiftiViewer
@@ -232,13 +302,14 @@ export default function ScanComparisonPanel() {
             onDisconnect={onDisconnect}
             onWindowChange={onWindowChange}
             windowLimits={shared && mode === "pinned" ? limits : null}
+            showCrosshairReadout={mode === "pinned"}
           />
         )}
       </Box>
       <Text size="xs" c="dimmed" data-testid="comparison-help">
         Click / scroll slices; drag 3D to rotate. Linked crosshair and 2D pan/zoom use world
         coordinates; 3D rotation stays independent. Structural uses grayscale and its own intensity
-        window. Matching coordinates alone do not establish registration accuracy.
+        window.
       </Text>
     </Stack>
   );

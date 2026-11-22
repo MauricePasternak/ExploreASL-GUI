@@ -1,15 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
-import { Button, Stack, Text } from "@mantine/core";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { Button, Popover, Stack, Text } from "@mantine/core";
 import { useMantineColorScheme } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
 import { ResponsiveScatterPlotCanvas, type ScatterPlotCustomCanvasLayer } from "@nivo/scatterplot";
 import { ResponsiveSwarmPlotCanvas } from "@nivo/swarmplot";
 
-import { useVisualizationStore, type ChartPoint } from "../../stores/visualizationStore";
-import { visualizationSettings } from "../../stores/visualizationStore";
+import {
+  useVisualizationStore,
+  visualizationSettings,
+  type ChartPoint,
+} from "../../stores/visualizationStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
-import { transformToChartData, translateColumnName } from "../../lib/tsvUtils";
+import {
+  filterChartPoints,
+  formatScanLabel,
+  transformToChartData,
+  translateColumnName,
+} from "../../lib/tsvUtils";
 import { OKABE_ITO } from "../../lib/okabeIto";
 import { buildNivoTheme } from "../../lib/nivoTheme";
 import { commands, unwrap } from "../../lib/ipc";
@@ -20,6 +28,24 @@ interface NivoNode {
 }
 
 type RenderPoint = ChartPoint & { originalX?: ChartPoint["x"] };
+
+type PlottedNode = {
+  index: number;
+  x: number;
+  y: number;
+  size: number;
+  color: string;
+  data: ChartPoint;
+};
+type PointPicker = {
+  left: number;
+  top: number;
+  candidates: ChartPoint[];
+  points: ChartPoint[];
+  context: string;
+};
+
+const POINT_HIT_SLOP = 3; // CSS pixels beyond the marker edge
 
 function computeLinearScaleBounds(
   values: number[],
@@ -99,6 +125,7 @@ export default function ChartPanel() {
   const project = useProjectStore((s) => s.project);
   const { colorScheme } = useMantineColorScheme();
   const { ref: chartContainerRef, width: chartWidth } = useElementSize();
+  const [pendingPick, setPendingPick] = useState<PointPicker | null>(null);
 
   const hexToRgba = (hex: string, alpha: number) => {
     const r = parseInt(hex.slice(1, 3), 16);
@@ -144,7 +171,6 @@ export default function ChartPanel() {
   const [loadedConnectionKey, setLoadedConnectionKey] = useState<string | null>(null);
 
   const projectRoot = project?.projectMeta.rootPath;
-  const fileSourcePath = qcbfSource?.relativePath;
   const fileSourceHash = qcbfSource?.fileHash;
   const columnTypesSerialized = JSON.stringify(columnTypes);
   const motionColumn = inspection?.columns.find(
@@ -224,21 +250,14 @@ export default function ChartPanel() {
     connectionKey,
   ]);
 
-  // Reset selected point only when axes or file sources change
-  useEffect(() => {
-    selectPoint(null);
-  }, [xCol, yCol, colorByCol, fileSourcePath, selectPoint]);
-
-  const filteredData = useMemo(() => {
-    let data = chartData;
-    if (domainFilters.xMin !== null)
-      data = data.filter((p) => typeof p.x === "number" && p.x >= domainFilters.xMin!);
-    if (domainFilters.xMax !== null)
-      data = data.filter((p) => typeof p.x === "number" && p.x <= domainFilters.xMax!);
-    if (domainFilters.yMin !== null) data = data.filter((p) => p.y >= domainFilters.yMin!);
-    if (domainFilters.yMax !== null) data = data.filter((p) => p.y <= domainFilters.yMax!);
-    return data;
-  }, [chartData, domainFilters]);
+  const filteredData = useMemo(
+    () => filterChartPoints(chartData, domainFilters),
+    [chartData, domainFilters],
+  );
+  const picker =
+    pendingPick?.points === filteredData && pendingPick.context === connectionKey
+      ? pendingPick
+      : null;
 
   const swarmGroups = useMemo(() => {
     if (!xCol || automaticScatter) return [];
@@ -436,20 +455,38 @@ export default function ChartPanel() {
         },
       ];
 
-  function handleClick(node: NivoNode) {
-    console.log("[ChartPanel] Clicked node:", node);
-    const data = node?.data;
-    if (!data) {
-      console.warn("[ChartPanel] Clicked node has no data property:", node);
-      return;
+  // Each render collects the positions Nivo actually draws, including swarm offsets.
+  const plottedNodes = new Map<number, PlottedNode>();
+
+  function handleClick(event: MouseEvent<HTMLDivElement>) {
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    const canvas = event.target.getBoundingClientRect();
+    const x = event.clientX - canvas.left - chartMargin.left;
+    const y = event.clientY - canvas.top - chartMargin.top;
+    const hits = new Map<string, { point: ChartPoint; distance: number }>();
+    for (const node of plottedNodes.values()) {
+      const distance = Math.hypot(node.x - x, node.y - y);
+      if (
+        distance <= node.size / 2 + POINT_HIT_SLOP &&
+        distance < (hits.get(node.data.id)?.distance ?? Infinity)
+      ) {
+        hits.set(node.data.id, { point: node.data, distance });
+      }
     }
-    const pointId = data.id;
-    console.log("[ChartPanel] Clicked point ID:", pointId);
-    if (pointId) {
-      selectPoint(pointId);
-      console.log("[ChartPanel] Selected point ID set in store:", pointId);
+    const candidates = [...hits.values()].sort((a, b) => a.distance - b.distance);
+
+    if (candidates.length > 1) {
+      const chart = event.currentTarget.getBoundingClientRect();
+      setPendingPick({
+        left: event.clientX - chart.left,
+        top: event.clientY - chart.top,
+        candidates: candidates.map(({ point }) => point),
+        points: filteredData,
+        context: connectionKey,
+      });
     } else {
-      console.error("[ChartPanel] Clicked node data does not have an id field:", data);
+      setPendingPick(null);
+      if (candidates[0]) selectPoint(candidates[0].point.id);
     }
   }
 
@@ -509,10 +546,8 @@ export default function ChartPanel() {
     return renderTooltipContent(props.data!);
   }
 
-  function renderNode(
-    ctx: CanvasRenderingContext2D,
-    node: { x: number; y: number; size: number; color: string; data: ChartPoint },
-  ) {
+  function renderNode(ctx: CanvasRenderingContext2D, node: PlottedNode) {
+    plottedNodes.set(node.index, node);
     ctx.beginPath();
     ctx.arc(node.x, node.y, node.size / 2, 0, Math.PI * 2);
     ctx.fillStyle = node.color;
@@ -579,6 +614,7 @@ export default function ChartPanel() {
       <div
         ref={chartContainerRef}
         data-testid="chart-canvas-container"
+        onClick={handleClick}
         style={{
           flex: 1,
           minHeight: 440,
@@ -599,7 +635,6 @@ export default function ChartPanel() {
             }
             nodeSize={pointSize}
             renderNode={renderNode}
-            onClick={handleClick}
             axisBottom={
               connectedOrdinal
                 ? {
@@ -650,7 +685,6 @@ export default function ChartPanel() {
             size={pointSize}
             renderCircle={(ctx, { node }) => renderNode(ctx, node)}
             spacing={swarmSpacing}
-            onClick={handleClick}
             axisBottom={axisBottomConfig}
             axisLeft={axisLeftConfig}
             axisTop={null}
@@ -662,6 +696,65 @@ export default function ChartPanel() {
             enableGridY={showGridY}
           />
         )}
+        <Popover
+          opened={picker !== null}
+          onDismiss={() => setPendingPick(null)}
+          position="bottom-start"
+          width={280}
+          shadow="md"
+          trapFocus
+          withRoles={false}
+        >
+          <Popover.Target>
+            <span
+              aria-hidden
+              data-testid="chart-point-picker-anchor"
+              style={{
+                position: "absolute",
+                left: picker?.left ?? 0,
+                top: picker?.top ?? 0,
+                pointerEvents: "none",
+              }}
+            />
+          </Popover.Target>
+          <Popover.Dropdown
+            role="dialog"
+            aria-label="Choose a point"
+            data-testid="chart-point-picker"
+          >
+            <Text size="sm" fw={600} mb={4} data-testid="chart-point-picker-title">
+              Choose a point
+            </Text>
+            <Stack
+              gap={2}
+              mah="min(240px, 40vh)"
+              style={{ overflowY: "auto" }}
+              data-testid="chart-point-picker-options"
+            >
+              {picker?.candidates.map((point, index) => (
+                <Button
+                  key={point.id}
+                  data-testid={`chart-point-option-${point.id}`}
+                  data-autofocus={index === 0 || undefined}
+                  variant="subtle"
+                  size="compact-sm"
+                  justify="flex-start"
+                  h="auto"
+                  py={4}
+                  styles={{
+                    label: { whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "left" },
+                  }}
+                  onClick={() => {
+                    setPendingPick(null);
+                    selectPoint(point.id);
+                  }}
+                >
+                  {formatScanLabel(point)}
+                </Button>
+              ))}
+            </Stack>
+          </Popover.Dropdown>
+        </Popover>
       </div>
     </Stack>
   );

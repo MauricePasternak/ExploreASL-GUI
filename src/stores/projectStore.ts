@@ -38,6 +38,7 @@ import { closeProjectRuntime, transitionProjectRuntime } from "../lib/projectCoo
 import { projectEaslPath } from "../lib/sessionCheckpoint";
 import { useGlobalStore } from "./globalStore";
 import { useImportStore } from "./importStore";
+import { pointSelectionContext, useVisualizationStore } from "./visualizationStore";
 
 type EditFactory = (project: ProjectFile) => ProjectEdit;
 type VerdictOptions = { reason?: ManifestFailReason; notes?: string; setAt?: number };
@@ -145,8 +146,16 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
           current.persistedRevision > snapshot.persistedRevision))
     )
       return;
+    const project = projectView(snapshot);
+    const visualization = useVisualizationStore.getState();
+    if (
+      current &&
+      visualization.selectedPointId !== null &&
+      pointSelectionContext(current) !== pointSelectionContext(project)
+    )
+      visualization.selectPoint(null);
     set({
-      project: projectView(snapshot),
+      project,
       loaded: true,
       recoveredFromBackup: snapshot.recoveredFromBackup,
       isDirty:

@@ -79,7 +79,7 @@ describe("NiftiViewer", () => {
     }) as typeof originalGetContext;
     renderComponent();
     expect(screen.getByTestId("nifti-viewer")).toHaveTextContent(
-      "Click on a datapoint to load in its respective qCBF image.",
+      "Find a scan or click a chart point to load its qCBF image.",
     );
   });
 
@@ -185,7 +185,7 @@ describe("NiftiViewer", () => {
       expect(sample).toHaveBeenCalledTimes(1);
       expect(vi.mocked(nv.drawScene).mock.calls).toHaveLength(draws);
       expect(fetch).toHaveBeenCalledTimes(1);
-      voxel.mockReturnValue([-1, 0, 0]);
+      voxel.mockReturnValue([-0.25, 0, 0]); // Rounds to the edge voxel if checked too late.
       fireEvent.pointerMove(canvas, { clientX: 20, clientY: 20 });
       await waitFor(() => expect(screen.getByTestId("primary-hover")).toHaveTextContent("—"));
       expect(sample).toHaveBeenCalledTimes(1);

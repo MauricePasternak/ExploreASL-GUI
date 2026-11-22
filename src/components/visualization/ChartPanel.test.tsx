@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ResponsiveScatterPlotCanvas } from "@nivo/scatterplot";
 import { ResponsiveSwarmPlotCanvas } from "@nivo/swarmplot";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +19,7 @@ import {
 
 vi.mock("@nivo/scatterplot", () => ({
   ResponsiveScatterPlotCanvas: vi.fn((props: any) => (
-    <div
+    <canvas
       data-testid="scatter-canvas"
       data-xscale={props.xScale ? JSON.stringify(props.xScale) : undefined}
       data-yscale={props.yScale ? JSON.stringify(props.yScale) : undefined}
@@ -29,7 +30,7 @@ vi.mock("@nivo/scatterplot", () => ({
 }));
 vi.mock("@nivo/swarmplot", () => ({
   ResponsiveSwarmPlotCanvas: vi.fn((props: any) => (
-    <div
+    <canvas
       data-testid="swarm-canvas"
       data-valuescale={props.valueScale ? JSON.stringify(props.valueScale) : undefined}
       data-groups={JSON.stringify(props.groups)}
@@ -198,7 +199,11 @@ describe("ChartPanel", () => {
     const original = points.find((p) => "id" in p && p.id === "p0_ASL_1")!;
     const tooltip = render(await props.tooltip!({ node: { data: original } } as never));
     expect(tooltip.container).toHaveTextContent("X: 10");
-    act(() => props.onClick!({ data: original } as never, {} as never));
+    props.renderNode!(
+      { ...ctx, arc: vi.fn(), fill: vi.fn() } as unknown as CanvasRenderingContext2D,
+      { index: 0, x: 40, y: 50, size: 8, data: original } as never,
+    );
+    fireEvent.click(screen.getByTestId("scatter-canvas"), { clientX: 110, clientY: 70 });
     expect(useVisualizationStore.getState().selectedPointId).toBe("p0_ASL_1");
     expect(props.data.map((s) => s.id)).toEqual(["0", "1"]);
     project.uiState.dataVis!.columnTypes!.visit = "continuous";
@@ -214,6 +219,78 @@ describe("ChartPanel", () => {
     expect(ctx.moveTo).toHaveBeenCalledExactlyOnceWith(10, 2);
     expect(ctx.lineTo).toHaveBeenCalledExactlyOnceWith(100, 1);
   });
+
+  it.each(["scatter", "swarm"] as const)(
+    "lets the user choose between ambiguous %s points without slowing down isolated clicks",
+    async (kind) => {
+      const user = userEvent.setup();
+      const scatter = kind === "scatter";
+      Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
+        axisAssignment: { x: "visit", y: "score", colorBy: null },
+        columnTypes: { visit: scatter ? "continuous" : "nominal", score: "continuous" },
+      });
+      vi.mocked(invoke).mockResolvedValueOnce(
+        ["sub-001", "sub-002", "sub-003"].map((subject, i) => ({
+          participant_id: subject,
+          subject,
+          session: "01",
+          run: `ASL_${i + 1}`,
+          visit: "1",
+          score: i === 2 ? "100" : "10",
+        })),
+      );
+      renderComponent();
+      const canvas = await screen.findByTestId(`${kind}-canvas`);
+      vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 15, 300, 440));
+      const ctx = { beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(), stroke: vi.fn() };
+      function draw() {
+        useVisualizationStore.getState().chartData.forEach((data, i) => {
+          const node = {
+            index: i,
+            data,
+            color: "orange",
+            size: 8,
+            x: i === 2 ? 140 : scatter ? 80 : 80 + i * 8,
+            y: 60,
+          };
+          if (scatter) {
+            vi.mocked(ResponsiveScatterPlotCanvas).mock.lastCall![0].renderNode!(
+              ctx as unknown as CanvasRenderingContext2D,
+              node as never,
+            );
+          } else {
+            vi.mocked(ResponsiveSwarmPlotCanvas).mock.lastCall![0].renderCircle!(
+              ctx as unknown as CanvasRenderingContext2D,
+              { node } as never,
+            );
+          }
+        });
+      }
+
+      draw();
+      fireEvent.click(canvas, { clientX: 230, clientY: 95 });
+      expect(useVisualizationStore.getState().selectedPointId).toBe("sub-003_ASL_3");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      draw();
+      fireEvent.click(canvas, { clientX: 190, clientY: 125 });
+      expect(useVisualizationStore.getState().selectedPointId).toBe("sub-003_ASL_3");
+      fireEvent.click(canvas, { clientX: scatter ? 170 : 173, clientY: 95 });
+      const picker = await screen.findByRole("dialog", { name: "Choose a point" });
+      const buttons = within(picker).getAllByRole("button");
+      const [first, second] = buttons;
+      expect(buttons).toHaveLength(2);
+      expect(first).toHaveTextContent("sub-001 · Session 01 · Run ASL_1");
+      expect(second).toHaveTextContent("sub-002 · Session 01 · Run ASL_2");
+      expect(useVisualizationStore.getState().selectedPointId).toBe("sub-003_ASL_3");
+      await waitFor(() => expect(first).toHaveFocus());
+      await user.tab();
+      expect(second).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(useVisualizationStore.getState().selectedPointId).toBe("sub-002_ASL_2");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    },
+  );
 
   it("shows prompt when no axes selected", () => {
     renderComponent();
