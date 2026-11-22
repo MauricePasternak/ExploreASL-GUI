@@ -28,7 +28,7 @@ Visualize SHALL offer Off, Structural, and Pinned companion modes, defaulting to
 
 #### Scenario: Align paired image areas
 
-- **WHEN** pane headers wrap differently or qCBF hover/shared-window text changes
+- **WHEN** pane headers wrap differently or qCBF crosshair, hover, or shared-window text changes
 - **THEN** side-by-side panes SHALL retain equal canvas dimensions and aligned canvas tops and bottoms through shared header/image/footer rows
 
 ### Requirement: One independent pinned reference
@@ -96,12 +96,27 @@ Hover over a loaded qCBF slice SHALL display the nearest voxel's scaled CBF in m
 #### Scenario: Local-only sampling
 
 - **WHEN** hover events occur over a slice
-- **THEN** sampling SHALL preserve zero and negative values and SHALL NOT issue filesystem/IPC/network requests or trigger full-volume processing or synchronized scene redraws
+- **THEN** only the hovered pane SHALL show a hover sample, and sampling SHALL preserve zero and negative values and SHALL NOT issue filesystem/IPC/network requests or trigger full-volume processing or synchronized scene redraws
 
 #### Scenario: Invalid or ambiguous location
 
 - **WHEN** the pointer is outside volume coverage, over non-finite or unloaded data, over a 3D tile, or off-canvas
 - **THEN** readout SHALL show an em dash rather than a stale or clamped edge value
+
+### Requirement: Paired qCBF crosshair readout
+
+In Pinned mode, each qCBF pane SHALL show a labeled crosshair readout independent of hover. It SHALL show the crosshair's world coordinates in millimeters and the nearest voxel's scaled CBF in mL/100g/min from that pane's loaded image. Missing, non-finite, or out-of-volume samples SHALL show an em dash. An rT1 pane SHALL NOT show a CBF readout.
+
+#### Scenario: Compare CBF at the crosshair
+
+- **WHEN** two linked qCBF panes load or the user moves either crosshair
+- **THEN** both panes SHALL report their own CBF at the same world position, even when the voxel grids differ
+- **AND** moving the pointer without moving the crosshair SHALL NOT change either crosshair readout
+
+#### Scenario: Compare without linking
+
+- **WHEN** the user moves a crosshair with navigation linking disabled
+- **THEN** only that pane's crosshair readout SHALL reflect the new position
 
 ### Requirement: Compact source-aware measurement card
 
@@ -124,7 +139,7 @@ With a selected point, Visualize SHALL show Subject/Session/Run, source filename
 
 ### Requirement: Transient comparison lifetime
 
-Pin, companion mode, navigation linking, shared window, and hover state SHALL remain transient and SHALL NOT schedule project saves. Axis and domain-filter changes SHALL preserve the pin. Leaving Visualize, replacing or invalidating the source contract, or closing/replacing the project SHALL clear comparison state, release its viewer resources, and prevent earlier loads or callbacks from modifying replacement panes.
+Pin, companion mode, navigation linking, shared window, and crosshair and hover readouts SHALL remain transient and SHALL NOT schedule project saves. Axis and domain-filter changes SHALL preserve the pin. Leaving Visualize, replacing or invalidating the source contract, or closing/replacing the project SHALL clear comparison state, release its viewer resources, and prevent earlier loads or callbacks from modifying replacement panes.
 
 #### Scenario: Axis change preserves reference
 

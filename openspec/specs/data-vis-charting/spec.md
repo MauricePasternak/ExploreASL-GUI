@@ -140,12 +140,24 @@ Hovering over a datapoint SHALL display a tooltip containing fields labeled Subj
 
 ### Requirement: Point Click Selection
 
-Clicking a datapoint SHALL store its composite ID in transient `selectedPointId`. The NiiVue viewer SHALL resolve that ID in chart data and use the point's raw `participantId` and `run` (TSV `session`, GUI Run) for image loading. Chart rendering SHALL apply the selected-point indicator when enabled, without recoloring points or dimming other points. Image loading failure SHALL NOT clear the selected ID.
+Clicking a single unambiguous datapoint or choosing one from the point picker SHALL store its composite ID in transient `selectedPointId`. The NiiVue viewer SHALL resolve that ID in chart data and use the point's raw `participantId` and `run` (TSV `session`, GUI Run) for image loading. Chart rendering SHALL apply the selected-point indicator when enabled, without recoloring points or dimming other points. Image loading failure SHALL NOT clear the selected ID.
 
 #### Scenario: Click stores selection and applies configured indicator
 
-- **WHEN** the user clicks a datapoint
+- **WHEN** the user clicks a datapoint with no other marker within hit range
 - **THEN** `selectedPointId` SHALL become the clicked point's ID and the chart SHALL show its selected-point indicator if enabled
+
+#### Scenario: Nearby or overlapping points open a picker
+
+- **WHEN** the user clicks within hit range of more than one distinct scan marker on a scatterplot, connected-marker plot, or swarmplot
+- **THEN** a picker near the click SHALL list the matching markers by distance from the click using their rendered positions, labeled with GUI Subject, Session, and Run
+- **AND** choosing a marker by mouse or keyboard SHALL select that scan and close the picker
+- **AND** dismissing the picker with Escape or a click outside it SHALL NOT change the selection unless the outside click selects another point
+
+#### Scenario: Clicking empty chart space leaves selection unchanged
+
+- **WHEN** the user clicks outside the hit range of every rendered marker
+- **THEN** the chart SHALL NOT select a new point
 
 #### Scenario: Click passes identifiers to viewer
 
@@ -161,6 +173,20 @@ Clicking a datapoint SHALL store its composite ID in transient `selectedPointId`
 
 - **WHEN** a point is selected and the user clicks a different point
 - **THEN** `selectedPointId` SHALL be replaced with the new point's ID
+
+### Requirement: Find a scan
+
+Visualize SHALL expose a single searchable "Find a scan" control above the companion controls in the viewer panel, in all companion modes. Options SHALL represent distinct currently plotted scans and show GUI Subject, Session, and Run. Search SHALL match case-insensitive terms across those identifiers without changing chart filters or selection. The control SHALL be disabled when no scans are plotted.
+
+#### Scenario: Search and select a plotted scan
+
+- **WHEN** the user types part of a subject, session, or run and chooses a matching option by mouse or keyboard
+- **THEN** the same chart selection SHALL be applied as if the user clicked that scan's marker, loading its primary qCBF and showing its selected-point indicator if enabled without changing any pinned reference or companion mode
+
+#### Scenario: A chart selection is reflected in search
+
+- **WHEN** a plotted scan is selected from the chart
+- **THEN** the search control SHALL show that scan as its selected option
 
 ### Requirement: Selected Point Clearing on Axis Change
 

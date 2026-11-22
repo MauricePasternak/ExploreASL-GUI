@@ -75,7 +75,7 @@ Viewer panes SHALL independently expose idle, loading, loaded, and error states,
 - **WHEN** a viewer pane has no selection or loads a replacement image
 - **THEN** skeletons, visibility, errors, and pane independence SHALL follow these rules:
 
-The primary pane SHALL always be visible. With WebGL2 available and no selected point it SHALL show header/image skeletons and "Click on a datapoint to load in its respective qCBF image." with its canvas hidden. Each pane SHALL have independent idle/loading/loaded/error presentation. Replacement SHALL remove that pane's old image before loading begins; failure SHALL NOT restore it or affect the other pane. qCBF failures SHALL retain "Failed to load image for {participantId}_{run}."; rT1 failures SHALL show "Failed to load structural image for {participantId}." Missing and unreadable files SHALL use the same modality-specific message. An existing pin SHALL remain visible in Pinned mode when primary selection clears.
+The primary pane SHALL always be visible. With WebGL2 available and no selected point it SHALL show header/image skeletons and "Find a scan or click a chart point to load its qCBF image." with its canvas hidden. Each pane SHALL have independent idle/loading/loaded/error presentation. Replacement SHALL remove that pane's old image before loading begins; failure SHALL NOT restore it or affect the other pane. qCBF failures SHALL retain "Failed to load image for {participantId}_{run}."; rT1 failures SHALL show "Failed to load structural image for {participantId}." Missing and unreadable files SHALL use the same modality-specific message. An existing pin SHALL remain visible in Pinned mode when primary selection clears.
 
 #### Scenario: Placeholder before first click
 
@@ -224,3 +224,9 @@ Each pane SHALL retain one viewer across image changes and release it on unmount
 
 - **WHEN** a mounted pane changes scan, then unmounts
 - **THEN** scan replacement SHALL reuse its viewer and unmount SHALL release its viewer, listeners, and synchronization references
+
+#### Scenario: Return to Visualization with a selected qCBF image
+
+- **WHEN** the user leaves Visualization after loading a selected qCBF image and returns to the same project with unchanged axes and data
+- **THEN** the primary pane SHALL display the same selection and reuse the loaded image data without fetching it again
+- **AND** the selection and image data SHALL remain transient and SHALL NOT be retained when the project closes or is replaced
