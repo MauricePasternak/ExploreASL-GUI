@@ -214,7 +214,11 @@ You can add multiple profiles and switch between them from the dropdown selector
 
 ## 🔄 Workflow
 
-For a step-by-step local-data walkthrough, see the [test_dataset tutorial](docs/tutorials/test-dataset.md).
+Start with the [ExploreASL GUI documentation](docs/index.md) for the GUI guide and tutorials for DICOM and BIDS import.
+
+To preview the site, run `uvx mkdocs@2.0.dev6 serve` from the repository root. Open [the homepage](http://127.0.0.1:8080/) or go straight to the [DICOM tutorial](http://127.0.0.1:8080/tutorials/dicom/). Website addresses end in `/`, not `.md`. Refresh to see edits. If you add or rename a page, restart the preview server.
+
+To build the static site in `site/`, run `uvx mkdocs@2.0.dev6 build`.
 
 ### Project configuration and saving
 
