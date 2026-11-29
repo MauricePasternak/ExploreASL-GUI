@@ -289,6 +289,87 @@ describe("BidsAslMetadataSchema", () => {
     ).toThrow();
   });
 
+  it.each(["control,,label", ",control,label", "control,label,", "control, ,label"])(
+    "rejects empty ASLContext entries in DICOM groups and studyPar: %s",
+    (ASLContext) => {
+      const data = { ...validBase, ASLContext, M0Type: "Separate" as const };
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        const result = schema.safeParse(data);
+        expect(result.success).toBe(false);
+        if (!result.success) expect(result.error.issues[0].path).toEqual(["ASLContext"]);
+      }
+      expect(validateBidsMetadataGroup(data)).not.toEqual([]);
+    },
+  );
+
+  it.each(["control", "deltam", " control , label "])(
+    "preserves valid scalar/pattern ASLContext %j with optional DICOM overrides absent",
+    (ASLContext) => {
+      const data = { ...validBase, ASLContext, M0Type: "Absent" as const };
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        expect(schema.parse(data)).toEqual(data);
+      }
+      expect(validateBidsMetadataGroup(data)).toEqual([]);
+    },
+  );
+
+  it.each([undefined, false, true])(
+    "requires an explicit PASL BolusCutOffFlag in DICOM groups and studyPar: %s",
+    (BolusCutOffFlag) => {
+      const data = {
+        ...validBase,
+        ArterialSpinLabelingType: "PASL" as const,
+        BolusCutOffFlag,
+        ...(BolusCutOffFlag && {
+          BolusCutOffDelayTime: 0.8,
+          BolusCutOffTechnique: "Q2TIPS",
+        }),
+      };
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        expect(schema.safeParse(data).success).toBe(BolusCutOffFlag !== undefined);
+      }
+      expect(validateBidsMetadataGroup(data).length > 0).toBe(BolusCutOffFlag === undefined);
+    },
+  );
+
+  it.each([undefined, null, "", "100", 0, -1, NaN, Infinity, -Infinity, [], {}])(
+    "rejects missing/invalid M0Estimate in DICOM groups and studyPar: %s",
+    (M0Estimate) => {
+      const data = { ...validBase, ASLContext: "deltam", M0Type: "Estimate" as const, M0Estimate };
+      expect(BidsAslMetadataBaseSchema.safeParse(data).success).toBe(M0Estimate === undefined);
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        const result = schema.safeParse(data);
+        expect(result.success).toBe(false);
+        if (!result.success) expect(result.error.issues[0].path).toEqual(["M0Estimate"]);
+      }
+      if (M0Estimate === undefined || typeof M0Estimate === "number") {
+        expect(validateBidsMetadataGroup({ ...data, M0Estimate })).not.toEqual([]);
+      }
+    },
+  );
+
+  it("accepts a positive numeric M0Estimate in DICOM groups and studyPar", () => {
+    const data = {
+      ...validBase,
+      ASLContext: "deltam",
+      M0Type: "Estimate" as const,
+      M0Estimate: 100.5,
+    };
+    for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+      expect(schema.parse(data)).toEqual(data);
+    }
+    expect(validateBidsMetadataGroup(data)).toEqual([]);
+  });
+
+  it.each([{ ArterialSpinLabelingType: "PASL" }, { M0Type: "Estimate" }])(
+    "keeps BIDS-direct sparse base metadata permissive: %j",
+    (data) => {
+      expect(BidsAslMetadataBaseSchema.parse(data)).toEqual(data);
+      expect(BidsAslMetadataSchema.safeParse(data).success).toBe(false);
+      expect(StudyParEntrySchema.safeParse(data).success).toBe(false);
+    },
+  );
+
   it.each([undefined, 1, 30])("accepts optional TotalAcquiredPairs: %s", (TotalAcquiredPairs) => {
     expect(BidsAslMetadataSchema.safeParse({ ...validBase, TotalAcquiredPairs }).success).toBe(
       true,
@@ -656,6 +737,7 @@ describe("StudyParJsonSchema", () => {
         {
           SubjectRegExp: "^BAR$",
           ArterialSpinLabelingType: "PASL",
+          BolusCutOffFlag: false,
           MRAcquisitionType: "3D",
           PostLabelingDelay: [1.8],
           MagneticFieldStrength: 3,

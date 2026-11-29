@@ -29,6 +29,23 @@ fn running_state(root: &Path) -> AppState {
     running_state_for_subjects(root, &["ONE"])
 }
 
+fn assign_asl_group(state: &AppState) {
+    let mut config = state.project_config.lock().unwrap();
+    let mapping = &mut config.active.as_mut().unwrap().document.mapping_state;
+    mapping.metadata_groups = Some(
+        serde_json::from_value(serde_json::json!([
+            {"id": "global", "label": "Global", "bidsParams": {"M0Type": "Absent"}}
+        ]))
+        .unwrap(),
+    );
+    mapping.subject_rows = Some(
+        serde_json::from_value(serde_json::json!([
+            {"id": "ONE/01", "subject": "ONE", "session": "01", "groupId": "global"}
+        ]))
+        .unwrap(),
+    );
+}
+
 fn running_state_for_subjects(root: &Path, subjects: &[&str]) -> AppState {
     let state = AppState::default();
     crate::project::ownership::own_project(&state, &root.canonicalize().unwrap());
@@ -630,6 +647,7 @@ fn native_pipeline_checkpoint_and_finalizer_matrix_needs_no_parser_completion_or
                 persisted_revision: 0,
                 recovered_from_backup: false,
             });
+        assign_asl_group(&state);
         let emitted_snapshots = Arc::new(Mutex::new(Vec::new()));
         let snapshot_log = emitted_snapshots.clone();
         let raw_lines = Arc::new(Mutex::new(Vec::new()));
@@ -856,6 +874,7 @@ fn stop_during_blocking_apptainer_probe_cancels_before_staging_or_scientific_spa
             persisted_revision: 0,
             recovered_from_backup: false,
         });
+    assign_asl_group(&state);
     let plan = crate::import::relocation::create_plan(&root, &["ONE".into()], "probe-plan".into())
         .unwrap();
     state
@@ -977,6 +996,7 @@ fn failed_running_checkpoint_reaps_the_already_spawned_import_scope() {
             persisted_revision: 0,
             recovered_from_backup: false,
         });
+    assign_asl_group(&state);
     let plan = crate::import::relocation::create_plan(&root, &["ONE".into()], "scope-plan".into())
         .unwrap();
     state

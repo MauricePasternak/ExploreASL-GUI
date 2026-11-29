@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { buildImportPlan, selectImportEntries, validateLocalStagingEntries } from "./importPlan";
-import type { StagingEntry, SubjectRow } from "../schemas/importSchemas";
+import {
+  buildImportPlan,
+  selectImportEntries,
+  validateLocalStagingEntries,
+  validateStagingGroupAssignments,
+} from "./importPlan";
+import {
+  StagingEntrySchema,
+  PortableStagingComponentSchema,
+  type MetadataGroup,
+  type StagingEntry,
+  type SubjectRow,
+} from "../schemas/importSchemas";
 
 const entry = (overrides: Partial<StagingEntry> = {}): StagingEntry => ({
   subject: "SUB1",
@@ -17,6 +28,19 @@ const entry = (overrides: Partial<StagingEntry> = {}): StagingEntry => ({
 });
 
 describe("import plan local validation", () => {
+  it.each(["follow-up", "follow_up", "01,02", "Café", "ses-01"])(
+    "rejects final session %s without altering captured identifiers or raw Run",
+    (session) => {
+      const value = entry({ session, originalSession: "follow-up", run: "run-1" });
+      expect(PortableStagingComponentSchema.safeParse("follow-up").success).toBe(true);
+      expect(StagingEntrySchema.safeParse(value).success).toBe(false);
+      expect(validateLocalStagingEntries([value])).toContainEqual(
+        expect.objectContaining({ field: "session", code: "INVALID_SESSION", entryIndex: 0 }),
+      );
+      expect(value).toMatchObject({ session, originalSession: "follow-up", run: "run-1" });
+      expect(validateLocalStagingEntries([{ ...value, session: "followup" }])).toEqual([]);
+    },
+  );
   it("keeps raw Run while validating separate Run alias and original provenance", () => {
     const issues = validateLocalStagingEntries([
       entry(),
@@ -198,6 +222,79 @@ describe("import plan local validation", () => {
     }
     expect(plan.fingerprintInput.studyparJson).toBe(plan.studyparJson);
     expect(subjectRows).toEqual(originalRows);
+  });
+});
+
+describe("staging ASL group/M0 admission", () => {
+  const groups: MetadataGroup[] = [
+    { id: "g", label: "Separate", bidsParams: { M0Type: "Separate" } },
+  ];
+  const rows: SubjectRow[] = [
+    { id: "SUB1/follow-up", subject: "SUB1", session: "follow-up", groupId: "g" },
+  ];
+  const aliases = [{ captured: "follow-up", alias: "02", index: 1 }];
+  const asl = entry({ session: "02", originalSession: "follow-up" });
+  const m0 = entry({ ...asl, modality: "M0", sourcePath: "/source/m0" });
+
+  it("uses final subjects and aliased sessions, preserves rows, and requires M0 for every run", () => {
+    const before = structuredClone(rows);
+    const second = { ...asl, run: "raw-run-2", runAlias: "ASL_2" };
+    const entries = [asl, m0, second];
+    expect(validateStagingGroupAssignments(entries, groups, rows, aliases)).toEqual([
+      expect.objectContaining({ code: "MISSING_SEPARATE_M0", entryIndex: 2 }),
+    ]);
+    expect(
+      validateStagingGroupAssignments(
+        [...entries, { ...m0, run: second.run, runAlias: second.runAlias }],
+        groups,
+        rows,
+        aliases,
+      ),
+    ).toEqual([]);
+    expect(rows).toEqual(before);
+  });
+
+  it.each([
+    { subject: "OTHER" },
+    { session: "01" },
+    { runAlias: "ASL_2" },
+    { modality: "T1w" as const },
+  ])("does not borrow a mismatched M0 tuple %o", (override) => {
+    expect(
+      validateStagingGroupAssignments([asl, { ...m0, ...override }], groups, rows, aliases),
+    ).toEqual([expect.objectContaining({ code: "MISSING_SEPARATE_M0", entryIndex: 0 })]);
+  });
+
+  it.each(
+    [
+      [],
+      [{ ...rows[0], subject: "source-1" }],
+      [{ ...rows[0], session: "wrong-final-label" }],
+      [{ ...rows[0], groupId: "unknown" }],
+      [rows[0], { ...rows[0], id: "duplicate" }],
+    ].map((assignments) => ({ assignments })),
+  )("rejects missing, mismatched, unknown or ambiguous assignments: %o", ({ assignments }) => {
+    expect(validateStagingGroupAssignments([asl, m0], groups, assignments, aliases)).toEqual([
+      expect.objectContaining({ code: "INVALID_GROUP_ASSIGNMENT", entryIndex: 0 }),
+    ]);
+  });
+
+  it.each(["Included", "Absent", "Estimate"] as const)(
+    "%s needs no separate M0 entry",
+    (M0Type) => {
+      expect(
+        validateStagingGroupAssignments(
+          [asl],
+          [{ ...groups[0], bidsParams: { M0Type } }],
+          rows,
+          aliases,
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("leaves structural-only staging independent of ASL groups and M0", () => {
+    expect(validateStagingGroupAssignments([{ ...asl, modality: "T1w" }], [], [], [])).toEqual([]);
   });
 });
 

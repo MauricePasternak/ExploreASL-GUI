@@ -64,7 +64,7 @@ describe("current import staging safety", () => {
             MagneticFieldStrength: 3,
             Manufacturer: "Siemens",
             ASLContext: "control,label",
-            M0Type: "Separate",
+            M0Type: "Absent",
             LabelingDuration: 1.8,
             BackgroundSuppression: false,
           },
@@ -87,6 +87,9 @@ describe("current import staging safety", () => {
     const accepted = structuredClone(snapshot);
     accepted.acceptedRevision = 1;
     accepted.document.mappingState.subjectRenames = [{ original: "FOO+BAR", target: "FOOBAR" }];
+    accepted.document.mappingState.subjectRows = [
+      { id: "FOO+BAR/01", subject: "FOOBAR", session: "01", groupId: "global" },
+    ];
     vi.mocked(invoke).mockResolvedValueOnce(accepted);
     useImportStore.getState().updateSubjectRename("FOO+BAR", "FOOBAR");
     await waitFor(() => expect(screen.getByTestId("preview-next-btn")).not.toBeDisabled());

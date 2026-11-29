@@ -33,7 +33,7 @@ export const BIDS_FIELD_DESCRIPTIONS: Record<keyof BidsAslMetadata, string> = {
 
   // PASL Required & Conditional
   BolusCutOffFlag:
-    "Specify true if a pulse/technique was applied to temporally terminate (cut off) the labeled bolus delivery, ensuring a well-defined bolus duration.",
+    "Required for PASL: choose Yes if a pulse/technique temporally terminated (cut off) the labeled bolus delivery, or No if none was used. Leaving this unset is not equivalent to No.",
   BolusCutOffDelayTime:
     "Time in seconds from the end of labeling to the start of each bolus cut-off saturation pulse. Values must be non-negative and monotonically increasing. For Q2TIPS, provide only the first and last pulse timings; these do not correspond to individual acquired volumes.",
   BolusCutOffTechnique:
@@ -66,11 +66,13 @@ export const BIDS_FIELD_DESCRIPTIONS: Record<keyof BidsAslMetadata, string> = {
   // M0 Calibration
   M0Type:
     "Describes how the M0 scan was acquired. Automatically set to 'Included' when ASL Context contains 'm0scan'. Otherwise choose: Separate (different file), Absent (no calibration data), or Estimate (calculated mathematically).",
+  M0Estimate:
+    "Required when M0 Type is Estimate. Enter the estimated equilibrium magnetization as a positive finite number in the same intensity units as the ASL data.",
   M0_GMScaleFactor: "Add additional scale factor to multiply the M0 image by.",
 
   // ExploreASL Specifics
   ASLContext:
-    "Comma-separated sequence describing each volume in the 4D timeseries. Valid values: control, label, m0scan, deltam. Example: 'm0scan, label, control, label, control'. When 'm0scan' is present, M0 Type is automatically set to 'Included'.",
+    "Comma-separated sequence describing each volume in the 4D timeseries. Valid values: control, label, m0scan, deltam. Empty entries and leading or trailing commas are not allowed. Example: 'm0scan, label, control, label, control'. When 'm0scan' is present, M0 Type is automatically set to 'Included'.",
   DatasetType:
     "Internal pipeline key used to identify the format structure of the input raw dataset.",
   LabelingType:

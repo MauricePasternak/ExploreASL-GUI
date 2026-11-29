@@ -49,6 +49,35 @@ describe("OrderAliasTable", () => {
     );
     expect(screen.getByTestId("session-order-table-error-one")).toBeInTheDocument();
     await userEvent.click(screen.getByTestId("session-order-table-suggestion-one"));
-    expect(aliases[0].alias).toBe("FOO-BAR");
+    expect(aliases[0].alias).toBe("FOOBAR");
+  });
+
+  it("requires explicit alphanumeric session aliases and suggests a non-colliding label", async () => {
+    const aliases = [
+      { captured: "follow-up", alias: "follow-up", index: 1 },
+      { captured: "second.visit", alias: "followup", index: 2 },
+    ];
+    let next = aliases;
+    render(
+      <MantineProvider env="test">
+        <OrderAliasTable
+          aliases={aliases}
+          onAliasesChange={(value) => {
+            next = value;
+          }}
+          emptyMessage="empty"
+          description="desc"
+          emptyTestId="empty"
+          tableTestId="session-order-table"
+          validationField="session"
+        />
+      </MantineProvider>,
+    );
+    expect(screen.getByLabelText("Target label for follow-up")).toHaveValue("follow-up");
+    expect(screen.getByTestId("session-order-table-error-follow-up")).toHaveTextContent("ASCII");
+    expect(screen.queryByTestId("session-order-table-error-second-visit")).not.toBeInTheDocument();
+    expect(next).toBe(aliases);
+    await userEvent.click(screen.getByTestId("session-order-table-suggestion-follow-up"));
+    expect(next[0]).toEqual({ captured: "follow-up", alias: "followup2", index: 1 });
   });
 });

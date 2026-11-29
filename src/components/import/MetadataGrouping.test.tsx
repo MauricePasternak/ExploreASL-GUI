@@ -66,7 +66,11 @@ describe("MetadataGrouping validation", () => {
       {
         id: "siemens",
         label: "Siemens PASL",
-        bidsParams: { ...paramsWithoutLabelingDuration, ArterialSpinLabelingType: "PASL" },
+        bidsParams: {
+          ...paramsWithoutLabelingDuration,
+          ArterialSpinLabelingType: "PASL",
+          BolusCutOffFlag: false,
+        },
       },
       {
         id: "philips",

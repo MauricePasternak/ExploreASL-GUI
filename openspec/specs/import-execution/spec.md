@@ -79,6 +79,48 @@ The serialized frontend project transition SHALL set the candidate native active
 - **WHEN** every source is readable, all components are portable, every destination is confined, and no portable collisions exist
 - **THEN** native preflight SHALL return a valid complete plan and SHALL permit import preparation to proceed
 
+### Requirement: Final BIDS session labels and calibration admission
+
+Frontend and native staging admission SHALL preserve captured identities while rejecting non-BIDS final Session labels, invalid ASL assignments, and missing per-run Separate calibration before staging mutation.
+
+#### Scenario: Session aliases and ASL calibration mappings are reviewed or launched
+
+- **WHEN** Preview or Launch validates the mapped staging entries
+- **THEN** Session labels, group assignments, calibration mappings, and rejection behavior SHALL follow these rules:
+
+Final staged Session labels (ExploreASL Visits) SHALL contain only ASCII letters and digits, in addition to satisfying portable component rules. Captured Session identifiers and original logical provenance SHALL remain unchanged portable strings and MAY contain punctuation. Raw Run identifiers and Run aliases SHALL retain their existing contracts. The alias UI SHALL show actionable validation and offer explicit, collision-aware alphanumeric suggestions; it SHALL NOT silently rename identifiers.
+
+The shared frontend import plan and native Preview/Launch admission SHALL check each mapped ASL4D entry against exactly one known metadata-group assignment for its final Subject and aliased BIDS Session. Row subjects are already final and SHALL NOT be renamed again; row sessions SHALL be translated through session aliases before matching. Missing, unknown, mismatched, or ambiguous assignments SHALL be structured blocking issues, not a reason to skip calibration validation. Metadata groups SHALL remain Subject/Session-scoped, not Run-scoped.
+
+For each ASL4D run assigned `M0Type: Separate`, the staging plan SHALL contain a mapped `M0` entry for the same final Subject, BIDS Session, and resolved Run alias (ExploreASL Session). An M0 mapped to another run SHALL NOT satisfy this requirement: DICOM conversion places M0 in the resolved run directory and NII2BIDS reads that run's `M0.nii`. `Included`, `Absent`, and `Estimate` SHALL NOT require a separate M0 entry. Structural-only plans SHALL NOT require ASL assignments or M0.
+
+Native preflight and launch SHALL use accepted native metadata groups, subject rows, and session aliases to repeat these checks before staging cleanup, configuration writes, or process spawn, returning stable field/entry-index issues and preserving existing staging on rejection.
+
+#### Scenario: Punctuation would be stripped from a final session
+
+- **WHEN** output session aliases include `follow-up` and `followup`
+- **THEN** `follow-up` SHALL be rejected before engine name correction can collapse it to `followup`; the UI SHALL retain the entered value until the user explicitly repairs it
+
+#### Scenario: Captured punctuation is explicitly aliased
+
+- **WHEN** captured Session `follow-up` maps to final Session `02`, with rows assigned using the captured Session
+- **THEN** assignment validation SHALL match final Session `02` without changing captured rows or original provenance
+
+#### Scenario: Separate calibration is missing for one run
+
+- **WHEN** a Subject/Session has two ASL4D runs assigned Separate and only the first run has a mapped M0
+- **THEN** Preview and Launch SHALL reject the second run with an actionable missing-M0 issue
+
+#### Scenario: Final assignment does not match
+
+- **WHEN** an ASL entry has no unique known group after applying Session aliases, even if other entries have valid assignments and M0
+- **THEN** Preview and Launch SHALL report the affected ASL entry and SHALL NOT admit it by skipping the Separate-M0 check
+
+#### Scenario: Separate calibration is mapped for every run
+
+- **WHEN** every Separate ASL4D run has a mapped M0 for its final Subject/Session/resolved Run
+- **THEN** calibration admission SHALL succeed without automatically regrouping acquisitions
+
 ### Requirement: Native-owned staging post-processing
 
 Native run ownership SHALL exclusively authorize import staging mutation, verification, relocation, and terminal classification, requiring verified fresh evidence and completed required cleanup rather than renderer or parser claims.

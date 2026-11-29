@@ -313,6 +313,83 @@ describe("MetadataModal", () => {
     expect(queryTestId("field-labeling-duration")).toHaveLength(0);
   });
 
+  it("distinguishes unset PASL bolus cutoff from No and preserves explicit false on reopen", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderModal({
+      initialValues: {
+        label: "PASL",
+        bidsParams: { ...validBidsParams, ArterialSpinLabelingType: "PASL" },
+      },
+    });
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("");
+    expect(
+      testId("field-bolus-cutoff-flag").closest(".mantine-InputWrapper-root"),
+    ).toHaveTextContent("*");
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(
+      modalScope().getByText("Bolus Cut Off Flag is required for PASL; select Yes or No"),
+    ).toBeInTheDocument();
+
+    await user.click(testId("field-bolus-cutoff-flag"));
+    await user.click(screen.getByRole("option", { name: "No" }));
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("No");
+    expect(queryTestId("field-bolus-cutoff-delay")).toHaveLength(0);
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const saved = onSubmit.mock.calls[0][0];
+    expect(saved.bidsParams.BolusCutOffFlag).toBe(false);
+
+    cleanup();
+    const reopened = renderModal({ initialValues: saved });
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("No");
+    await user.click(testId("modal-save-btn"));
+    expect(reopened.onSubmit.mock.calls[0][0].bidsParams.BolusCutOffFlag).toBe(false);
+    await user.click(testId("field-bolus-cutoff-flag-clear"));
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("");
+    await user.click(testId("modal-save-btn"));
+    expect(reopened.onSubmit).toHaveBeenCalledTimes(1);
+    expect(
+      modalScope().getByText("Bolus Cut Off Flag is required for PASL; select Yes or No"),
+    ).toBeInTheDocument();
+  });
+
+  it("requires and edits a positive M0 estimate, preserving it on reopen", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderModal({
+      initialValues: { label: "Estimated M0", bidsParams: validBidsParams },
+    });
+    expect(queryTestId("field-m0-estimate")).toHaveLength(0);
+    await user.click(testId("field-m0-type"));
+    await user.click(screen.getByRole("option", { name: "Estimate" }));
+    expect(testId("field-m0-estimate")).toHaveValue("");
+    expect(testId("field-m0-estimate").closest(".mantine-InputWrapper-root")).toHaveTextContent(
+      "*",
+    );
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(
+      modalScope().getByText("M0 Estimate is required when M0 Type is 'Estimate'"),
+    ).toBeInTheDocument();
+    await user.type(testId("field-m0-estimate"), "0");
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.clear(testId("field-m0-estimate"));
+    await user.type(testId("field-m0-estimate"), "100.5");
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const saved = onSubmit.mock.calls[0][0];
+    expect(saved.bidsParams).toMatchObject({ M0Type: "Estimate", M0Estimate: 100.5 });
+
+    cleanup();
+    const reopened = renderModal({ initialValues: saved });
+    expect(testId("field-m0-estimate")).toHaveValue("100.5");
+    await user.clear(testId("field-m0-estimate"));
+    await user.type(testId("field-m0-estimate"), "200");
+    await user.click(testId("modal-save-btn"));
+    expect(reopened.onSubmit.mock.calls[0][0].bidsParams.M0Estimate).toBe(200);
+  });
+
   it("shows background suppression pulse fields when enabled", () => {
     renderModal({
       initialValues: {

@@ -53,6 +53,8 @@ Compilation SHALL apply session aliases before compression and escaping, preserv
 
 The compiler SHALL apply the supplied session aliases to captured `subjectRows` sessions before deduplication, session-set compression, and regex escaping. `VisitRegExp` SHALL target complete staged BIDS session labels (ExploreASL Visits). Row subjects already contain final subject labels and SHALL NOT have subject renames reapplied. Compilation SHALL preserve persisted row identities and group assignments and explicit metadata values including `false` and `0`. Preview, validation, and execution SHALL compile with the same session aliases.
 
+Lossless regex compilation SHALL NOT authorize non-BIDS output labels: final Session labels SHALL be ASCII alphanumeric at staging admission, even though captured labels and the compiler's literal escaping support punctuation. Each staged ASL4D entry SHALL resolve to exactly one known Subject/Session metadata assignment after Session alias translation. Separate-M0 validation SHALL use that same assignment and require a mapped M0 for every matching final Subject/Session/resolved Run, as specified by `import-execution`; it SHALL NOT introduce per-run metadata groups.
+
 #### Scenario: Session aliases retain group-specific metadata
 
 - **WHEN** rows for captured sessions `baseline` and `followup1` are assigned to different metadata groups and aliases map them to `01` and `02`
@@ -62,6 +64,11 @@ The compiler SHALL apply the supplied session aliases to captured `subjectRows` 
 
 - **WHEN** subject renames map `raw` to `SUB1` and `SUB1` to `SUB2`, and metadata rows already contain `SUB1` and `SUB2`
 - **THEN** the generated subject regexes SHALL preserve those final labels without applying the renames a second time
+
+#### Scenario: Captured session punctuation targets a valid output alias
+
+- **WHEN** captured Session `follow-up` is aliased to `02`
+- **THEN** compiled `VisitRegExp` SHALL target `^(02)$`, staging assignment validation SHALL use that same final label, and persisted captured rows SHALL remain unchanged
 
 ### Requirement: `assembleStudyPar` Accepts `subjectRows` As Input
 

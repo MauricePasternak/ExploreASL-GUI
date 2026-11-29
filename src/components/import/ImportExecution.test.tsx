@@ -134,6 +134,7 @@ describe("ImportExecution history audit", () => {
       ]);
     });
     expect(screen.queryByTestId("import-history-loading")).not.toBeInTheDocument();
+    expect(screen.getByTestId("bids-validation-panel")).toBeInTheDocument();
     expect(screen.getByTestId("start-import-btn")).toBeEnabled();
     for (const [subject, status, selected] of [
       ["FRESH", "completed", false],
@@ -442,6 +443,60 @@ describe("ImportExecution authoritative lifecycle", () => {
     await vi.waitFor(() => expect(useImportStore.getState().terminalRunId).toBe("replacement-run"));
   });
 
+  it("rechecks Separate M0 mapping before reservation when execution settings changed after Preview", async () => {
+    const configured = projectFixture("project-1", "Project", "/project", {
+      mappingState: {
+        sourceDataPath: "/source",
+        rawPaths: ["ONE/ASL"],
+        pathPatterns: [
+          {
+            signature: "VARYING/VARYING",
+            samplePath: "ONE/ASL",
+            blocks: ["ONE", "ASL"],
+            uniqueNames: { 0: ["ONE"], 1: ["ASL"] },
+            count: 1,
+            depth: 2,
+          },
+        ],
+        tokenizerConfigs: {
+          "VARYING/VARYING": [
+            { blockIndex: 0, subBlockIndex: null, tag: "Subject" },
+            { blockIndex: 1, subBlockIndex: null, tag: "Modality" },
+          ],
+        },
+        modalityAliases: [{ captured: "ASL", mapped: "ASL4D" }],
+        metadataGroups: [{ id: "global", label: "Global", bidsParams: { M0Type: "Separate" } }],
+        subjectRows: [{ id: "ONE/01", subject: "ONE", session: "01", groupId: "global" }],
+      },
+      uiState: { import: { mostRecentConfig: null, selectedProfileId: processingProfile.id } },
+    });
+    useProjectStore.setState({
+      project: projectView(configured),
+      loaded: true,
+      saveProject: vi.fn().mockResolvedValue(undefined),
+    });
+    activateProjectLease("project-1", "/project");
+    useGlobalStore.setState({
+      settings: { ...DEFAULT_SETTINGS, executionProfiles: [processingProfile] },
+      profileValidationState: { [processingProfile.id]: { valid: true, errors: [] } },
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_active_import_run") return null;
+      return [];
+    });
+    renderExecution();
+    await vi.waitFor(() => expect(screen.getByTestId("start-import-btn")).toBeEnabled());
+    await userEvent.click(screen.getByTestId("start-import-btn"));
+    expect(await screen.findByTestId("import-run-error")).toHaveTextContent("M0Type Separate");
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.some(([command]) =>
+          ["plan_import_relocation", "reserve_import_run", "launch_import_run"].includes(command),
+        ),
+    ).toBe(false);
+  });
+
   it.each([
     ["preparing", "Preparing"],
     ["running", "Running"],
@@ -505,6 +560,7 @@ describe("ImportExecution authoritative lifecycle", () => {
     expect(screen.getByTestId("import-terminal-summary")).toHaveTextContent(
       "Committed: 1; failed: 2",
     );
+    expect(screen.getByTestId("bids-validation-panel")).toBeInTheDocument();
   });
 
   it("renders field-level authoritative launch preflight issues", () => {

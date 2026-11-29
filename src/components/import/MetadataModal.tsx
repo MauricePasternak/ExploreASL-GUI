@@ -5,6 +5,7 @@ import { useForm, useWatch, type Resolver } from "react-hook-form";
 
 import { stripEmptyBidsParams } from "./metadataFieldHints";
 import {
+  BidsBooleanSelectField,
   BidsCheckboxField,
   BidsCommaArrayField,
   BidsCommaNumberField,
@@ -70,6 +71,7 @@ export default function MetadataModal({
     name: "bidsParams.BackgroundSuppression",
   });
   const bolusCutOffFlag = useWatch({ control, name: "bidsParams.BolusCutOffFlag" });
+  const m0Type = useWatch({ control, name: "bidsParams.M0Type" });
   const aslContext = useWatch({ control, name: "bidsParams.ASLContext" }) ?? "";
   const hasM0ScanInContext = aslContext
     .split(",")
@@ -169,6 +171,15 @@ export default function MetadataModal({
                   label="M0 Type"
                   data={["Included"]}
                   testId="field-m0-type"
+                />
+              )}
+              {m0Type === "Estimate" && !hasM0ScanInContext && (
+                <BidsNumberField
+                  control={control}
+                  name="bidsParams.M0Estimate"
+                  label="M0 Estimate"
+                  min={0}
+                  testId="field-m0-estimate"
                 />
               )}
               <BidsNumberField
@@ -306,7 +317,7 @@ export default function MetadataModal({
               )}
 
               {aslType === "PASL" && (
-                <BidsCheckboxField
+                <BidsBooleanSelectField
                   control={control}
                   name="bidsParams.BolusCutOffFlag"
                   label="Bolus Cut Off Flag"

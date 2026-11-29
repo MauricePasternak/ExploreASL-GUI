@@ -17,6 +17,8 @@ import type { SessionAlias } from "../../schemas/importSchemas";
 import {
   componentValidationMessage,
   portableKey,
+  sessionValidationMessage,
+  suggestSessionLabel,
   suggestPortableComponent,
 } from "../../lib/stagingValidation";
 
@@ -54,7 +56,9 @@ export default function OrderAliasTable({
   const records = aliases.map((entry) => ({
     ...entry,
     message:
-      componentValidationMessage(entry.alias) ??
+      (validationField === "session"
+        ? sessionValidationMessage(entry.alias)
+        : componentValidationMessage(entry.alias)) ??
       ((conflicts.get(portableKey(entry.alias))?.length ?? 0) > 1
         ? `${validationField === "session" ? "Session" : "Run"} alias collides with another row under portable filesystem rules.`
         : undefined),
@@ -79,12 +83,14 @@ export default function OrderAliasTable({
   }
 
   function suggestion(value: string): string | undefined {
-    const base = suggestPortableComponent(value) ?? value;
-    if (componentValidationMessage(base)) return undefined;
+    const isSession = validationField === "session";
+    const base =
+      (isSession ? suggestSessionLabel(value) : suggestPortableComponent(value)) ?? value;
+    if ((isSession ? sessionValidationMessage : componentValidationMessage)(base)) return undefined;
     const used = new Set(aliases.map((entry) => portableKey(entry.alias)));
     if (base !== value && !used.has(portableKey(base))) return base;
     for (let suffix = 2; suffix < 10_000; suffix += 1) {
-      const candidate = `${base}-${suffix}`;
+      const candidate = `${base}${isSession ? "" : "-"}${suffix}`;
       if (!used.has(portableKey(candidate))) return candidate;
     }
     return undefined;

@@ -210,3 +210,30 @@ The default and override metadata forms SHALL expose `TotalAcquiredPairs` as an 
 
 - **WHEN** a supplied pair count is zero, negative, fractional, or non-finite
 - **THEN** metadata validation SHALL reject it
+
+### Requirement: Explicit PASL bolus cut-off choice
+
+For DICOM metadata groups and compiled studyPar entries, PASL SHALL require an explicit boolean `BolusCutOffFlag`. The editor SHALL offer Yes and No with a distinct unset state, SHALL preserve explicit false on save/reopen, and SHALL NOT infer a scientific choice or default an unset value to false. A true flag retains the existing technique and timing requirements. Sparse BIDS-direct base metadata SHALL NOT acquire these DICOM presence requirements.
+
+#### Scenario: Unset versus explicit No
+
+- **WHEN** PASL metadata has no bolus cut-off choice
+- **THEN** saving and DICOM group/studyPar validation SHALL fail until the user explicitly chooses Yes or No; choosing No SHALL persist `BolusCutOffFlag: false`
+
+### Requirement: Editable M0 estimate
+
+When `M0Type` is `Estimate`, the editor SHALL show a required editable `M0Estimate` number input. DICOM metadata-group and studyPar validation SHALL require a positive finite numeric estimate without coercing strings. The base metadata schema SHALL type supplied estimates but allow their absence for sparse BIDS-direct metadata. `EchoTime`, `RepetitionTimePreparation`, and `TotalAcquiredPairs` remain optional.
+
+#### Scenario: Estimate entered and reopened
+
+- **WHEN** the user chooses Estimate and enters a positive finite estimate
+- **THEN** saving and reopening SHALL preserve its numeric value and allow editing; missing, string, zero, negative, or non-finite estimates SHALL fail DICOM metadata-group/studyPar validation
+
+### Requirement: ASL context has no empty entries
+
+ASL context validation SHALL reject empty comma-separated entries, including leading/trailing commas and whitespace-only entries. Valid single-token contexts and comma-separated patterns SHALL remain accepted, with surrounding token whitespace preserved in the persisted string.
+
+#### Scenario: Malformed context is rejected without rewriting valid context
+
+- **WHEN** metadata contains `control,,label`, `,control,label`, or `control,label,`
+- **THEN** metadata-group and studyPar validation SHALL reject it; `control`, `deltam`, and `control , label` with surrounding whitespace SHALL remain valid and unchanged

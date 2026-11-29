@@ -17,8 +17,10 @@ import {
 import {
   componentValidationMessage,
   portableKey,
+  sessionValidationMessage,
   sortStagingIssues,
   suggestPortableComponent,
+  suggestSessionLabel,
   type StagingValidationField,
   type StagingValidationIssue,
 } from "./stagingValidation";
@@ -76,26 +78,31 @@ function issueCode(value: string): StagingValidationIssue["code"] {
 function uniqueSuggestion(
   value: string,
   existing: Iterable<string>,
-  subject: boolean,
+  field: "subject" | "session" | "runAlias",
 ): string | undefined {
-  const base = subject
-    ? value
-        .normalize("NFC")
-        .replace(/^sub-/i, "")
-        .replace(/[^A-Za-z0-9]/g, "")
-    : suggestPortableComponent(value);
+  const base =
+    field === "subject"
+      ? value
+          .normalize("NFC")
+          .replace(/^sub-/i, "")
+          .replace(/[^A-Za-z0-9]/g, "")
+      : field === "session"
+        ? suggestSessionLabel(value)
+        : suggestPortableComponent(value);
   if (
     !base ||
-    (subject
+    (field === "subject"
       ? !StagingSubjectSchema.safeParse(base).success
-      : !PortableStagingComponentSchema.safeParse(base).success)
+      : field === "session"
+        ? !!sessionValidationMessage(base)
+        : !PortableStagingComponentSchema.safeParse(base).success)
   ) {
     return undefined;
   }
   const used = new Set(Array.from(existing, portableKey));
   if (!used.has(portableKey(base))) return base === value ? undefined : base;
   for (let index = 2; index < 10_000; index += 1) {
-    const candidate = `${base}-${index}`;
+    const candidate = `${base}${field === "session" ? "" : "-"}${index}`;
     if (!used.has(portableKey(candidate))) return candidate;
   }
   return undefined;
@@ -123,21 +130,25 @@ function componentIssues(entries: StagingEntry[]): StagingValidationIssue[] {
           ? StagingSubjectSchema.safeParse(value).error?.issues[0]?.message
           : field === "modality"
             ? StagingModalitySchema.safeParse(value).error?.issues[0]?.message
-            : componentValidationMessage(value);
+            : field === "session"
+              ? sessionValidationMessage(value)
+              : componentValidationMessage(value);
       if (!message) continue;
       const suggestion =
         field === "subject"
-          ? uniqueSuggestion(value, targetValues.subject, true)
+          ? uniqueSuggestion(value, targetValues.subject, "subject")
           : field === "session" || field === "runAlias"
-            ? uniqueSuggestion(value, targetValues[field], false)
+            ? uniqueSuggestion(value, targetValues[field], field)
             : undefined;
       issues.push({
         code:
           field === "subject" && !componentValidationMessage(value)
             ? "INVALID_SUBJECT"
-            : field === "modality"
-              ? "INVALID_MODALITY"
-              : issueCode(value),
+            : field === "session" && !componentValidationMessage(value)
+              ? "INVALID_SESSION"
+              : field === "modality"
+                ? "INVALID_MODALITY"
+                : issueCode(value),
         field,
         entryIndex,
         message,
@@ -248,6 +259,52 @@ export function validateLocalStagingEntries(entries: StagingEntry[]): StagingVal
   ]);
 }
 
+export function validateStagingGroupAssignments(
+  entries: StagingEntry[],
+  groups: MetadataGroup[],
+  rows: SubjectRow[],
+  aliases: SessionAlias[],
+): StagingValidationIssue[] {
+  const sessions = new Map(aliases.map((alias) => [alias.captured, alias.alias]));
+  const issues: StagingValidationIssue[] = [];
+  entries.forEach((entry, entryIndex) => {
+    if (entry.modality !== "ASL4D") return;
+    const assignments = rows.filter(
+      (row) =>
+        row.subject === entry.subject &&
+        (sessions.get(row.session) ?? row.session) === entry.session,
+    );
+    const assignedGroups =
+      assignments.length === 1 ? groups.filter((group) => group.id === assignments[0].groupId) : [];
+    const group = assignedGroups.length === 1 ? assignedGroups[0] : undefined;
+    if (!group) {
+      issues.push({
+        code: "INVALID_GROUP_ASSIGNMENT",
+        field: "modality",
+        entryIndex,
+        message: `Assign exactly one known metadata group to ${entry.subject}/${entry.session} (final BIDS session).`,
+      });
+    } else if (
+      group.bidsParams.M0Type === "Separate" &&
+      !entries.some(
+        (other) =>
+          other.modality === "M0" &&
+          other.subject === entry.subject &&
+          other.session === entry.session &&
+          other.runAlias === entry.runAlias,
+      )
+    ) {
+      issues.push({
+        code: "MISSING_SEPARATE_M0",
+        field: "modality",
+        entryIndex,
+        message: `${entry.subject}/${entry.session}/${entry.runAlias} uses M0Type Separate. Map an M0 calibration acquisition to the same subject, BIDS session, and run, or correct the group's M0Type.`,
+      });
+    }
+  });
+  return issues;
+}
+
 /** One current mapping build used by Preview, preflight, and Import Execution. */
 export function buildImportPlan(input: ImportPlanInput): ImportPlan {
   const subjectRenames = Object.fromEntries(
@@ -281,7 +338,15 @@ export function buildImportPlan(input: ImportPlanInput): ImportPlan {
     entries,
     sourcestructureJson,
     studyparJson,
-    localIssues: validateLocalStagingEntries(entries),
+    localIssues: sortStagingIssues([
+      ...validateLocalStagingEntries(entries),
+      ...validateStagingGroupAssignments(
+        entries,
+        input.metadataGroups,
+        input.subjectRows,
+        input.sessionAliases,
+      ),
+    ]),
     fingerprintInput: {
       ...input,
       sourcestructureJson,

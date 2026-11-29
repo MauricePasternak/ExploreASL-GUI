@@ -8,7 +8,9 @@ use super::runs::{
     admit_reserved_import_launch, emit_running_snapshot, fail_admitted_preparation, persist,
     set_import_supervisor_handle, set_reserved_import_running,
 };
-use super::staging::{StagingEntry, compile_staging_plan, execute_compiled_staging_plan};
+use super::staging::{
+    StagingEntry, assignment_issues_for_state, compile_staging_plan, execute_compiled_staging_plan,
+};
 use super::status::copy_lock_files_paths;
 use super::supervisor::{
     ImportOutput, finish_cancelled_preparation, handoff_running_checkpoint_failure,
@@ -100,6 +102,10 @@ pub(super) fn run_import_pipeline_impl<R: Runtime>(
         let ownership = ownership::active(state).map_err(ImportCommandError::from)?;
         let plan = compile_staging_plan(Some(ownership.root().to_path_buf()), &entries)
             .map_err(|r| ImportCommandError::preflight(r.issues))?;
+        let assignment_issues = assignment_issues_for_state(state, &entries);
+        if !assignment_issues.is_empty() {
+            return Err(ImportCommandError::preflight(assignment_issues));
+        }
         let reservation = admit_reserved_import_launch(
             state,
             &run_id,

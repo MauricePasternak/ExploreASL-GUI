@@ -8,7 +8,7 @@ import {
   parseNumberOrArray,
 } from "../components/import/metadataFormUtils";
 import { normalizePulseSequenceType, normalizeManufacturer } from "../lib/bids/normalize";
-import { componentValidationMessage } from "../lib/stagingValidation";
+import { componentValidationMessage, sessionValidationMessage } from "../lib/stagingValidation";
 
 export type {
   PathPattern_Serialize as PathPattern,
@@ -102,6 +102,11 @@ export const StagingSubjectSchema = PortableStagingComponentSchema.refine(
 
 export const StagingModalitySchema = z.enum(EXPLOREASL_MODALITIES);
 
+export const StagingSessionSchema = z.string().superRefine((value, ctx) => {
+  const message = sessionValidationMessage(value);
+  if (message) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+});
+
 // =============================================================================
 // Step 4: BIDS ASL Metadata (studyPar.json)
 // =============================================================================
@@ -174,11 +179,7 @@ function refineBidsMetadata(data: BidsAslMetadata, ctx: z.RefinementCtx) {
     });
   }
 
-  const aslContextTokens = data.ASLContext
-    ? data.ASLContext.split(",")
-        .map((t) => t.trim())
-        .filter(Boolean)
-    : [];
+  const aslContextTokens = data.ASLContext ? data.ASLContext.split(",").map((t) => t.trim()) : [];
   const hasM0Scan = aslContextTokens.includes("m0scan");
 
   if (hasM0Scan) {
@@ -206,6 +207,14 @@ function refineBidsMetadata(data: BidsAslMetadata, ctx: z.RefinementCtx) {
     }
   }
 
+  if (data.M0Type === "Estimate" && data.M0Estimate === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "M0 Estimate is required when M0 Type is 'Estimate'",
+      path: ["M0Estimate"],
+    });
+  }
+
   // Conditional validations
   const aslType = data.ArterialSpinLabelingType;
   if (aslType === "PCASL" || aslType === "CASL") {
@@ -223,6 +232,13 @@ function refineBidsMetadata(data: BidsAslMetadata, ctx: z.RefinementCtx) {
   }
 
   if (aslType === "PASL") {
+    if (data.BolusCutOffFlag === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Bolus Cut Off Flag is required for PASL; select Yes or No",
+        path: ["BolusCutOffFlag"],
+      });
+    }
     if (data.BolusCutOffFlag) {
       if (
         data.BolusCutOffDelayTime === undefined ||
@@ -406,6 +422,7 @@ export const BidsAslMetadataBaseSchema = z
 
     // === M0 ===
     M0Type: z.enum(["Separate", "Included", "Absent", "Estimate"]).optional(),
+    M0Estimate: z.number().positive().optional(),
     M0_GMScaleFactor: z.number().positive().optional(),
 
     // === ExploreASL-specific ===
@@ -417,10 +434,7 @@ export const BidsAslMetadataBaseSchema = z
       .refine(
         (val) => {
           if (!val) return false;
-          const tokens = val
-            .split(",")
-            .map((t) => t.trim())
-            .filter(Boolean);
+          const tokens = val.split(",").map((t) => t.trim());
           const valid = new Set(["control", "label", "m0scan", "deltam"]);
           return tokens.length > 0 && tokens.every((t) => valid.has(t));
         },
@@ -674,7 +688,7 @@ export type { SubjectRow, ImportSnapshot_Serialize as ImportSnapshot } from "../
 /** Maps a raw DICOM path to the normalized 4-level staging path */
 export const StagingEntrySchema = z.object({
   subject: StagingSubjectSchema,
-  session: PortableStagingComponentSchema,
+  session: StagingSessionSchema,
   run: PortableStagingComponentSchema,
   runAlias: PortableStagingComponentSchema,
   modality: StagingModalitySchema,

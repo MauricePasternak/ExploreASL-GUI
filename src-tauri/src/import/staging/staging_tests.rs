@@ -57,6 +57,38 @@ mod tests {
     }
 
     #[test]
+    fn final_sessions_reject_punctuation_but_captured_sessions_and_raw_runs_remain_portable() {
+        let workspace = tempdir().unwrap();
+        let source = workspace.path().join("source.dcm");
+        fs::write(&source, "source").unwrap();
+        let staging = workspace.path().join(STAGING_DIRECTORY);
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("sentinel"), "unchanged").unwrap();
+        for label in ["follow-up", "follow_up", "01,02", "Café", "ses-01"] {
+            let mut value = entry(&source);
+            value.session = label.into();
+            value.original_session = "follow-up".into();
+            value.run = "raw-run-1".into();
+            let result =
+                compile_staging_plan(Some(workspace.path().into()), &[value.clone()]).unwrap_err();
+            assert!(
+                result
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == StagingIssueCode::InvalidSession
+                        && issue.field == StagingField::Session),
+                "{label}"
+            );
+            value.session = "followup".into();
+            assert!(compile_staging_plan(Some(workspace.path().into()), &[value]).is_ok());
+        }
+        assert_eq!(
+            fs::read_to_string(staging.join("sentinel")).unwrap(),
+            "unchanged"
+        );
+    }
+
+    #[test]
     fn planner_requires_active_root_and_derives_root_from_active_project() {
         let workspace = tempdir().expect("workspace");
         let project = workspace.path().join("project");

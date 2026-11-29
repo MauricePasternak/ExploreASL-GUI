@@ -128,6 +128,35 @@ export function BidsSelectField({ control, name, label, data, testId }: BidsSele
   );
 }
 
+export function BidsBooleanSelectField({
+  control,
+  name,
+  label,
+  testId,
+}: Omit<BidsSelectFieldProps, "data">) {
+  return (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field, fieldState }) => (
+        <Select
+          label={<BidsFieldLabel label={label} fieldName={name} />}
+          data={[
+            { value: "true", label: "Yes" },
+            { value: "false", label: "No" },
+          ]}
+          value={typeof field.value === "boolean" ? String(field.value) : null}
+          onChange={(value) => field.onChange(value === null ? undefined : value === "true")}
+          clearable
+          error={fieldState.error?.message}
+          comboboxProps={{ withinPortal: false }}
+          {...comboboxTestIds(testId ?? `metadata-${name}`)}
+        />
+      )}
+    />
+  );
+}
+
 interface BidsNumberFieldProps {
   control: Control<MetadataGroupFormValues>;
   name: BidsFieldName;

@@ -714,7 +714,11 @@ describe("ImportPage import runner step", () => {
     expect(backButtons[backButtons.length - 1]).toBeEnabled();
     const nextButtons = screen.getAllByRole("button", { name: /next: run import/i });
     expect(nextButtons[nextButtons.length - 1]).toBeDisabled();
-    await waitFor(() => expect(useImportStore.getState().stagingPreflight.status).toBe("invalid"));
+    expect(screen.getByTestId("staging-local-issues")).toHaveTextContent("2 local mapping issues");
+    await waitFor(() => expect(useImportStore.getState().stagingPreflight.status).toBe("idle"));
+    expect(
+      vi.mocked(invoke).mock.calls.some(([command]) => command === "preflight_staging_plan"),
+    ).toBe(false);
     expect(useProjectStore.getState().project?.uiState.import?.activeStep).toBe(5);
     expect(useProjectStore.getState().project?.mappingState).toEqual(before.mappingState);
     expect(useProjectStore.getState().project?.uiState).toEqual(before.uiState);

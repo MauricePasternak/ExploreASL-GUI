@@ -39,7 +39,10 @@ pub enum StagingIssueCode {
     NonNfcComponent,
     ReservedBasename,
     InvalidSubject,
+    InvalidSession,
     InvalidModality,
+    InvalidGroupAssignment,
+    MissingSeparateM0,
     PortableCollision,
     DuplicateSource,
     SourceMissing,
@@ -442,6 +445,19 @@ pub fn compile_staging_plan(
                 "Modality is not supported by ExploreASL.",
             ));
         }
+        if session_ok
+            && !entry
+                .session
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric())
+        {
+            issues.push(issue(
+                StagingIssueCode::InvalidSession,
+                StagingField::Session,
+                Some(index),
+                "BIDS session labels must use ASCII letters and digits only. Set an explicit session alias.",
+            ));
+        }
         if entry.original_subject.is_empty()
             || entry.original_session.is_empty()
             || entry.original_run.is_empty()
@@ -758,13 +774,11 @@ pub fn preflight_staging_plan_for_state(
         .lock()
         .ok()
         .and_then(|root| root.clone());
-    match compile_staging_plan(active, entries) {
-        Ok(_) => StagingPreflightResult {
-            valid: true,
-            issues: Vec::new(),
-        },
-        Err(result) => result,
-    }
+    let mut issues = compile_staging_plan(active, entries)
+        .err()
+        .map_or_else(Vec::new, |result| result.issues);
+    issues.extend(assignment_issues_for_state(state, entries));
+    validation_result(issues)
 }
 
 pub fn execute_compiled_staging_plan(plan: &CompiledStagingPlan) -> AnyResult<()> {
@@ -814,3 +828,6 @@ fn link_or_copy(source: &Path, target: &Path) -> AnyResult<()> {
 
 #[cfg(test)]
 mod staging_tests;
+
+mod assignments;
+pub(super) use assignments::assignment_issues_for_state;

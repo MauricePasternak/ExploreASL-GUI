@@ -16,6 +16,7 @@ export const BIDS_FIELD_HINTS: Partial<Record<keyof BidsAslMetadata, MetadataFie
   // ASL / M0 context
   ASLContext: "important",
   M0Type: "important",
+  M0Estimate: "important",
   M0_GMScaleFactor: "optionalOmitted",
   DummyScanPositionInASL4D: "optionalOmitted",
   RepetitionTimePreparationM0: "optionalOmitted",
@@ -35,7 +36,7 @@ export const BIDS_FIELD_HINTS: Partial<Record<keyof BidsAslMetadata, MetadataFie
   LabelingDuration: "important",
   PCASLType: "conditionalRecommended",
   CASLType: "conditionalRecommended",
-  BolusCutOffFlag: "conditionalRecommended",
+  BolusCutOffFlag: "important",
   BolusCutOffDelayTime: "conditionalRecommended",
   BolusCutOffTechnique: "optionalOmitted",
   BackgroundSuppression: "important",

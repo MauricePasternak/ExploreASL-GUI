@@ -22,6 +22,7 @@ export type StagingValidationCode =
   | "NON_NFC_COMPONENT"
   | "RESERVED_BASENAME"
   | "INVALID_SUBJECT"
+  | "INVALID_SESSION"
   | "INVALID_MODALITY"
   | "PORTABLE_COLLISION";
 
@@ -102,6 +103,22 @@ export function suggestPortableComponent(value: string): string | undefined {
     return undefined;
   }
   return suggestion === value ? undefined : suggestion;
+}
+
+export function sessionValidationMessage(value: string): string | undefined {
+  return (
+    componentValidationMessage(value) ??
+    (/^[A-Za-z0-9]+$/.test(value)
+      ? undefined
+      : "BIDS session labels must use ASCII letters and digits only. Set an explicit session alias.")
+  );
+}
+
+export function suggestSessionLabel(value: string): string | undefined {
+  const suggestion = value.replace(/[^A-Za-z0-9]/g, "");
+  return suggestion && suggestion !== value && !sessionValidationMessage(suggestion)
+    ? suggestion
+    : undefined;
 }
 
 export function sortStagingIssues(issues: StagingValidationIssue[]): StagingValidationIssue[] {
