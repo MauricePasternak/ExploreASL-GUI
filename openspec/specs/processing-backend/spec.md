@@ -460,3 +460,14 @@ The `get_subject_session_qc` command SHALL return per-measure objects containing
 
 - **WHEN** a valid subject-session QC collection is requested for a supported module and run
 - **THEN** the native response SHALL contain sorted key/value measures and SHALL NOT compute or transmit human-readable metric labels
+
+### Requirement: Responsive processing discovery
+
+IPC for subject, historical status, log, and report discovery SHALL perform blocking filesystem work off the native UI thread. Historical status SHALL enumerate each ExploreASL log directory at most once per request using fresh filesystem observations.
+
+#### Scenario: Refreshing a processed cohort
+
+- **WHEN** historical status is requested for a project with many lock sessions and logs
+- **THEN** ASL and Population staleness SHALL reuse the request's run discovery without repeating whole-directory enumeration per session
+- **AND** filenames SHALL identify candidates without changing completion evidence, lookup precedence, status, or error behavior
+- **AND** the command SHALL retain existing IPC results and leave native execution admission and completion unchanged

@@ -11,13 +11,18 @@ import {
   captureProjectLease,
   isCurrentProjectLease,
   isProjectWorkAccepted,
+  registerProjectTask,
   type ProjectLease,
 } from "../lib/projectLifecycle";
 import { portableKey, type StagingValidationIssue } from "../lib/stagingValidation";
 import { useGlobalStore } from "./globalStore";
 import { useProjectStore } from "./projectStore";
+import { isActiveProcessingPhase, useProcessingStore } from "./processingStore";
 import type { ProjectFile } from "../schemas/project";
-import type { MappingState_Serialize as MappingState } from "../generated/bindings";
+import type {
+  MappingState_Serialize as MappingState,
+  BidsValidationReport_Serialize,
+} from "../generated/bindings";
 
 import type {
   DerivedMetadataGroup,
@@ -171,6 +176,30 @@ export type DicomSourceAvailability =
   | { status: "unconfigured" | "available"; savedPath: string | null; message: null }
   | { status: "missing" | "unreadable" | "ambiguous"; savedPath: string; message: string };
 
+export interface BidsValidationState {
+  status: "idle" | "running" | "complete" | "error";
+  report: BidsValidationReport_Serialize | null;
+  error: { message: string; details: string } | null;
+  requestId: symbol | null;
+  lastAutomaticRun: string | null;
+}
+
+/** Presentation of existing runtime admission; native checks remain authoritative. */
+export function bidsValidationDisabledReason(): string | null {
+  const importState = useImportStore.getState();
+  const processing = useProcessingStore.getState();
+  if (!isProjectWorkAccepted()) return "Project transition is in progress.";
+  if (importState.confirmationRequired)
+    return "Import requires confirmation that external work has stopped before validation.";
+  if (["preparing", "running", "finalizing", "cancelling"].includes(importState.importPhase))
+    return "Import is modifying the dataset. Wait for it to settle before validation.";
+  if (processing.availableAction === "confirmStopped")
+    return "Processing requires confirmation that external work has stopped before validation.";
+  if (isActiveProcessingPhase(processing.processingPhase))
+    return "Processing is modifying the dataset. Wait for it to settle before validation.";
+  return null;
+}
+
 export interface ImportState {
   /** Unaccepted editor text only; never used to compile or save configuration. */
   aliasDrafts: AliasDrafts;
@@ -199,6 +228,8 @@ export interface ImportState {
 
   // BIDS review (session-only, not persisted)
   bidsReview: BidsReviewState;
+  bidsValidation: BidsValidationState;
+  runBidsValidation: (automaticRun?: string) => Promise<void>;
   sourceAvailability: DicomSourceAvailability;
   stagingPreflight: StagingPreflightState;
 
@@ -287,6 +318,13 @@ export interface ImportState {
 // =============================================================================
 
 const INITIAL_STATE = {
+  bidsValidation: {
+    status: "idle",
+    report: null,
+    error: null,
+    requestId: null,
+    lastAutomaticRun: null,
+  } as BidsValidationState,
   aliasDrafts: {} as AliasDrafts,
   importPhase: "idle" as ImportPhase,
   importCompleted: false,
@@ -403,9 +441,88 @@ async function scanBidsSidecars(rootPath: string) {
 // =============================================================================
 
 let latestBidsScan: symbol | undefined;
+let validationTask: { lease: ProjectLease; requestId: symbol; promise: Promise<void> } | null =
+  null;
 
 export const useImportStore = create<ImportState>((set, get) => ({
   ...INITIAL_STATE,
+
+  runBidsValidation: (automaticRun) => {
+    const lease = captureProjectLease();
+    const project = useProjectStore.getState().project;
+    if (
+      !lease ||
+      !project ||
+      !isCurrentProjectLease(lease) ||
+      project.projectMeta.id !== lease.projectId ||
+      project.projectMeta.rootPath !== lease.rootPath ||
+      bidsValidationDisabledReason()
+    )
+      return Promise.resolve();
+    const source = project.projectMeta.dataSource;
+    const generation = project.activationGeneration;
+    const automaticKey = automaticRun ? `${lease.generation}:${automaticRun}` : null;
+    if (automaticKey && get().bidsValidation.lastAutomaticRun === automaticKey)
+      return Promise.resolve();
+    if (
+      validationTask &&
+      isCurrentProjectLease(validationTask.lease) &&
+      get().bidsValidation.requestId === validationTask.requestId
+    ) {
+      if (automaticKey)
+        set({ bidsValidation: { ...get().bidsValidation, lastAutomaticRun: automaticKey } });
+      return validationTask.promise;
+    }
+    const requestId = Symbol();
+    const current = () => {
+      const active = useProjectStore.getState().project;
+      return (
+        isCurrentProjectLease(lease) &&
+        get().bidsValidation.requestId === requestId &&
+        active?.activationGeneration === generation &&
+        active.projectMeta.dataSource === source
+      );
+    };
+    set({
+      bidsValidation: {
+        status: "running",
+        report: null,
+        error: null,
+        requestId,
+        lastAutomaticRun: automaticKey ?? get().bidsValidation.lastAutomaticRun,
+      },
+    });
+    const promise = registerProjectTask(async () => {
+      try {
+        if (!current()) return;
+        const response = await commands.validateBidsDataset(generation);
+        if (!current()) return;
+        set({
+          bidsValidation: {
+            ...get().bidsValidation,
+            status: response.status === "ok" ? "complete" : "error",
+            report: response.status === "ok" ? response.data : null,
+            error: response.status === "error" ? response.error : null,
+          },
+        });
+      } catch {
+        if (current())
+          set({
+            bidsValidation: {
+              ...get().bidsValidation,
+              status: "error",
+              report: null,
+              error: { message: "Validation could not complete", details: "" },
+            },
+          });
+      }
+    });
+    validationTask = { lease, requestId, promise };
+    void promise.then(() => {
+      if (validationTask?.requestId === requestId) validationTask = null;
+    });
+    return promise;
+  },
 
   setActiveStep: (step) => {
     void useProjectStore
@@ -816,6 +933,12 @@ export const useImportStore = create<ImportState>((set, get) => ({
   },
 
   bindImportRunSnapshot: (snapshot) => {
+    if (
+      snapshot.lifecycle === "preparing" &&
+      (get().activeRunId ?? get().terminalRunId) !== snapshot.runId
+    ) {
+      set({ bidsValidation: { ...INITIAL_STATE.bidsValidation } });
+    }
     const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(
       snapshot.lifecycle,
     );
@@ -981,6 +1104,7 @@ export const useImportStore = create<ImportState>((set, get) => ({
 
   resetImport: () => {
     latestBidsScan = undefined;
+    validationTask = null;
     set(createInitialImportState());
   },
 
@@ -989,6 +1113,8 @@ export const useImportStore = create<ImportState>((set, get) => ({
   // ---------------------------------------------------------------------------
 
   startBidsScan: async (rootPath: string) => {
+    if (useProjectStore.getState().project?.projectMeta.dataSource === "bids")
+      void get().runBidsValidation();
     const request = Symbol();
     latestBidsScan = request;
     console.debug("[importStore] startBidsScan:", rootPath);

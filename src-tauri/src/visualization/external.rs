@@ -8,7 +8,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::data::{infer_type, is_missing_value};
+use crate::app::state::AppState;
 use crate::error::{CommandError, IntoCommandResult};
+use crate::project::{
+    config::with_active_root, source_paths::inspect_source_path_in_root, validation::stored_path,
+};
+use tauri::State;
 
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -72,21 +77,40 @@ fn build_external_columns(
     columns
 }
 
+pub(super) fn resolve_external_file(project_root: &Path, path: &str) -> AnyResult<PathBuf> {
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        if !candidate.exists() {
+            bail!("External file not found: {path}");
+        }
+        return Ok(candidate.to_path_buf());
+    }
+    // Do not reinterpret an absolute path from another platform as project-relative.
+    stored_path(path, "External file path", false)?;
+    let source = inspect_source_path_in_root(project_root, candidate)?;
+    if !source.exists {
+        bail!("External file not found: {path}");
+    }
+    if !source.readable || source.is_directory {
+        bail!("External file is unreadable: {path}");
+    }
+    Ok(source.absolute_path)
+}
+
 pub fn inspect_external_data_impl(
-    absolute_path: String,
+    path: &Path,
     sheet_name: Option<String>,
     delimiter: Option<String>,
 ) -> AnyResult<ExternalDataInspection> {
-    let path = PathBuf::from(&absolute_path);
     if !path.exists() {
-        bail!("File not found: {}", absolute_path);
+        bail!("File not found: {}", path.display());
     }
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
 
-    let mut file = std::fs::File::open(&path)?;
+    let mut file = std::fs::File::open(path)?;
     let mut contents = Vec::new();
     file.read_to_end(&mut contents)?;
 
@@ -113,7 +137,7 @@ pub fn inspect_external_data_impl(
             };
             parse_external_delimited(&contents, delim_char, file_hash)
         }
-        "xlsx" => parse_external_xlsx(&path, sheet_name, file_hash),
+        "xlsx" => parse_external_xlsx(path, sheet_name, file_hash),
         _ => bail!("Unsupported file format: .{}", extension),
     }
 }
@@ -203,11 +227,17 @@ fn parse_external_xlsx(
 #[tauri::command]
 #[specta::specta]
 pub async fn inspect_external_data(
-    absolute_path: String,
+    generation: u64,
+    path: String,
     sheet_name: Option<String>,
     delimiter: Option<String>,
+    state: State<'_, AppState>,
 ) -> Result<ExternalDataInspection, CommandError> {
-    inspect_external_data_impl(absolute_path, sheet_name, delimiter).into_command_result()
+    with_active_root(&state, generation, |root| {
+        let path = resolve_external_file(root, &path)?;
+        inspect_external_data_impl(&path, sheet_name, delimiter)
+    })
+    .into_command_result()
 }
 
 fn normalize_na(value: &str, na_tokens: &[String]) -> String {
@@ -303,9 +333,14 @@ pub struct FileStats {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn stat_file(path: String) -> Result<FileStats, CommandError> {
-    (|| -> AnyResult<FileStats> {
-        let meta = std::fs::metadata(&path)?;
+pub async fn stat_file(
+    generation: u64,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<FileStats, CommandError> {
+    with_active_root(&state, generation, |root| {
+        let resolved = resolve_external_file(root, &path)?;
+        let meta = std::fs::metadata(resolved)?;
         let mtime = meta
             .modified()
             .map(|t| {
@@ -318,6 +353,6 @@ pub async fn stat_file(path: String) -> Result<FileStats, CommandError> {
             mtime,
             size: meta.len(),
         })
-    })()
+    })
     .into_command_result()
 }

@@ -33,7 +33,7 @@ const STATUS_LABELS: Record<ModuleDisplayStatus, string> = {
   skipped: "No data",
 };
 
-interface SubjectRow extends SubjectInfo {
+type SubjectRow = SubjectInfo & {
   /** selected in checkbox */
   _selected: boolean;
   /** per-module status */
@@ -44,7 +44,7 @@ interface SubjectRow extends SubjectInfo {
   /** log file info for columns */
   _structuralLogInfo?: LogFileInfo[];
   _aslLogInfo?: LogFileInfo[];
-}
+};
 
 // ---------------------------------------------------------------------------
 // Status icon

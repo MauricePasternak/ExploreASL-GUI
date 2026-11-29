@@ -24,6 +24,7 @@ mod tests;
 // Re-export the types and commands so that crate::processing::* works exactly the same
 // way, avoiding breaking src-tauri/src/lib.rs or other modules.
 pub(crate) use completion::completion_from_lock_or_log;
+pub(crate) use completion::{get_asl_completion_time, get_structural_completion_time};
 pub use identifiers::{module_index_to_name, normalize_asl_run_id, normalize_asl_run_id_opt};
 pub(crate) use locks::lock_module_roots;
 pub use locks::read_lock_status;

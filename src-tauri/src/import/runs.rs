@@ -626,7 +626,6 @@ pub(super) fn set_import_supervisor_handle(
 
 /// Processing recovery runs before any BIDS/import recovery mutation.
 pub(crate) fn recover_processing_before_import(root: &Path) -> AnyResult<()> {
-    crate::processing::recovery::validate(root)?;
-    crate::processing::recovery::settle(root, true)?;
+    crate::processing::recovery::recover(root, None)?;
     Ok(())
 }

@@ -4,6 +4,7 @@ pub(crate) mod data;
 pub(crate) mod external;
 pub(crate) mod join;
 pub(crate) mod niivue_protocol;
+pub(crate) mod pair_evidence;
 pub(crate) mod stats;
 
 pub use data::{

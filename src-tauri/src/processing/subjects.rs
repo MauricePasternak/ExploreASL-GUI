@@ -1,5 +1,5 @@
 use super::identifiers::normalize_asl_run_id_opt;
-use super::types::SubjectInfo;
+use super::types::{SourceImage, SubjectInfo};
 use crate::error::CommandError;
 use crate::tracing::CommandTrace;
 use std::path::PathBuf;
@@ -71,6 +71,28 @@ pub(crate) fn list_subjects_impl(
                 asl_runs.push("1".to_string());
             }
 
+            let mut source_files = Vec::new();
+            for file in &session.asl_files {
+                source_files.push(SourceImage {
+                    relative_filename: std::path::Path::new(&file.path)
+                        .strip_prefix(&scan_root)
+                        .map_err(anyhow::Error::from)?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    asl_run: Some(normalize_asl_run_id_opt(file.run_label.as_deref())),
+                });
+            }
+            for path in session.m0_files.iter().chain(&session.anat_files) {
+                source_files.push(SourceImage {
+                    relative_filename: std::path::Path::new(path)
+                        .strip_prefix(&scan_root)
+                        .map_err(anyhow::Error::from)?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    asl_run: None,
+                });
+            }
+            source_files.sort_by(|a, b| a.relative_filename.cmp(&b.relative_filename));
             subjects.push(SubjectInfo {
                 subject_session,
                 subject: subject_label.clone(),
@@ -78,6 +100,7 @@ pub(crate) fn list_subjects_impl(
                 has_structural: !session.anat_files.is_empty(),
                 has_asl: !session.asl_files.is_empty(),
                 asl_runs,
+                source_files,
             });
         }
     }

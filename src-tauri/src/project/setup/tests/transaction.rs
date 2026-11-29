@@ -211,7 +211,7 @@ fn repair_transaction_changes_only_reviewed_compatibility_paths() {
     );
     assert_eq!(
         fs::read(root.path().join(".bidsignore")).unwrap(),
-        b"derivatives/\r\nproject.easl\r\n.easl_staging\r\nrawdata/\r\n"
+        b"derivatives/\r\nproject.easl\r\nproject.easl.bak\r\n.easl_staging\r\nrawdata/\r\n"
     );
     assert_eq!(reviewed_paths, vec![".bidsignore"]);
 }
@@ -439,7 +439,7 @@ fn fresh_and_existing_transactions_preserve_exact_bytes_and_project_is_last_visi
     );
     assert_eq!(
         fs::read(existing.path().join(".bidsignore")).unwrap(),
-        b"user\r\nproject.easl\r\n.easl_staging\r\nrawdata/\r\n"
+        b"user\r\nproject.easl\r\nproject.easl.bak\r\n.easl_staging\r\nrawdata/\r\n"
     );
 }
 

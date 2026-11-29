@@ -34,8 +34,13 @@ pub struct IgnorePlan {
 }
 pub fn plan_bidsignore(existing: Option<&[u8]>, mode: SetupMode) -> Result<IgnorePlan> {
     let required: &[&str] = match mode {
-        SetupMode::Bids | SetupMode::Repair => &["project.easl", ".easl_staging", "rawdata/"],
-        SetupMode::Dicom => &["project.easl", ".easl_staging"],
+        SetupMode::Bids | SetupMode::Repair => &[
+            "project.easl",
+            "project.easl.bak",
+            ".easl_staging",
+            "rawdata/",
+        ],
+        SetupMode::Dicom => &["project.easl", "project.easl.bak", ".easl_staging"],
     };
     let Some(existing) = existing else {
         let mut bytes = required.join("\n").into_bytes();

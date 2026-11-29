@@ -10,21 +10,56 @@ use tauri::async_runtime::block_on;
 #[test]
 fn list_subjects_bids_direct_scans_project_root() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+    let root = &temp.path().join("rawdata");
     let perf = root.join("sub-01").join("perf");
     fs::create_dir_all(&perf).unwrap();
     fs::write(perf.join("sub-01_asl.nii.gz"), b"fake").unwrap();
     fs::write(perf.join("sub-01_asl.json"), b"{}").unwrap();
+    fs::create_dir(perf.join("sub-01_run-9_asl.nii.gz")).unwrap();
+    for name in [
+        "sub-01_echo-2_asl.nii",
+        "sub-01_run-02_asl.nii.gz",
+        "sub-01_m0scan.nii.gz",
+        "sub-01_run-3_m0scan.json",
+    ] {
+        fs::write(perf.join(name), b"fake").unwrap();
+    }
+    let anat = root.join("sub-01/anat");
+    fs::create_dir_all(&anat).unwrap();
+    fs::write(anat.join("sub-01_T1w.nii.gz"), b"fake").unwrap();
+    fs::create_dir_all(root.join("sub-02/perf")).unwrap();
+    fs::write(root.join("sub-02/perf/sub-02_m0scan.json"), b"{}").unwrap();
 
-    let subjects = block_on(list_subjects(
+    let mut direct = block_on(list_subjects(
         root.to_string_lossy().to_string(),
         Some("bids".to_string()),
     ))
     .expect("list_subjects should succeed for BIDS-direct");
 
-    assert_eq!(subjects.len(), 1);
+    let mut subjects = block_on(list_subjects(temp.path().display().to_string(), None)).unwrap();
+    direct.sort_by(|a, b| a.subject.cmp(&b.subject));
+    subjects.sort_by(|a, b| a.subject.cmp(&b.subject));
+    assert_eq!(
+        serde_json::to_value(&subjects).unwrap(),
+        serde_json::to_value(&direct).unwrap()
+    );
+    assert_eq!(subjects.len(), 2);
     assert_eq!(subjects[0].subject_session, "sub-01_1");
     assert_eq!(subjects[0].session, "1");
+    assert_eq!(subjects[0].asl_runs, ["1", "2"]);
+    let files = serde_json::to_value(&subjects[0]).unwrap();
+    assert_eq!(
+        files["sourceFiles"],
+        serde_json::json!([
+            {"relativeFilename":"sub-01/anat/sub-01_T1w.nii.gz","aslRun":null},
+            {"relativeFilename":"sub-01/perf/sub-01_asl.nii.gz","aslRun":"1"},
+            {"relativeFilename":"sub-01/perf/sub-01_echo-2_asl.nii","aslRun":"1"},
+            {"relativeFilename":"sub-01/perf/sub-01_m0scan.nii.gz","aslRun":null},
+            {"relativeFilename":"sub-01/perf/sub-01_run-02_asl.nii.gz","aslRun":"2"}
+        ])
+    );
+    assert!(!subjects[1].has_asl);
+    assert!(subjects[1].source_files.is_empty());
 }
 
 #[test]

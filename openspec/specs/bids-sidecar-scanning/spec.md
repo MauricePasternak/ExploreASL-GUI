@@ -399,3 +399,17 @@ Sequence derivation SHALL join available acquisition and pulse-sequence segments
 
 - **WHEN** `derive_vendor("Canon Medical Systems")` is called
 - **THEN** returns `"UnknownVendor"`
+
+### Requirement: BIDS review scans use fresh filesystem data without blocking the desktop
+
+Each initial review, retry, or explicit rescan SHALL inspect the filesystem afresh while the desktop remains responsive. Review results or filesystem observations from a prior invocation MUST NOT substitute for the new scan.
+
+#### Scenario: A dataset changes between review scans
+
+- **WHEN** inherited metadata or directory contents change after a completed scan and the user scans again
+- **THEN** the new review SHALL reflect the settled changes under the existing inheritance and validation rules
+
+#### Scenario: Metadata review is in progress on a large dataset
+
+- **WHEN** a large BIDS dataset is being scanned for metadata review
+- **THEN** the desktop SHALL continue to process UI events until the existing scan response is ready

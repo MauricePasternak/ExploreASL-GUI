@@ -102,6 +102,8 @@ fn activation_marks_absent_processing_owner_interrupted_and_blocks_admission() {
 
     for (committed, population) in [(true, true), (false, true), (true, false)] {
         let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project.easl");
+        let backup = project.with_extension("easl.bak");
         let mut document = crate::project::config::defaults(
             "Recovery".into(),
             crate::project::model::DataSource::Bids,
@@ -121,7 +123,7 @@ fn activation_marks_absent_processing_owner_interrupted_and_blocks_admission() {
         }))
         .unwrap();
         let bytes = crate::project::config::serialize(&document).unwrap();
-        fs::write(temp.path().join("project.easl"), &bytes).unwrap();
+        fs::write(&project, &bytes).unwrap();
         let mut attempt = request(temp.path());
         if !population {
             attempt.selected_modules = vec!["structural".into()];
@@ -136,23 +138,32 @@ fn activation_marks_absent_processing_owner_interrupted_and_blocks_admission() {
             running.execution_committed_at_ms = Some(1);
             running.set_lifecycle(ProcessingLifecycle::Running).unwrap();
             persist(&running, Some(&previous)).unwrap();
+        } else {
+            fs::rename(&project, &backup).unwrap();
         }
         let app = tauri::test::mock_builder()
             .manage(crate::app::state::AppState::default())
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         let state = app.state::<crate::app::state::AppState>();
+        let current = temp.path().join(CURRENT_RECORD);
+        let before = fs::read(&current).unwrap();
 
         // Project activation remains viewable, but no absent native owner may be
         // treated as settled or replaced before exact external-stop confirmation.
         let inspected = crate::project::config::inspect_for_state(
             &state,
-            temp.path().join("project.easl").display().to_string(),
+            project.display().to_string(),
             Vec::new(),
         )
         .unwrap();
+        assert_eq!(inspected.recovered_from_backup, !committed);
+        if !committed {
+            assert_eq!(fs::read(&current).unwrap(), before);
+            assert_eq!(fs::read(&backup).unwrap(), bytes);
+        }
         let opened =
-            crate::project::config::activate_for_state(&state, inspected.candidate_id, false)
+            crate::project::config::activate_for_state(&state, inspected.candidate_id, !committed)
                 .unwrap();
         let mut expected = document.clone();
         if committed && population {
@@ -167,28 +178,26 @@ fn activation_marks_absent_processing_owner_interrupted_and_blocks_admission() {
                 .completed = Some(false);
         }
         assert_eq!(opened.document, expected);
-        assert_eq!(opened.accepted_revision, opened.persisted_revision);
-        assert_eq!(
-            crate::project::validation::parse_document(
-                &fs::read(temp.path().join("project.easl")).unwrap()
-            )
-            .unwrap(),
-            expected
-        );
-        if !(committed && population) {
-            assert_eq!(fs::read(temp.path().join("project.easl")).unwrap(), bytes);
-            assert!(!temp.path().join("project.easl.bak").exists());
+        if committed {
+            assert_eq!(opened.accepted_revision, opened.persisted_revision);
+            assert_eq!(
+                crate::project::config::read_document(&project).unwrap(),
+                Some(expected)
+            );
+            if !population {
+                assert_eq!(fs::read(&project).unwrap(), bytes);
+                assert!(!backup.exists());
+            }
+        } else {
+            assert!(opened.recovered_from_backup && !project.exists());
         }
-        let recovered = records(temp.path()).unwrap().pop().unwrap();
-        assert_eq!(recovered.execution_committed, committed);
-        assert!(!recovered.acknowledged);
-        assert_eq!(recovered.terminal_revision, None);
-        let snapshot = crate::processing::runs::get_active_run_impl(&state)
-            .unwrap()
-            .unwrap();
+        let snapshot =
+            crate::processing::runs::attach_run_impl(&state, &admitted.run_id.to_string()).unwrap();
         assert_eq!(snapshot.run_id, admitted.run_id.to_string());
         assert_eq!(snapshot.lifecycle, ProcessingLifecycle::Interrupted);
         assert_eq!(snapshot.available_action, AvailableAction::ConfirmStopped);
+        assert_eq!(snapshot.execution_committed, committed);
+        assert_eq!(snapshot.terminal_revision, None);
         assert!(
             crate::processing::runs::reserve_request_impl(
                 &state,
@@ -211,39 +220,91 @@ fn activation_marks_absent_processing_owner_interrupted_and_blocks_admission() {
         assert!(crate::project::ownership::ensure_processing_released(&state).is_err());
         assert_eq!(error.message, "Import could not be prepared.");
         assert!(error.details.is_empty());
+        if !committed {
+            crate::processing::runs::confirm_processing_workers_stopped_impl(
+                &state,
+                admitted.run_id,
+                snapshot.revision,
+            )
+            .unwrap();
+            assert!(
+                !project.exists(),
+                "confirmation alone does not repair the primary"
+            );
+        }
     }
 }
 
 #[test]
 fn activation_of_copied_unresolved_record_requires_confirmation_without_mutation() {
-    use tauri::Manager;
+    use crate::app::state::AppState;
+    use crate::processing::runs::{attach_run_impl, confirm_processing_workers_stopped_impl};
+    use crate::project::{config, lifecycle::clear_active_project_impl, model::DataSource};
 
     let original = tempfile::tempdir().unwrap();
-    let copied = tempfile::tempdir().unwrap();
     project(original.path());
-    project(copied.path());
     let admitted = admit(original.path(), request(original.path())).unwrap();
-    let path = copied.path().join(CURRENT_RECORD);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::copy(original.path().join(CURRENT_RECORD), &path).unwrap();
-    let original_bytes = fs::read(&path).unwrap();
-    let app = tauri::test::mock_builder()
-        .manage(crate::app::state::AppState::default())
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let state = app.state::<crate::app::state::AppState>();
-
-    crate::project::lifecycle::set_active_project_impl(copied.path().display().to_string(), &state)
-        .unwrap();
-    let snapshot = crate::processing::runs::get_active_run_impl(&state)
-        .unwrap()
-        .unwrap();
-    assert_eq!(snapshot.run_id, admitted.run_id.to_string());
-    assert_eq!(snapshot.available_action, AvailableAction::ConfirmStopped);
-    assert_ne!(
-        fs::read(path).unwrap(),
-        original_bytes,
-        "only durable Interrupted state changed"
+    fs::create_dir_all(original.path().join("derivatives/ExploreASL/lock")).unwrap();
+    crate::processing::journal::LaunchJournal::new(
+        original.path(),
+        &admitted.run_id.to_string(),
+        &[],
+    )
+    .unwrap()
+    .prepare(&[])
+    .unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let path = copy.path().join("project.easl");
+    let mut document = config::defaults("Copy".into(), DataSource::Bids, "profile".into()).unwrap();
+    document.project_meta.id = admitted.request.project_id.clone();
+    fs::write(&path, config::serialize(&document).unwrap()).unwrap();
+    for relative in [CURRENT_RECORD, &admitted.launch_journal] {
+        let target = copy.path().join(relative);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(original.path().join(relative), &target).unwrap();
+    }
+    let journal = copy.path().join(&admitted.launch_journal);
+    let journal_bytes = fs::read(&journal).unwrap();
+    let open = |state: &AppState, as_copy| {
+        let candidate =
+            config::inspect_for_state(state, path.display().to_string(), vec![]).unwrap();
+        if as_copy {
+            config::copy_candidate_for_state(state, candidate.candidate_id.clone(), false).unwrap();
+        }
+        config::activate_for_state(state, candidate.candidate_id, false).unwrap()
+    };
+    assert_eq!(
+        open(&AppState::default(), true).document.project_meta.id,
+        document.project_meta.id
+    );
+    let state = AppState::default();
+    let reopened = open(&state, false);
+    let interrupted = attach_run_impl(&state, &admitted.run_id.to_string()).unwrap();
+    assert_eq!(
+        interrupted.available_action,
+        AvailableAction::ConfirmStopped
+    );
+    assert_eq!(fs::read(&journal).unwrap(), journal_bytes);
+    let confirmed =
+        confirm_processing_workers_stopped_impl(&state, admitted.run_id, interrupted.revision)
+            .unwrap();
+    config::reconcile_processing_for_state(
+        &state,
+        reopened.activation_generation,
+        admitted.run_id,
+        confirmed.terminal_revision.unwrap(),
+    )
+    .unwrap();
+    clear_active_project_impl(&state).unwrap();
+    let reopened = open(&state, true);
+    assert_ne!(reopened.document.project_meta.id, document.project_meta.id);
+    assert_eq!(
+        current_project_id(copy.path()).unwrap(),
+        reopened.document.project_meta.id
+    );
+    assert_eq!(
+        records(original.path()).unwrap()[0].lifecycle,
+        ProcessingLifecycle::Preparing
     );
 }
 
@@ -345,7 +406,7 @@ fn record_rejects_impossible_confirmation_and_acknowledgement_actions() {
 
 #[test]
 fn confirmation_rolls_back_precommit_and_cleans_postcommit_journals() {
-    for committed in [false, true] {
+    for (committed, cleaned) in [(false, false), (true, false), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
         project(temp.path());
         let state = state_with_active_project(temp.path());
@@ -362,11 +423,13 @@ fn confirmation_rolls_back_precommit_and_cleans_postcommit_journals() {
         if committed {
             transaction.commit().unwrap();
         }
+        if cleaned {
+            transaction.cleanup().unwrap();
+        }
         let mut interrupted = previous.clone();
         interrupted.lifecycle = ProcessingLifecycle::Interrupted;
         interrupted.revision += 1;
-        interrupted.execution_committed = committed;
-        interrupted.execution_committed_at_ms = committed.then_some(1);
+        // Crash before publishing the commit marker to the processing record.
         interrupted.available_action = AvailableAction::ConfirmStopped;
         interrupted.error = Some(ProcessingError {
             code: "interrupted".into(),
@@ -381,6 +444,11 @@ fn confirmation_rolls_back_precommit_and_cleans_postcommit_journals() {
         )
         .unwrap();
         assert_eq!(snapshot.available_action, AvailableAction::Acknowledge);
+        assert_eq!(snapshot.execution_committed, committed);
+        assert_eq!(
+            snapshot.terminal_summary.unwrap().execution_committed,
+            committed
+        );
         let config = temp.path().join("derivatives/ExploreASL/dataPar.json");
         assert_eq!(config.exists(), committed, "committed={committed}");
         crate::processing::journal::compaction_state(temp.path(), interrupted.run_id).unwrap();
@@ -509,6 +577,7 @@ fn native_inventory_filters_missing_modalities_and_normalizes_asl_targets() {
             has_structural: false,
             has_asl: true,
             asl_runs: vec!["01".into(), "2".into()],
+            source_files: vec![],
         },
         SubjectInfo {
             subject_session: "sub-002_01".into(),
@@ -517,6 +586,7 @@ fn native_inventory_filters_missing_modalities_and_normalizes_asl_targets() {
             has_structural: true,
             has_asl: false,
             asl_runs: vec!["1".into()],
+            source_files: vec![],
         },
     ];
     let targets = expected_targets(&request, &inventory).unwrap();

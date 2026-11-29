@@ -245,7 +245,7 @@ Flushing the temporary file SHALL be required. Parent-directory flushing SHALL b
 
 ### Requirement: Relocation forbids former-root access
 
-After a relocated project becomes active, project-owned reads, writes, watchers, subprocess arguments, checkpoints, and autosaves SHALL use the new runtime root. The former project root SHALL NOT be accessed except while validating an explicitly selected external source or resolving a known Recent Projects entry.
+After a relocated project becomes active, project-owned reads, writes, watchers, subprocess arguments, checkpoints, and autosaves SHALL use the new runtime root. The former project root SHALL NOT be accessed except while validating an explicitly selected external source, reading an exact absolute covariate reference already persisted in the project, or resolving a known Recent Projects entry. A project-relative source SHALL never fall back to the former root.
 
 #### Scenario: Relocated project saves
 
@@ -537,6 +537,8 @@ Accepted source references SHALL distinguish project-relative internal sources f
 - **THEN** BIDS, DICOM, qCBF, and external path representations SHALL follow these rules:
 
 Current output SHALL store project-internal sources relative to the project root and external sources as explicit absolute paths. Raw DICOM entries SHALL remain relative to their source. BIDS source SHALL be `.`; generated qCBF paths SHALL be project-relative. Runtime resolution SHALL use the currently opened root and SHALL reject relative traversal or symlink escape. Selecting or relinking a source SHALL establish this representation before acceptance; loading SHALL NOT repair older absolute internal-path conventions.
+
+Visualization covariates SHALL use the selected file's real location to establish ownership. A saved absolute covariate path SHALL remain absolute and be read unchanged until the user selects or relinks the file. A relative covariate path SHALL never fall back to the original root if it is missing in the current project.
 
 #### Scenario: BIDS project is moved
 

@@ -271,27 +271,27 @@ fn current_project_bytes_accept_json_formatting_and_reject_invalid_known_fields(
 fn ignore_bytes_cover_newline_edges() {
     assert_eq!(
         plan_bidsignore(None, SetupMode::Bids).unwrap().bytes,
-        b"project.easl\n.easl_staging\nrawdata/\n"
+        b"project.easl\nproject.easl.bak\n.easl_staging\nrawdata/\n"
     );
     assert_eq!(
         plan_bidsignore(Some(b"derivatives/"), SetupMode::Bids)
             .unwrap()
             .bytes,
-        b"derivatives/\nproject.easl\n.easl_staging\nrawdata/\n"
+        b"derivatives/\nproject.easl\nproject.easl.bak\n.easl_staging\nrawdata/\n"
     );
     assert_eq!(
         plan_bidsignore(Some(b"derivatives/\r"), SetupMode::Bids)
             .unwrap()
             .bytes,
-        b"derivatives/\r\nproject.easl\n.easl_staging\nrawdata/\n"
+        b"derivatives/\r\nproject.easl\nproject.easl.bak\n.easl_staging\nrawdata/\n"
     );
     assert_eq!(
         plan_bidsignore(Some(b"derivatives/\r\nproject.easl\r\n"), SetupMode::Bids)
             .unwrap()
             .bytes,
-        b"derivatives/\r\nproject.easl\r\n.easl_staging\r\nrawdata/\r\n"
+        b"derivatives/\r\nproject.easl\r\nproject.easl.bak\r\n.easl_staging\r\nrawdata/\r\n"
     );
-    let exact = b" project.easl \r\n.easl_staging\nrawdata/\nrawdata/\n";
+    let exact = b" project.easl \r\nproject.easl.bak\n.easl_staging\nrawdata/\nrawdata/\n";
     assert_eq!(
         plan_bidsignore(Some(exact), SetupMode::Bids).unwrap(),
         IgnorePlan {
@@ -472,7 +472,8 @@ fn plan_serialization_is_display_only_and_ordered_for_all_modes() {
             .unwrap()
             .iter()
             .any(|op| op["path"] == ".bidsignore"
-                && op["textPreview"].as_str() == Some("project.easl\n.easl_staging\nrawdata/\n"))
+                && op["textPreview"].as_str()
+                    == Some("project.easl\nproject.easl.bak\n.easl_staging\nrawdata/\n"))
     );
     assert_eq!(
         bids.operations

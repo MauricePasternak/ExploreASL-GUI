@@ -31,6 +31,7 @@ pub(crate) struct ProjectCandidate {
     pub(crate) ownership: Arc<ActiveProject>,
     pub(crate) recovered_from_backup: bool,
     pub(crate) unsaved: bool,
+    separate_copy: bool,
 }
 
 #[derive(Default)]
@@ -88,6 +89,9 @@ pub(crate) fn defaults(
                 active_reviewer_id: id.clone(),
                 verdicts: BTreeMap::from([(id, BTreeMap::new())]),
                 resolved_verdicts: BTreeMap::new(),
+                run_verdicts: BTreeMap::new(),
+                resolved_run_verdicts: BTreeMap::new(),
+                pair_reviews: BTreeMap::new(),
             },
         },
     })
@@ -183,6 +187,31 @@ fn check_activation(
         bail!("Project activation expired");
     }
     Ok(())
+}
+
+/// Keep activation stable through filesystem work and any project cache update.
+pub(crate) fn with_active_root<T>(
+    state: &AppState,
+    generation: u64,
+    operation: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let _transition = state
+        .project_transition
+        .lock()
+        .map_err(|_| anyhow!("Project transition lock was poisoned"))?;
+    let ownership = ownership::active(state).map_err(anyhow::Error::msg)?;
+    {
+        let config = state
+            .project_config
+            .lock()
+            .map_err(|_| anyhow!("Project configuration lock was poisoned"))?;
+        let active = config
+            .active
+            .as_ref()
+            .ok_or_else(|| anyhow!("No accepted project configuration"))?;
+        check_activation(active, &ownership, generation)?;
+    }
+    operation(ownership.root())
 }
 
 pub(crate) fn edit_for_state(
@@ -477,9 +506,12 @@ pub(crate) fn reconcile_processing_for_state(
         .lock()
         .map_err(|_| anyhow!("Project transition lock was poisoned"))?;
     let ownership = ownership::active(state).map_err(anyhow::Error::msg)?;
-    let record = crate::processing::record::records(ownership.root())?
-        .pop()
-        .filter(|record| record.run_id == run_id);
+    let backup_project_id = active_backup_identity(state, ownership.root())?;
+    let record = crate::processing::record::current_for_project(
+        ownership.root(),
+        backup_project_id.as_deref(),
+    )?
+    .filter(|record| record.run_id == run_id);
     if record.is_none() {
         let replay = crate::processing::record::lookup_run(ownership.root(), run_id)?
             .ok_or_else(|| anyhow!("Processing reconciliation is stale or foreign"))?;
@@ -562,14 +594,19 @@ pub(crate) fn invalidate_population_for_state(state: &AppState, root: &Path) -> 
 pub(crate) fn reconcile_candidate_locked(
     state: &AppState,
     active: &mut ActiveProjectConfig,
+    record: Option<&crate::processing::record::ProcessingRecord>,
+    separate_copy: bool,
 ) -> Result<()> {
-    let import = {
+    let (import, import_interrupted) = {
         let run = state
             .import_state
             .lock()
             .map_err(|_| anyhow!("Import state lock was poisoned"))?;
-        (run.lifecycle.is_terminal() && !run.acknowledged && !run.confirmation_required)
-            .then(|| (run.snapshot(), run.admitted_config.clone()))
+        (
+            (run.lifecycle.is_terminal() && !run.acknowledged && !run.confirmation_required)
+                .then(|| (run.snapshot(), run.admitted_config.clone())),
+            run.confirmation_required,
+        )
     };
     if let Some((snapshot, admitted)) = import {
         result_edit(active, |document| {
@@ -578,8 +615,7 @@ pub(crate) fn reconcile_candidate_locked(
         save_active(active)?;
         crate::import::acknowledge_import_run_owned(state, &active.ownership, &snapshot.run_id)?;
     }
-    let record = crate::processing::record::records(active.ownership.root())?.pop();
-    if let Some(record) = &record
+    if let Some(record) = record
         && !record.acknowledged
         && record.execution_committed
         && record
@@ -606,7 +642,7 @@ pub(crate) fn reconcile_candidate_locked(
         && record.lifecycle.is_terminal()
         && record.available_action == crate::processing::record::AvailableAction::Acknowledge
     {
-        result_edit(active, |document| processing_result(document, &record))?;
+        result_edit(active, |document| processing_result(document, record))?;
         save_active(active)?;
         let mut processing = state
             .processing_state
@@ -621,6 +657,31 @@ pub(crate) fn reconcile_candidate_locked(
                 .ok_or_else(|| anyhow!("Missing terminal revision"))?,
         )
         .map_err(anyhow::Error::msg)?;
+    }
+    use crate::processing::record::AvailableAction::ConfirmStopped;
+    if separate_copy
+        && !active.recovered_from_backup
+        && let Some(record) = record.filter(|record| record.acknowledged)
+    {
+        // Finish an already-durable acknowledgement under the old ID.
+        crate::processing::record::acknowledge(
+            active.ownership.root(),
+            record.run_id,
+            record
+                .terminal_revision
+                .ok_or_else(|| anyhow!("Missing terminal revision"))?,
+        )?;
+    }
+    if separate_copy
+        && !import_interrupted
+        && !record.is_some_and(|record| {
+            record.available_action == ConfirmStopped
+                || (record.acknowledged && active.recovered_from_backup)
+        })
+    {
+        active.document.project_meta.id = uuid::Uuid::new_v4().to_string();
+        active.accepted_revision += 1;
+        save_active(active)?;
     }
     Ok(())
 }
@@ -703,6 +764,23 @@ fn accepted_source(root: &Path, path: &str) -> Result<String> {
         .unwrap_or_else(|| source.absolute_path.to_string_lossy().into_owned()))
 }
 
+fn accept_external_source(root: &Path, source: &mut ExternalSource) -> Result<()> {
+    let path = validation::external_source_path(source)?;
+    if validation::absolute_path(path) && !Path::new(path).is_absolute() {
+        bail!("Selected external file path is not absolute on this platform");
+    }
+    let inspection = super::source_paths::inspect_source_path_impl(root, Path::new(path))?;
+    if !inspection.exists || !inspection.readable || inspection.is_directory {
+        bail!("Selected external file is missing or unreadable");
+    }
+    source.relative_path = inspection.project_relative_path;
+    source.absolute_path = source
+        .relative_path
+        .is_none()
+        .then(|| inspection.absolute_path.to_string_lossy().into_owned());
+    Ok(())
+}
+
 fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) -> Result<()> {
     match edit {
         ProjectEdit::Import {
@@ -758,7 +836,23 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
             }
             processing.config = Some(config);
         }
-        ProjectEdit::Visualization { config } => document.ui_state.data_vis = Some(config),
+        ProjectEdit::Visualization { mut config } => {
+            if let Some(join) = &mut config.join_config {
+                match document
+                    .ui_state
+                    .data_vis
+                    .as_ref()
+                    .and_then(|vis| vis.join_config.as_ref())
+                {
+                    None => accept_external_source(root, &mut join.external_source)?,
+                    Some(previous) if previous.external_source != join.external_source => {
+                        bail!("Changing the external source requires relinking");
+                    }
+                    _ => {}
+                }
+            }
+            document.ui_state.data_vis = Some(config);
+        }
         ProjectEdit::Phase { phase } => {
             if !allowed_phases(document).contains(&phase) {
                 bail!("Project phase is not accessible");
@@ -797,11 +891,14 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
             {
                 manifest.reviewers.retain(|reviewer| reviewer.id != id);
                 manifest.verdicts.remove(&id);
+                manifest.run_verdicts.remove(&id);
+                manifest.pair_reviews.remove(&id);
                 if manifest.active_reviewer_id == id {
                     manifest.active_reviewer_id = manifest.reviewers[0].id.clone();
                 }
                 if manifest.reviewers.len() == 1 {
                     manifest.resolved_verdicts.clear();
+                    manifest.resolved_run_verdicts.clear();
                 }
             }
         }
@@ -818,11 +915,32 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
             reviewer.label = label;
         }
         ProjectEdit::ActiveReviewer { id } => document.ui_state.manifest.active_reviewer_id = id,
+        ProjectEdit::PairReview {
+            reviewer_id,
+            review,
+            reaffirm,
+        } => {
+            super::pair_reviews::upsert(document, root, reviewer_id, review, reaffirm)?;
+        }
+        ProjectEdit::RemovePairReview {
+            reviewer_id,
+            reference,
+            compared,
+        } => {
+            super::pair_reviews::remove(
+                &mut document.ui_state.manifest,
+                &reviewer_id,
+                &reference,
+                &compared,
+            )?;
+        }
         ProjectEdit::Verdict {
             subject_session,
             reviewer_id,
+            run,
             mut value,
         } => {
+            validation::validate_review_target(&subject_session, run.as_deref())?;
             let manifest = &mut document.ui_state.manifest;
             let id = reviewer_id.unwrap_or_else(|| manifest.active_reviewer_id.clone());
             if !manifest.reviewers.iter().any(|reviewer| reviewer.id == id) {
@@ -838,29 +956,59 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
                 .flatten()
                 .unwrap_or(0);
             }
-            if value.is_none()
-                && !manifest
+            let existing = match &run {
+                Some(run) => manifest
+                    .run_verdicts
+                    .get(&id)
+                    .and_then(|visits| visits.get(&subject_session))
+                    .and_then(|runs| runs.get(run)),
+                None => manifest
                     .verdicts
                     .get(&id)
-                    .is_some_and(|slice| slice.contains_key(&subject_session))
-            {
+                    .and_then(|visits| visits.get(&subject_session)),
+            };
+            if existing == value.as_ref() {
                 return Ok(());
             }
-            let slice = manifest.verdicts.entry(id).or_default();
-            if slice.get(&subject_session) != value.as_ref() {
-                if let Some(value) = value {
-                    slice.insert(subject_session.clone(), value);
-                } else {
-                    slice.remove(&subject_session);
+            let (slice, key) = match &run {
+                Some(run) => (
+                    manifest
+                        .run_verdicts
+                        .entry(id)
+                        .or_default()
+                        .entry(subject_session.clone())
+                        .or_default(),
+                    run,
+                ),
+                None => (manifest.verdicts.entry(id).or_default(), &subject_session),
+            };
+            if let Some(value) = value {
+                slice.insert(key.clone(), value);
+            } else {
+                slice.remove(key);
+            }
+            if let Some(run) = run {
+                if let Some(runs) = manifest.resolved_run_verdicts.get_mut(&subject_session) {
+                    runs.remove(&run);
                 }
+                manifest.run_verdicts.retain(|_, visits| {
+                    visits.retain(|_, runs| !runs.is_empty());
+                    !visits.is_empty()
+                });
+                manifest
+                    .resolved_run_verdicts
+                    .retain(|_, runs| !runs.is_empty());
+            } else {
                 manifest.resolved_verdicts.remove(&subject_session);
             }
         }
         ProjectEdit::Resolution {
             subject_session,
-            value,
+            run,
+            mut value,
         } => {
-            if let Some(mut value) = value {
+            validation::validate_review_target(&subject_session, run.as_deref())?;
+            if let Some(value) = &mut value {
                 value.set_at = crate::manifest::read_prior_modules_mtimes_impl(
                     root,
                     std::slice::from_ref(&subject_session),
@@ -869,18 +1017,36 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
                 .copied()
                 .flatten()
                 .unwrap_or(0);
-                document
-                    .ui_state
-                    .manifest
-                    .resolved_verdicts
-                    .insert(subject_session, value);
-            } else {
-                document
-                    .ui_state
-                    .manifest
-                    .resolved_verdicts
-                    .remove(&subject_session);
             }
+            let manifest = &mut document.ui_state.manifest;
+            if value.is_none()
+                && run.as_ref().is_some_and(|run| {
+                    !manifest
+                        .resolved_run_verdicts
+                        .get(&subject_session)
+                        .is_some_and(|runs| runs.contains_key(run))
+                })
+            {
+                return Ok(());
+            }
+            let (slice, key) = match &run {
+                Some(run) => (
+                    manifest
+                        .resolved_run_verdicts
+                        .entry(subject_session.clone())
+                        .or_default(),
+                    run,
+                ),
+                None => (&mut manifest.resolved_verdicts, &subject_session),
+            };
+            if let Some(value) = value {
+                slice.insert(key.clone(), value);
+            } else {
+                slice.remove(key);
+            }
+            manifest
+                .resolved_run_verdicts
+                .retain(|_, runs| !runs.is_empty());
         }
         ProjectEdit::RelinkDicom {
             path,
@@ -912,14 +1078,24 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
             }
             document.mapping_state.source_data_path = Some(path);
         }
-        ProjectEdit::RelinkExternal { source, compatible } => {
+        ProjectEdit::RelinkExternal {
+            mut source,
+            compatible,
+        } => {
             let visualization = document.ui_state.data_vis.get_or_insert_default();
             let join = visualization
                 .join_config
                 .as_mut()
                 .ok_or_else(|| anyhow!("No external join to relink"))?;
-            join.external_source = source;
-            if !compatible {
+            accept_external_source(root, &mut source)?;
+            if join.external_source.file_hash == source.file_hash {
+                join.external_source.absolute_path = source.absolute_path;
+                join.external_source.relative_path = source.relative_path;
+            } else {
+                if compatible {
+                    bail!("Matching external file must have the saved content hash");
+                }
+                join.external_source = source;
                 join.keys.clear();
                 visualization.column_types = Some(BTreeMap::new());
                 visualization.identifiers = None;
@@ -1020,6 +1196,54 @@ fn read_backup(root: &Path) -> Result<ProjectDocument> {
         })
 }
 
+fn backup_eligible(primary: &Result<Option<ProjectDocument>>) -> bool {
+    matches!(primary, Ok(None))
+        || matches!(
+            primary
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref()),
+            Some(validation::ProjectParseError::Malformed { .. })
+        )
+}
+
+fn select_document(
+    root: &Path,
+    primary: Result<Option<ProjectDocument>>,
+) -> Result<(ProjectDocument, bool)> {
+    if backup_eligible(&primary) {
+        Ok((read_backup(root)?, true))
+    } else {
+        Ok((
+            primary?.ok_or_else(|| anyhow!("Primary is missing"))?,
+            false,
+        ))
+    }
+}
+
+/// Active recovery commands may use only the identity of an accepted backup,
+/// never fall back to a second file while looking up processing authority.
+pub(crate) fn active_backup_identity(state: &AppState, root: &Path) -> Result<Option<String>> {
+    let backup_id = state
+        .project_config
+        .lock()
+        .map_err(|_| anyhow!("Project configuration lock was poisoned"))?
+        .active
+        .as_ref()
+        .filter(|active| active.recovered_from_backup && active.ownership.root() == root)
+        .map(|active| active.document.project_meta.id.clone());
+    if let Some(id) = backup_id {
+        let primary = read_document(&root.join("project.easl"));
+        if backup_eligible(&primary) {
+            return Ok(Some(id));
+        }
+        if primary?.is_none_or(|document| document.project_meta.id != id) {
+            bail!("Project identity changed after backup activation");
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn inspect_for_state(
     state: &AppState,
     path: String,
@@ -1058,22 +1282,39 @@ pub(crate) fn inspect_for_state(
         if let Some((document, recovered, unsaved)) = cached {
             (document, recovered, unsaved, 0)
         } else {
-            let recovery = super::setup::recover_root_owned(&ownership)?;
-            let primary = read_document(&ownership.root().join("project.easl"));
-            let (document, recovered) = match primary {
-                Ok(Some(document)) => (document, false),
-                Ok(None) => (read_backup(ownership.root())?, true),
-                Err(error)
-                    if matches!(
-                        error.downcast_ref::<validation::ProjectParseError>(),
-                        Some(validation::ProjectParseError::Malformed { .. })
-                    ) =>
-                {
-                    (read_backup(ownership.root())?, true)
+            let root = ownership.root();
+            let path = root.join("project.easl");
+            let mut primary = read_document(&path);
+            if backup_eligible(&primary)
+                && match root.join("project.easl.bak").symlink_metadata() {
+                    Ok(_) => true,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error.into()),
                 }
-                Err(error) => return Err(error),
-            };
-            (document, recovered, recovered, recovery.recovered)
+            {
+                // A selected backup is not recovery authority until consent.
+                // Defer processing and setup writes until activation.
+                (read_backup(root)?, true, true, 0)
+            } else {
+                if !backup_eligible(&primary)
+                    && let Err(error) = primary
+                {
+                    return Err(error);
+                }
+                // Setup may install or restore the primary.
+                let project_id = primary
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .map(|document| document.project_meta.id.as_str());
+                crate::processing::recovery::validate(root, project_id)?;
+                let recovery = super::setup::recover_root_after_processing_recovery(&ownership)?;
+                if recovery.recovered > 0 {
+                    primary = read_document(&path);
+                }
+                let (document, recovered) = select_document(root, primary)?;
+                (document, recovered, recovered, recovery.recovered)
+            }
         };
     let selected = ownership.root().join("project.easl");
     verify_source_references(&document, ownership.root())?;
@@ -1131,6 +1372,7 @@ fn verify_source_references(document: &ProjectDocument, root: &Path) -> Result<(
     {
         super::source_paths::inspect_source_path_impl(root, Path::new(&source.relative_path))?;
     }
+    // Optional covariates are checked when used so an unavailable join does not block opening.
     Ok(())
 }
 
@@ -1162,6 +1404,7 @@ fn retain_candidate(
         ownership,
         recovered_from_backup,
         unsaved,
+        separate_copy: false,
     });
     Ok(inspection)
 }
@@ -1187,9 +1430,6 @@ pub(crate) fn activate_for_state(
         if pending.id != candidate_id {
             bail!("Inspected project candidate expired");
         }
-        if pending.recovered_from_backup && !confirm_backup {
-            bail!("Backup recovery requires confirmation");
-        }
         let mut candidate = pending.clone();
         if let Some(active) = &config.active
             && Arc::ptr_eq(&active.ownership, &candidate.ownership)
@@ -1201,9 +1441,11 @@ pub(crate) fn activate_for_state(
             candidate.unsaved = active.accepted_revision != active.persisted_revision;
             candidate.recovered_from_backup = active.recovered_from_backup;
         }
+        if candidate.recovered_from_backup && !confirm_backup {
+            bail!("Backup recovery requires confirmation");
+        }
         candidate
     };
-    candidate.ownership.verify_root_identity()?;
     let generation = state
         .project_config
         .lock()
@@ -1219,11 +1461,12 @@ pub(crate) fn activate_for_state(
         recovered_from_backup: candidate.recovered_from_backup,
     };
     let root = active.ownership.root().to_string_lossy().into_owned();
-    if let Err(error) = persistence::cleanup_current_owned(&active.ownership) {
-        log::warn!("Could not clean stale project candidates: {error}");
-    }
-    let recovery =
-        super::lifecycle::set_active_project_with_config_locked(root, state, Some(active))?;
+    let recovery = super::lifecycle::set_active_project_with_config_locked(
+        root,
+        state,
+        Some(active),
+        candidate.separate_copy,
+    )?;
     let mut config = state
         .project_config
         .lock()
@@ -1263,27 +1506,40 @@ pub(crate) fn copy_candidate_for_state(
     {
         bail!("The active project cannot be identified as a separate copy");
     }
-    let mut document = candidate.document.clone();
-    document.project_meta.id = uuid::Uuid::new_v4().to_string();
-    persistence::write_current_owned(
-        &candidate.ownership,
-        &serialize(&document)?,
-        candidate.recovered_from_backup,
-    )?;
+    // Consent doesn't replace the identity until activation knows that
+    // native recovery no longer needs to use the original ID.
     let candidate = config.pending.as_mut().unwrap();
-    candidate.document = document;
-    candidate.recovered_from_backup = false;
-    candidate.unsaved = false;
+    candidate.separate_copy = true;
     Ok(ProjectInspection {
         candidate_id: candidate.id.clone(),
         project_id: candidate.document.project_meta.id.clone(),
         name: candidate.document.project_meta.name.clone(),
         root_path: candidate.ownership.root().to_string_lossy().into_owned(),
-        recovered_from_backup: false,
+        recovered_from_backup: candidate.recovered_from_backup,
         duplicate_path: None,
         moved_from: None,
         setup_recovered: 0,
     })
+}
+
+pub(crate) fn verify_candidate_on_disk(
+    root: &Path,
+    document: &ProjectDocument,
+    from_backup: bool,
+) -> Result<()> {
+    let primary = read_document(&root.join("project.easl"));
+    let current = if from_backup && backup_eligible(&primary) {
+        Some(read_backup(root)?)
+    } else if from_backup {
+        primary?;
+        None
+    } else {
+        primary?
+    };
+    if current.as_ref() != Some(document) {
+        bail!("Project candidate changed; inspect it again before opening");
+    }
+    Ok(())
 }
 
 pub(crate) fn create_for_state(

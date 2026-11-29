@@ -262,7 +262,7 @@ Visualization setup SHALL persist its singular qCBF source, optional join config
 - **WHEN** the data contract is persisted
 - **THEN** its fields and nullable source shapes SHALL satisfy this schema:
 
-The data contract SHALL persist to `uiState.dataVis` in the `.easl` project file. The persisted shape SHALL include: `qcbfSource` (`{ relativePath, fileHash }` or `null`, singular — replaces former `contractSources` array), `joinConfig` (`{ externalSource, keys, dropRightOn, naTokens, delimiter }` or `null` — where `externalSource` carries `{ absolutePath, fileHash, sheetName }`), `columnTypes` (record of column name to type), `identifiers` (object with `subject`, `session`, `run` column names), `levelOrderings` (record of column name to ordered levels array), `axisAssignment` (object with `x`, `y`, `colorBy`), optional `connectBy` (column name or null; absent means None), `domainFilters` (object with `xMin`, `xMax`, `yMin`, `yMax`), `stage` (one of `"selectData"`, `"columnTypes"`, `"levelOrdering"`, `"visualize"`), and `filtersExpanded` (boolean controlling the Visualization Settings drawer).
+The data contract SHALL persist to `uiState.dataVis` in the `.easl` project file. The persisted shape SHALL include: `qcbfSource` (`{ relativePath, fileHash }` or `null`, singular — replaces former `contractSources` array), `joinConfig` (`{ externalSource, keys, dropRightOn, naTokens, delimiter }` or `null` — where `externalSource` carries `fileHash`, `sheetName`, and exactly one of `relativePath` or `absolutePath` as defined in `project-store`), `columnTypes` (record of column name to type), `identifiers` (object with `subject`, `session`, `run` column names), `levelOrderings` (record of column name to ordered levels array), `axisAssignment` (object with `x`, `y`, `colorBy`), optional `connectBy` (column name or null; absent means None), `domainFilters` (object with `xMin`, `xMax`, `yMin`, `yMax`), `stage` (one of `"selectData"`, `"columnTypes"`, `"levelOrdering"`, `"visualize"`), and `filtersExpanded` (boolean controlling the Visualization Settings drawer).
 
 #### Scenario: Contract saved after file selection
 
@@ -282,7 +282,7 @@ The data contract SHALL persist to `uiState.dataVis` in the `.easl` project file
 #### Scenario: Join config persisted
 
 - **WHEN** the user configures a join and proceeds to Column Types
-- **THEN** `joinConfig` SHALL persist with `externalSource` (containing `absolutePath`, `fileHash`, `sheetName`), `keys` (array of `{ left, right }` objects), `dropRightOn`, `naTokens`, and `delimiter`
+- **THEN** `joinConfig` SHALL persist with `externalSource` (containing its path, `fileHash`, and `sheetName`), `keys` (array of `{ left, right }` objects), `dropRightOn`, `naTokens`, and `delimiter`
 
 ### Requirement: Contract Hash-Based Invalidation
 
@@ -295,7 +295,7 @@ Source validation SHALL preserve setup for matching content, invalidate changed 
 
 The qCBF source SHALL retain its SHA-256 hash and project-relative path. On page activation without a join, matching content SHALL preserve setup; changed content SHALL reset column types, level orderings, axes, and stage with "Data file has changed. Please reconfigure." Missing qCBF content SHALL invalidate its contract with "File '{filename}' no longer exists."
 
-Mount-time joined-data validation SHALL inspect both sources. Missing/unreadable external data SHALL preserve the complete saved join, allow available qCBF-only work, and disable Select Data Next with persistent Relink guidance. A same-hash external replacement SHALL change only its absolute path. Different replacement content SHALL require confirmation before adopting the source and resetting dependent join/column/level/axis/filter/chart setup. Accepted replacement edits SHALL use project-wide autosave without a manual-save-only mode; cancellation SHALL preserve configuration. At mount, if both sources are readable but qCBF changed, the full contract SHALL invalidate. External-only content changes SHALL preserve configuration until reset is confirmed.
+Mount-time joined-data validation SHALL inspect both sources. Missing/unreadable external data SHALL preserve the complete saved join, allow available qCBF-only work, and disable Select Data Next with persistent Relink guidance. A same-hash external replacement SHALL change only its source path. Different replacement content SHALL require confirmation before adopting the source and resetting dependent join/column/level/axis/filter/chart setup. Accepted replacement edits SHALL use project-wide autosave without a manual-save-only mode; cancellation SHALL preserve configuration. At mount, if both sources are readable but qCBF changed, the full contract SHALL invalidate. External-only content changes SHALL preserve configuration until reset is confirmed.
 
 #### Scenario: Hash match preserves contract
 

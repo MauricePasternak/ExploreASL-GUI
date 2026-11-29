@@ -144,21 +144,20 @@ The LogViewerModal SHALL automatically scroll to the bottom when the selected fi
 
 ### Requirement: Log Viewer Data Flow
 
-Log callers SHALL own discovery, fetches, content, and error flags locally, passing them to a rendering-only modal rather than storing log state in `processingStore`.
+Callers SHALL own log discovery and modal data in the rendering layer rather than store logs in `processingStore`. The Processing page SHALL own one fresh log inventory per configuration visit or refresh and use it for both subject and Population log controls. Modal content, loading/error state, and error flags SHALL remain caller-local.
 
 #### Scenario: Subject or Population controls open and close module logs
 
 - **WHEN** callers discover logs or handle a log-view action
-- **THEN** fetch ownership, refresh triggers, modal inputs, and cleanup SHALL follow these rules:
-
-The caller SHALL fetch log content on a log-view action by calling `read_module_logs` with the selected subject/session and module, then pass content, loading/error state, and a filename-keyed `runErrorMap` to `LogViewerModal`. The modal SHALL select and render supplied content without invoking the backend. SubjectSelection SHALL retain available files, native error flags, and modal content in component-local state; discovery SHALL run on mount and project-root changes. Closing its modal SHALL clear content, loading, and error state. PopulationSection SHALL likewise own its log data locally and additionally refresh discovery on processing-phase changes. These log data SHALL NOT be stored in `processingStore`.
+- **THEN** both Processing controls SHALL consume the page's shared inventory, refreshed on configuration entry, current activation change, and return to configuration after active processing
+- **AND** other log callers SHALL retain their existing independent discovery triggers
 
 #### Scenario: Caller fetches content on open
 
 - **WHEN** the user clicks a log viewing button
-- **THEN** the caller SHALL call `read_module_logs` and the modal SHALL display the returned content supplied through props
+- **THEN** the caller SHALL call `read_module_logs` using the selected subject/session and module and pass content, loading/error state, and a filename-keyed `runErrorMap` to the rendering-only `LogViewerModal`
 
 #### Scenario: Content cleared on close
 
 - **WHEN** the user closes the LogViewerModal
-- **THEN** the caller's modal content state SHALL be reset to empty
+- **THEN** the caller's modal content, loading, and error state SHALL be reset

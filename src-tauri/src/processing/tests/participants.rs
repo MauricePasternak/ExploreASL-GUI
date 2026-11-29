@@ -11,6 +11,7 @@ fn fixture() -> (Vec<String>, Vec<SubjectInfo>, ParticipantInputs) {
             has_structural: true,
             has_asl: true,
             asl_runs: vec!["01".into(), "ASL_002".into()],
+            source_files: vec![],
         },
         SubjectInfo {
             subject_session: "sub-002Siemens_02".into(),
@@ -19,6 +20,7 @@ fn fixture() -> (Vec<String>, Vec<SubjectInfo>, ParticipantInputs) {
             has_structural: true,
             has_asl: true,
             asl_runs: vec![],
+            source_files: vec![],
         },
     ];
     let inputs = ParticipantInputs {
@@ -90,6 +92,7 @@ fn root_site_and_base_rows_win_even_with_correction_disabled() {
         has_structural: false,
         has_asl: true,
         asl_runs: vec!["invalid".into()],
+        source_files: vec![],
     });
     let root = "\u{feff}participant_id\tsite\tAge\tGender\nsub-001Philips\tCenter A\t21\tF\nsub-unselected\tOther\t30\tM\n";
     let output = merge(&selected, &inventory, &inputs, Some(root), None, None);

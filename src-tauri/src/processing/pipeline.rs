@@ -134,7 +134,9 @@ pub(crate) fn reconcile_idle(state: &AppState, run_id: &str) -> Result<()> {
     {
         return Ok(());
     }
-    let Some(current) = super::record::records(&root)?.pop() else {
+    let backup_project_id = crate::project::config::active_backup_identity(state, &root)?;
+    let Some(current) = super::record::current_for_project(&root, backup_project_id.as_deref())?
+    else {
         return Ok(());
     };
     if current.run_id.to_string() != run_id {
@@ -513,7 +515,7 @@ fn settle(state: &AppState, run_id: &str) -> Result<ProcessingRunSnapshot> {
         .processing_state
         .lock()
         .map_err(|_| anyhow::anyhow!("Processing state lock was poisoned"))?;
-    let result = super::recovery::settle(&current.project_root, false)?
+    let result = super::recovery::settle(&current.project_root)?
         .context("Processing current record disappeared")?;
     if let Some(error) = &result.error {
         log::error!(

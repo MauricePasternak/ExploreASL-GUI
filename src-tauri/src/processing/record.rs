@@ -328,13 +328,17 @@ impl ProcessingRecord {
             launch_started: false,
             launch_journal: format!("{AUTHORITY}/runs/{run_id}/launch.json"),
         };
-        record.validate(root)?;
+        record.validate(root, None)?;
         Ok(record)
     }
-    fn validate(&self, root: &Path) -> Result<()> {
+    fn validate(&self, root: &Path, accepted_project_id: Option<&str>) -> Result<()> {
         self.request.validate()?;
+        let project_id = match accepted_project_id {
+            Some(id) => id,
+            None => &current_project_id(root)?,
+        };
         if self.version != 2
-            || self.request.project_id != current_project_id(root)?
+            || self.request.project_id != project_id
             || !matches!(self.data_source.as_str(), "bids" | "dicom")
             || self.project_root != root
             || self.request.project_root != root
@@ -579,6 +583,13 @@ fn bind_root(mut record: ProcessingRecord, root: &Path) -> ProcessingRecord {
     record
 }
 fn read_current(root: &Path) -> Result<Option<ProcessingRecord>> {
+    current_for_project(root, None)
+}
+
+pub(crate) fn current_for_project(
+    root: &Path,
+    accepted_project_id: Option<&str>,
+) -> Result<Option<ProcessingRecord>> {
     let directory = ProjectDirectory::open(root)?;
     repair_authority_parent(&directory, CURRENT_RECORD)?;
     let bytes = match directory.read_regular(&relative(current_path())?) {
@@ -598,7 +609,7 @@ fn read_current(root: &Path) -> Result<Option<ProcessingRecord>> {
         serde_json::from_slice(&bytes).context("Corrupt processing current record")?,
         root,
     );
-    record.validate(root)?;
+    record.validate(root, accepted_project_id)?;
     Ok(Some(record))
 }
 pub(crate) fn read(root: &Path, request_id: Uuid) -> Result<Option<ProcessingRecord>> {
@@ -779,8 +790,16 @@ pub(crate) fn persist(
     record: &ProcessingRecord,
     previous: Option<&ProcessingRecord>,
 ) -> Result<()> {
-    record.validate(&record.project_root)?;
-    let current = read_current(&record.project_root)?;
+    persist_for_project(record, previous, None)
+}
+
+pub(crate) fn persist_for_project(
+    record: &ProcessingRecord,
+    previous: Option<&ProcessingRecord>,
+    accepted_project_id: Option<&str>,
+) -> Result<()> {
+    record.validate(&record.project_root, accepted_project_id)?;
+    let current = current_for_project(&record.project_root, accepted_project_id)?;
     match (current.as_ref(), previous) {
         (None, None) => {}
         (Some(current), Some(previous))
@@ -797,21 +816,20 @@ pub(crate) fn persist(
         previous.is_none(),
     )
 }
-pub(crate) fn validate_archives(root: &Path) -> Result<()> {
+pub(crate) fn validate_archives(root: &Path, current: Option<&ProcessingRecord>) -> Result<()> {
     let directory = ProjectDirectory::open(root)?;
     let runs = match directory.directory_names(&relative(format!("{AUTHORITY}/runs"))?) {
         Ok(runs) => runs,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let current = read_current(root)?;
     for run in runs {
         let run = run
             .to_str()
             .context("Invalid launch journal entry")?
             .parse::<Uuid>()
             .context("Invalid launch journal entry")?;
-        if current.as_ref().is_some_and(|r| r.run_id == run) {
+        if current.is_some_and(|r| r.run_id == run) {
             continue;
         }
         super::journal::compaction_state(root, run)?;
@@ -849,7 +867,7 @@ pub(crate) fn admit(root: &Path, mut request: ProcessingRequest) -> Result<Proce
     if lookup_request(root, request.request_id)?.is_some() {
         bail!("Processing request was compacted; use direct historical replay");
     }
-    validate_archives(root)?;
+    validate_archives(root, None)?;
     let project: serde_json::Value = serde_json::from_slice(
         &ProjectDirectory::open(root)?.read_regular(&relative("project.easl")?)?,
     )?;

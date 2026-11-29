@@ -3,6 +3,193 @@ use crate::app::state::AppState;
 use std::fs;
 use tempfile::TempDir;
 
+#[test]
+fn validation_routes_current_sources_and_preserves_real_library_reports() {
+    use crate::{
+        bids::validation::validate_for_state,
+        project::{config, model::DataSource, setup},
+    };
+    use bids_validator_rs::{ValidationOptions, validate_path};
+    for (source, target) in [(DataSource::Bids, "."), (DataSource::Dicom, "rawdata")] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let dataset = root.join(target);
+        fs::create_dir_all(&dataset).unwrap();
+        create_bids_dataset(&dataset, 1, true);
+        let document = config::defaults("Validation".into(), source, "profile".into()).unwrap();
+        fs::write(
+            root.join("project.easl"),
+            config::serialize(&document).unwrap(),
+        )
+        .unwrap();
+        fs::copy(root.join("project.easl"), root.join("project.easl.bak")).unwrap();
+        let legacy_ignore = b"project.easl\n.easl_staging\nrawdata/\n";
+        fs::write(dataset.join(".bidsignore"), legacy_ignore).unwrap();
+        fs::write(dataset.join("unrelated.easl.bak"), b"unknown file").unwrap();
+        let state = AppState::default();
+        let candidate = config::inspect_for_state(
+            &state,
+            root.join("project.easl").display().to_string(),
+            vec![],
+        )
+        .unwrap();
+        let active = config::activate_for_state(&state, candidate.candidate_id, false).unwrap();
+        if source == DataSource::Dicom {
+            let mut import = state.import_state.lock().unwrap();
+            import.lifecycle = crate::import::ImportLifecycle::Completed;
+            import.run_id = "settled-unacknowledged".into();
+            import.acknowledged = false;
+        }
+        let report = tauri::async_runtime::block_on(validate_for_state(
+            &state,
+            active.activation_generation,
+        ))
+        .unwrap();
+        assert_eq!(report.dataset_target, target);
+        let library = validate_path(&dataset, &ValidationOptions::default()).unwrap();
+        assert!(library.has_errors());
+        let expected = serde_json::to_value(&library).unwrap();
+        let mut actual = serde_json::to_value(&report.issues).unwrap();
+        for issue in actual["issues"].as_array_mut().unwrap() {
+            issue
+                .as_object_mut()
+                .unwrap()
+                .retain(|_, value| !value.is_null());
+        }
+        assert_eq!(actual, expected["issues"]);
+        assert!(!report.issues.code_messages.is_empty());
+        assert_eq!(
+            report.error_count + report.warning_count,
+            report.issues.issues.len()
+        );
+        assert!(report.error_count > 0);
+        let context = bids_validator_rs::schema::bundled_schema_context();
+        assert_eq!(report.schema_version, context.schema_version);
+        assert_eq!(report.bids_version, context.bids_version);
+        assert_eq!(
+            report.validator_revision,
+            "21e177f2e7de556401ddd9a510b8df3bb19d3bf7"
+        );
+        assert_eq!(report.validator_version, "0.1.20261031");
+        if source == DataSource::Bids {
+            assert!(report.issues.issues.iter().any(|issue| {
+                issue.code == "NOT_INCLUDED"
+                    && issue.location.as_deref() == Some("/project.easl.bak")
+            }));
+            let plan = setup::preflight_for_state(
+                &state.setup_plans,
+                root.display().to_string(),
+                setup::SetupMode::Repair,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read(dataset.join(".bidsignore")).unwrap(),
+                legacy_ignore
+            );
+            setup::commit_for_app_state(&state, &plan.plan_id).unwrap();
+            let repaired = tauri::async_runtime::block_on(validate_for_state(
+                &state,
+                active.activation_generation,
+            ))
+            .unwrap();
+            let library = serde_json::to_value(
+                validate_path(&dataset, &ValidationOptions::default()).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                !library["issues"]["issues"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|issue| {
+                        issue["code"] == "NOT_INCLUDED" && issue["location"] == "/project.easl.bak"
+                    })
+            );
+            assert!(repaired.issues.issues.iter().any(|issue| {
+                issue.code == "NOT_INCLUDED"
+                    && issue.location.as_deref() == Some("/unrelated.easl.bak")
+            }));
+            assert_eq!(repaired.error_count, report.error_count - 1);
+            assert_eq!(repaired.warning_count, report.warning_count);
+        }
+    }
+}
+
+#[test]
+fn validation_rejects_expired_unavailable_foreign_and_scientifically_owned_targets() {
+    use crate::{
+        bids::validation::validate_for_state,
+        project::{config, model::DataSource},
+    };
+    let tmp = TempDir::new().unwrap();
+    let state = AppState::default();
+    let candidate = config::create_for_state(
+        &state,
+        tmp.path().display().to_string(),
+        "Validation".into(),
+        DataSource::Dicom,
+        "profile".into(),
+    )
+    .unwrap();
+    let active = config::activate_for_state(&state, candidate.candidate_id, false).unwrap();
+    let generation = active.activation_generation;
+    let expired =
+        tauri::async_runtime::block_on(validate_for_state(&state, generation + 1)).unwrap_err();
+    assert_eq!(expired.to_string(), "Project activation expired");
+    let missing =
+        tauri::async_runtime::block_on(validate_for_state(&state, generation)).unwrap_err();
+    let error = CommandError::from_error(&missing, "Validation could not complete");
+    assert_eq!(error.message, "Validation could not complete");
+    assert!(error.details.contains("still exists"));
+    #[cfg(unix)]
+    {
+        let foreign = TempDir::new().unwrap();
+        std::os::unix::fs::symlink(foreign.path(), tmp.path().join("rawdata")).unwrap();
+        assert!(tauri::async_runtime::block_on(validate_for_state(&state, generation)).is_err());
+        fs::remove_file(tmp.path().join("rawdata")).unwrap();
+    }
+    fs::create_dir(tmp.path().join("rawdata")).unwrap();
+    state.import_state.lock().unwrap().lifecycle = crate::import::ImportLifecycle::Running;
+    let import =
+        tauri::async_runtime::block_on(validate_for_state(&state, generation)).unwrap_err();
+    assert!(
+        import
+            .downcast_ref::<CommandError>()
+            .unwrap()
+            .details
+            .contains("Import")
+    );
+    state.import_state.lock().unwrap().lifecycle = crate::import::ImportLifecycle::Idle;
+    state.processing_state.lock().unwrap().current_run =
+        Some(crate::processing::ProcessingRun::new(
+            "run".into(),
+            tmp.path().to_path_buf(),
+            vec![],
+            vec![],
+        ));
+    let processing =
+        tauri::async_runtime::block_on(validate_for_state(&state, generation)).unwrap_err();
+    assert!(
+        processing
+            .downcast_ref::<CommandError>()
+            .unwrap()
+            .details
+            .contains("Processing")
+    );
+    state.processing_state.lock().unwrap().current_run = None;
+    state.import_state.lock().unwrap().confirmation_required = true;
+    let interrupted =
+        tauri::async_runtime::block_on(validate_for_state(&state, generation)).unwrap_err();
+    assert!(
+        interrupted
+            .downcast_ref::<CommandError>()
+            .unwrap()
+            .details
+            .contains("external")
+    );
+}
+
 /// Helper: create a ds000240-like dataset with N subjects, each having ASL + sidecar.
 fn create_bids_dataset(root: &Path, n_subjects: usize, include_dataset_desc: bool) {
     if include_dataset_desc {

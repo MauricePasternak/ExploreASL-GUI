@@ -46,6 +46,7 @@ import HeaderCard from "../common/HeaderCard";
 import ProfileSelector from "../common/ProfileSelector";
 import ImportSubjectTable from "./ImportSubjectTable";
 import ImportStepLayout from "./ImportStepLayout";
+import BidsValidationPanel from "./BidsValidationPanel";
 
 const PHASE_META: Record<ImportPhase, { label: string; color: string }> = {
   idle: { label: "Idle", color: "gray" },
@@ -365,6 +366,11 @@ function ImportExecutionContent({ generation }: { generation: number | undefined
         if (!profile || !global.profileValidationState[profile.id]?.valid) {
           throw new Error("Select a valid execution profile before running import.");
         }
+        context.operation = "build_import_plan";
+        const plan = importPlan(projectRoot);
+        if (plan.localIssues.length > 0) {
+          throw new Error(plan.localIssues.map((issue) => issue.message).join("\n"));
+        }
         context.operation = "plan_import_relocation";
         const relocation =
           confirmed?.plan ?? (await unwrap(commands.planImportRelocation(subjects)));
@@ -406,8 +412,6 @@ function ImportExecutionContent({ generation }: { generation: number | undefined
         if (!isCurrentProjectLease(lease)) return;
         useImportStore.getState().reconcileImportRunSnapshot(attached);
         context.phase = attached.lifecycle;
-        context.operation = "build_import_plan";
-        const plan = importPlan(projectRoot);
         context.operation = "launch_import_run";
         const launched = await launchImportRun({
           runId: reserved.runId,
@@ -697,6 +701,7 @@ function ImportExecutionContent({ generation }: { generation: number | undefined
           </Text>
         </Paper>
       ) : null}
+      <BidsValidationPanel />
       <Paper withBorder p="md" data-testid="import-execution-settings">
         <Stack gap="sm">
           <Text fw={600}>Execution settings</Text>

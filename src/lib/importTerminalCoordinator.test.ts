@@ -7,6 +7,7 @@ import type { ImportRunSnapshot } from "../schemas/importSchemas";
 import { useImportStore } from "../stores/importStore";
 import { useProjectStore } from "../stores/projectStore";
 import { closeProjectRuntime } from "./projectCoordinator";
+import { commands } from "./ipc";
 import {
   reconcileImportRunForActivation,
   reconcileImportTerminal,
@@ -52,6 +53,10 @@ const terminal = (
 
 describe("import terminal coordinator", () => {
   beforeEach(() => {
+    vi.spyOn(commands, "validateBidsDataset").mockResolvedValue({
+      status: "error",
+      error: { message: "Validation could not complete", details: "" },
+    });
     vi.clearAllMocks();
     resetProjectLifecycleForTests();
     useImportStore.getState().resetImport();
@@ -68,6 +73,7 @@ describe("import terminal coordinator", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     invalidateProjectLease();
   });
 
@@ -89,10 +95,12 @@ describe("import terminal coordinator", () => {
       .mockResolvedValueOnce(projectFixture());
 
     await expect(reconcileImportTerminal("import-run-1")).rejects.toThrow("ack denied");
+    expect(commands.validateBidsDataset).not.toHaveBeenCalled();
     expect(useImportStore.getState().terminalRunId).toBe("import-run-1");
     expect(useImportStore.getState().importRunError).toContain("ack denied");
     await expect(reconcileImportTerminal("import-run-1")).resolves.toBeUndefined();
     expect(useImportStore.getState().terminalRunId).toBeNull();
+    await vi.waitFor(() => expect(commands.validateBidsDataset).toHaveBeenCalledOnce());
   });
 
   it("ignores stale run IDs and expired project leases", async () => {
@@ -126,6 +134,7 @@ describe("import terminal coordinator", () => {
     expect(saveProject).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalledWith("reconcile_import_result", expect.anything());
     expect(useImportStore.getState().terminalRunId).toBe(confirmationRequired.runId);
+    expect(commands.validateBidsDataset).not.toHaveBeenCalled();
   });
 
   it("project close waits for registered terminal save and acknowledgement", async () => {
@@ -245,4 +254,35 @@ describe("import terminal coordinator", () => {
     expect(useImportStore.getState().terminalRunId).toBe("import-run-1");
     expect(useProjectStore.getState().project?.projectMeta.id).toBe("project-2");
   });
+
+  it.each([true, false])(
+    "validates replayed partial output only when committed=%s",
+    async (committed) => {
+      const replay = terminal("partial", "failed");
+      replay.selectedSubjects.push("TWO");
+      replay.subjectOutcomes[0].committed = committed;
+      replay.subjectOutcomes[0].outcome = committed ? "committed" : "failed";
+      useImportStore.getState().resetImport();
+      vi.mocked(invoke).mockImplementation(async (command) =>
+        command === "get_active_import_run" ? replay : projectFixture(),
+      );
+      await reconcileImportRunForActivation();
+      await reconcileImportRunForActivation();
+      await vi.waitFor(() =>
+        expect(commands.validateBidsDataset).toHaveBeenCalledTimes(committed ? 1 : 0),
+      );
+      expect(useImportStore.getState()).toMatchObject({
+        importPhase: "failed",
+        importRunError: null,
+      });
+      if (committed) {
+        await vi.waitFor(() =>
+          expect(useImportStore.getState().bidsValidation.status).toBe("error"),
+        );
+        useImportStore.getState().bindImportRunSnapshot({ ...replay, runId: "later" });
+        await reconcileImportTerminal("later");
+        await vi.waitFor(() => expect(commands.validateBidsDataset).toHaveBeenCalledTimes(2));
+      }
+    },
+  );
 });

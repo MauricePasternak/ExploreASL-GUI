@@ -156,14 +156,14 @@ Every activation SHALL have an identity distinct from persisted project ID and f
 
 ### Requirement: Identity-aware recent projects
 
-Recent Projects SHALL distinguish moved and copied identities with explicit consent, persist deliberate copied identity changes before activation, and preserve files and entries on cancellation.
+Recent Projects SHALL distinguish moved and copied identities with explicit consent and preserve files and entries on cancellation. Separate-copy adoption SHALL persist a new identity before activation, but an unresolved copy MAY open under its existing identity for recovery first.
 
 #### Scenario: A known project identity appears at another path
 
 - **WHEN** recent-project matching finds moved, copied, or stale path-only entries
 - **THEN** path updates, consent, identity writes, and manual removal SHALL follow these rules:
 
-Recent-project state SHALL continue associating paths with known project IDs and accepting existing path-only application settings. A moved project with matching identity and missing old path SHALL replace that recent path without rewriting its configuration. If both paths exist with the same ID, opening SHALL ask whether the selected project was moved or copied. Choosing copied SHALL assign a new ID only after consent, preserve prior copied-run interruption rules, and persist that deliberate identity change through the shared configuration writer before completing activation. Cancelling SHALL leave both files and recent entries unchanged. Unmatched stale path-only entries SHALL remain manually removable.
+Recent-project state SHALL continue associating paths with known project IDs and accepting existing path-only application settings. A moved project with matching identity and missing old path SHALL replace that recent path without rewriting its configuration. If both paths exist with the same ID, ordinary opening SHALL ask whether the selected project was moved or copied. Users SHALL also be able to explicitly open a project as a copy without a matching recent entry or an accessible original. Choosing copied SHALL assign a new ID only after consent and safe settlement, and persist that deliberate identity change through the shared configuration writer before completing separate-copy activation. Cancelling SHALL leave both files and recent entries unchanged. Unmatched stale path-only entries SHALL remain manually removable.
 
 #### Scenario: Known project moved to new path
 
@@ -177,7 +177,7 @@ Recent-project state SHALL continue associating paths with known project IDs and
 
 #### Scenario: User identifies a copied project
 
-- **WHEN** copied is confirmed and current native recovery permits activation
+- **WHEN** copied is confirmed and no unresolved native recovery still needs the original ID
 - **THEN** the copy SHALL receive and persist a new ID while the original remains unchanged
 
 #### Scenario: Legacy recent entry cannot be matched
@@ -292,7 +292,7 @@ Settled moved projects SHALL bind stable project identity to the newly opened ro
 #### Scenario: Copied project contains unresolved run
 
 - **WHEN** a copied project retains a nonterminal run with no current in-process owner
-- **THEN** activation SHALL preserve it and require external-stop confirmation before recovery or execution
+- **THEN** activation SHALL preserve it and require external-stop confirmation before recovery or execution. Separate-copy adoption SHALL retain the original ID while recovery needs it, and the user SHALL be able to retry separate-copy adoption after safe settlement.
 
 #### Scenario: Version-aware build cannot read active authority
 

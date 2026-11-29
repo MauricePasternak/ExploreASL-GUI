@@ -627,6 +627,14 @@ fn read_manifest(bytes: &[u8]) -> Result<Manifest> {
     serde_json::from_value(value).context("Corrupt processing launch journal")
 }
 
+/// Validation alone does not adopt a copied journal or sync its directory.
+pub(crate) fn validate_copied(root: &Path, run_id: Uuid) -> Result<()> {
+    let directory = ProjectDirectory::open(root)?;
+    let path = relative(format!("{AUTHORITY}/runs/{run_id}/launch.json"))?;
+    let manifest = read_manifest(&directory.read_regular(&path)?)?;
+    validate_manifest(&manifest, &run_id.to_string())
+}
+
 fn validate_manifest(manifest: &Manifest, run_id: &str) -> Result<()> {
     if manifest.version != 2 || manifest.run_id != run_id {
         bail!("Unsupported or foreign launch manifest");

@@ -51,9 +51,31 @@ fn test_resolve_niivue_request_with_real_data() {
 
     let anatomy = root.join("derivatives/ExploreASL/Population/rT1_sub-TEST_01.nii.gz");
     fs::copy(&real_nii_gz_path, &anatomy).unwrap();
-    let structural = resolve_niivue_request(root, "/localhost/rT1/sub-TEST_01.nii.gz").unwrap();
-    assert_eq!(structural.0, fs::canonicalize(anatomy).unwrap());
+    let structural =
+        resolve_niivue_request(root.clone(), "/localhost/rT1/sub-TEST_01.nii.gz").unwrap();
+    assert_eq!(structural.0, fs::canonicalize(&anatomy).unwrap());
     assert_eq!(structural.1, "application/gzip");
+    let mask = anatomy.with_file_name("BrainMaskProcessing_sub-TEST_01_ASL_2.nii.gz");
+    fs::copy(&real_nii_gz_path, &mask).unwrap();
+    let uri = "/localhost/BrainMaskProcessing/sub-TEST_01/ASL_2.nii.gz";
+    let resolved = resolve_niivue_request(root.clone(), uri).unwrap();
+    assert_eq!(resolved.0, fs::canonicalize(&mask).unwrap());
+    assert_eq!(resolved.1, "application/gzip");
+    fs::rename(
+        &mask,
+        mask.with_file_name("BrainMaskProcessing_sub-TEST_01_ASL_1.nii.gz"),
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_niivue_request(root.clone(), uri).unwrap_err().0,
+        http::StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        resolve_niivue_request(root, "/BrainMaskProcessing/sub-TEST_01")
+            .unwrap_err()
+            .0,
+        http::StatusCode::BAD_REQUEST
+    );
 }
 
 #[test]
@@ -98,6 +120,19 @@ fn test_resolve_niivue_request_symlink_traversal() {
 
     symlink(&outside_file, &inside_file).unwrap();
 
-    let err = resolve_niivue_request(root, "/localhost/qCBF/sub-TEST_01/ASL_1").unwrap_err();
+    let err =
+        resolve_niivue_request(root.clone(), "/localhost/qCBF/sub-TEST_01/ASL_1").unwrap_err();
     assert_eq!(err.0, http::StatusCode::FORBIDDEN);
+    let non_population = root.join("mask.nii");
+    fs::write(&non_population, b"not Population").unwrap();
+    symlink(
+        non_population,
+        pop_dir.join("BrainMaskProcessing_sub-TEST_01_ASL_1.nii"),
+    )
+    .unwrap();
+    let uri = "/BrainMaskProcessing/sub-TEST_01/ASL_1";
+    assert_eq!(
+        resolve_niivue_request(root, uri).unwrap_err().0,
+        http::StatusCode::FORBIDDEN
+    );
 }

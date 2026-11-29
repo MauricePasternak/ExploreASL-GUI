@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,10 +8,12 @@ import { projectFixture } from "../../test/projectFixtures";
 import { projectView } from "../../schemas/project";
 import { activateProjectLease, resetProjectLifecycleForTests } from "../../lib/projectLifecycle";
 import { showErrorNotification } from "../../lib/errorNotifications";
+import * as setup from "../../lib/bids/setup";
 
 import BIDSReviewPanel from "./BIDSReviewPanel";
 import { useImportStore } from "../../stores/importStore";
 import { useProjectStore } from "../../stores/projectStore";
+import { useProcessingStore } from "../../stores/processingStore";
 import type { DerivedMetadataGroup } from "../../schemas/importSchemas";
 
 // Mock useNavigate
@@ -99,6 +101,7 @@ describe("BIDSReviewPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(exists).mockResolvedValue(false);
+    useImportStore.setState({ bidsValidation: useImportStore.getInitialState().bidsValidation });
     useImportStore.getState().resetBidsReview();
     useProjectStore.setState(useProjectStore.getInitialState(), true);
     useProjectStore.setState({
@@ -119,6 +122,7 @@ describe("BIDSReviewPanel", () => {
 
     renderPanel();
     expect(screen.getByTestId("bids-review-scan-running")).toBeInTheDocument();
+    expect(screen.getByTestId("bids-validation-panel")).toBeInTheDocument();
     const header = screen.getByTestId("bids-review-header");
     expect(within(header).getByRole("heading", { name: "BIDS Review" })).toBeInTheDocument();
     expect(header).toHaveTextContent(
@@ -127,6 +131,13 @@ describe("BIDSReviewPanel", () => {
   });
 
   it("renders scan-error alert with Retry and Back to Landing buttons", () => {
+    useImportStore.setState({
+      bidsValidation: {
+        ...useImportStore.getState().bidsValidation,
+        status: "error",
+        error: { message: "Dataset unavailable", details: "Check read access." },
+      },
+    });
     useImportStore.setState({
       bidsReview: {
         scanComplete: false,
@@ -138,6 +149,11 @@ describe("BIDSReviewPanel", () => {
 
     renderPanel();
     expect(screen.getByTestId("bids-review-scan-error")).toBeInTheDocument();
+    expect(screen.getByTestId("bids-validation-error")).toHaveTextContent(
+      "Validation could not complete",
+    );
+    expect(screen.getByTestId("bids-validation-error")).toHaveTextContent("Check read access.");
+    expect(screen.queryByText("No issues reported")).not.toBeInTheDocument();
     expect(screen.getByTestId("bids-review-retry-btn")).toBeInTheDocument();
     expect(screen.getByTestId("bids-review-back-btn")).toBeInTheDocument();
     expect(screen.getByTestId("bids-review-header")).toBeInTheDocument();
@@ -191,6 +207,7 @@ describe("BIDSReviewPanel", () => {
 
     renderPanel();
     expect(screen.getByTestId("bids-review-no-groups")).toBeInTheDocument();
+    expect(screen.getByTestId("bids-validation-panel")).toBeInTheDocument();
     expect(screen.getByTestId("bids-review-header")).toBeInTheDocument();
   });
 
@@ -545,7 +562,10 @@ describe("BIDSReviewPanel", () => {
       });
     });
 
-    it("renders the persisted read-only summary with skipped subjects and a Re-scan action", () => {
+    it("renders the persisted read-only summary with skipped subjects and a Re-scan action", async () => {
+      activateProjectLease("proj-1", "/tmp/test-project");
+      const prior = useProjectStore.getState().project;
+      const manual = vi.spyOn(useImportStore.getState(), "runBidsValidation").mockResolvedValue();
       renderPanel();
       expect(screen.getByTestId("bids-review-readonly-banner")).toBeInTheDocument();
       expect(screen.getByTestId("bids-review-header")).toBeInTheDocument();
@@ -555,6 +575,111 @@ describe("BIDSReviewPanel", () => {
       expect(screen.getByTestId("bids-review-rescan-btn")).toBeInTheDocument();
       expect(screen.getByTestId("bids-review-skipped-warning")).toBeInTheDocument();
       expect(screen.getByText("sub-99_1")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Run validation" }));
+      expect(manual).toHaveBeenCalledExactlyOnceWith();
+      act(() =>
+        useImportStore.setState((s) => ({
+          bidsValidation: { ...s.bidsValidation, status: "running" },
+        })),
+      );
+      expect(screen.getByTestId("bids-validation-status")).toHaveTextContent("Running");
+      expect(screen.getByTestId("bids-validation-run")).toBeDisabled();
+      act(() =>
+        useImportStore.setState((s) => ({
+          bidsValidation: {
+            ...s.bidsValidation,
+            status: "complete",
+            report: {
+              datasetTarget: ".",
+              errorCount: 51,
+              warningCount: 0,
+              validatorVersion: "0.1.0-beta",
+              validatorRevision: "revision",
+              schemaVersion: "schema",
+              bidsVersion: "1.10",
+              issues: {
+                codeMessages: {
+                  CHECK: "Code explanation <b>plain</b>",
+                  NOT_INCLUDED: "Code explanation <b>plain</b>",
+                },
+                issues: Array.from({ length: 51 }, (_, i) => ({
+                  code: i === 0 ? "NOT_INCLUDED" : "CHECK",
+                  severity: "error",
+                  location: i === 0 ? "/project.easl.bak" : `/sub-${i}/scan.nii`,
+                  issueMessage: `Context ${i}`,
+                  subCode: null,
+                  rule: null,
+                  affects: null,
+                  line: null,
+                })),
+              },
+            },
+          },
+        })),
+      );
+      expect(screen.getAllByTestId("bids-validation-finding")).toHaveLength(50);
+      expect(screen.getByTestId("bids-validation-counts")).toHaveTextContent("51 errors");
+      expect(screen.getByTestId("bids-validation-identity")).toHaveTextContent("schema");
+      expect(screen.getAllByText("Code explanation <b>plain</b>")).toHaveLength(50);
+      fireEvent.click(screen.getByRole("button", { name: "Validation page 2" }));
+      expect(screen.getAllByTestId("bids-validation-finding")).toHaveLength(1);
+      expect(screen.getByTestId("bids-validation-finding")).toHaveTextContent("Context 50");
+      expect(screen.getByTestId("bids-validation-finding")).toHaveTextContent("/sub-50/scan.nii");
+      act(() => useProcessingStore.setState({ processingPhase: "running" }));
+      expect(screen.getByTestId("bids-validation-run")).toBeDisabled();
+      expect(screen.getByTestId("bids-validation-disabled")).toHaveTextContent("Processing");
+      act(() => useProcessingStore.setState({ processingPhase: "idle" }));
+      fireEvent.click(screen.getByRole("button", { name: "Run validation again" }));
+      expect(manual).toHaveBeenCalledTimes(2);
+      const preflight = vi.spyOn(setup, "preflightBidsSetupRepair").mockResolvedValue({
+        planId: "reviewed-ignore",
+        rootPath: "/tmp/test-project",
+        mode: "repair",
+        operations: [
+          {
+            path: ".bidsignore",
+            operation: "update",
+            textPreview: "project.easl\nproject.easl.bak\n",
+          },
+        ],
+        warnings: ["Existing entries are preserved."],
+        conflicts: [],
+        projectSummary: null,
+        preservesReadme: true,
+        temporaryArtifacts: [],
+      });
+      const commit = vi.spyOn(setup, "commitBidsProjectMutations").mockResolvedValue({
+        outcome: "committed",
+        projectPath: null,
+        candidateId: null,
+        projectDocument: null,
+        directorySyncSupported: true,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Review ignore-file repair" }));
+      await screen.findByTestId("bids-ignore-repair-review");
+      expect(preflight).toHaveBeenCalledWith("/tmp/test-project");
+      expect(screen.getByTestId("bids-ignore-repair-review")).toHaveTextContent(
+        "/tmp/test-project",
+      );
+      expect(screen.getByTestId("bids-ignore-repair-review")).toHaveTextContent("project.easl.bak");
+      expect(screen.getByTestId("bids-ignore-repair-review")).toHaveTextContent(
+        "Existing entries are preserved.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel repair" }));
+      expect(commit).not.toHaveBeenCalled();
+      expect(manual).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole("button", { name: "Review ignore-file repair" }));
+      await screen.findByRole("button", { name: "Confirm repair" });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm repair" }));
+      await waitFor(() => expect(manual).toHaveBeenCalledTimes(3));
+      expect(commit).toHaveBeenCalledExactlyOnceWith("reviewed-ignore");
+      preflight.mockRestore();
+      commit.mockRestore();
+      expect(invoke).not.toHaveBeenCalledWith("scan_bids_sidecars", expect.anything());
+      expect(useProjectStore.getState().project).toBe(prior);
+      expect(input).toHaveValue(MOCK_GROUP.label);
+      expect(screen.getByTestId("bids-review-readonly-banner")).toBeInTheDocument();
+      manual.mockRestore();
     });
 
     it("does not show skeleton when session scan state is empty after reload", () => {

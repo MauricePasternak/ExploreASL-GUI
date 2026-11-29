@@ -18,6 +18,10 @@ import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecy
 
 export type { ExternalSource, JoinConfig };
 
+export function externalSourcePath(source: ExternalSource): string {
+  return source.relativePath ?? source.absolutePath ?? "";
+}
+
 export type StepperStage = "selectData" | "columnTypes" | "levelOrdering" | "visualize";
 
 export type NvSliceType = "multiplanar" | "axial" | "coronal" | "sagittal" | "render";
@@ -283,7 +287,13 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
   setSplitRatio: (ratio) => editVisualization({ splitRatio: ratio }),
   setFiltersExpanded: (expanded) => editVisualization({ filtersExpanded: expanded }),
   invalidateContract: () => {
-    set({ ...INITIAL_COMPARISON, ...INITIAL_SELECTION, chartData: [], inspection: null });
+    set({
+      ...INITIAL_COMPARISON,
+      ...INITIAL_SELECTION,
+      chartData: [],
+      inspection: null,
+      _lastExtMtime: null,
+    });
     void useProjectStore
       .getState()
       .submitEdit({ kind: "visualization", config: EMPTY_CONFIG })
@@ -360,7 +370,14 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
   setExclusionCount: (count) => set({ exclusionCount: count }),
   _setLastExtMtime: (mtime) => set({ _lastExtMtime: mtime }),
   setExternalSourceAvailability: (externalSourceAvailability) =>
-    set({ externalSourceAvailability }),
+    set((state) => ({
+      externalSourceAvailability,
+      _lastExtMtime:
+        externalSourceAvailability.status === "available" ||
+        externalSourceAvailability.status === "changed"
+          ? state._lastExtMtime
+          : null,
+    })),
   relinkMatchingExternalSource: (source) => {
     const lease = captureProjectLease();
     void useProjectStore
@@ -368,13 +385,17 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
       .submitEdit({ kind: "relinkExternal", source, compatible: true })
       .then(() => {
         if (isCurrentProjectLease(lease))
-          set({
+          set((state) => ({
+            _lastExtMtime:
+              state.externalSourceAvailability.savedPath === externalSourcePath(source)
+                ? state._lastExtMtime
+                : null,
             externalSourceAvailability: {
               status: "available",
-              savedPath: source.absolutePath,
+              savedPath: externalSourcePath(source),
               message: null,
             },
-          });
+          }));
       })
       .catch(() => undefined);
   },
@@ -386,9 +407,10 @@ export const useVisualizationStore = create<VisualizationState>((set, get) => ({
       .then(() => {
         if (isCurrentProjectLease(lease))
           set({
+            _lastExtMtime: null,
             externalSourceAvailability: {
               status: "available",
-              savedPath: source.absolutePath,
+              savedPath: externalSourcePath(source),
               message: null,
             },
             inspection: null,

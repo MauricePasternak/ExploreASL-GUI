@@ -140,6 +140,18 @@ export function transitionProjectRuntime(
       closeProjectWorkAdmission();
       throw error;
     }
+    if (
+      options.copied &&
+      !("document" in candidate) &&
+      snapshot.document.projectMeta.id === candidate.projectId
+    ) {
+      notifications.show({
+        title: "Copy opened for recovery",
+        color: "orange",
+        message:
+          "Finish recovery and save the project. Then close it and use Open project as a copy… to assign a separate ID.",
+      });
+    }
   });
 }
 

@@ -9,9 +9,11 @@ use tauri::State;
 use super::data::{ActiveData, ColumnMetadata, ColumnSource, DataInspection};
 use super::external::{
     detect_delimiter, inspect_external_data_impl, parse_external_rows, parse_external_xlsx_rows,
+    resolve_external_file,
 };
 use super::stats::load_qcbf_data_impl;
 use crate::error::{CommandError, IntoCommandResult};
+use crate::project::config::with_active_root;
 
 fn normalize_key_val(val: &str) -> String {
     let trimmed = val.trim();
@@ -66,7 +68,7 @@ pub struct JoinKeyPair {
 pub fn execute_join_impl(
     project_root: PathBuf,
     qcbf_relative_path: String,
-    external_absolute_path: String,
+    external_path: String,
     keys: Vec<JoinKeyPair>,
     drop_right_on: bool,
     na_tokens: Vec<String>,
@@ -77,10 +79,7 @@ pub fn execute_join_impl(
     let left_on: Vec<String> = keys.iter().map(|k| k.left.clone()).collect();
     let right_on: Vec<String> = keys.iter().map(|k| k.right.clone()).collect();
 
-    let ext_path = PathBuf::from(&external_absolute_path);
-    if !ext_path.exists() {
-        bail!("External file not found: {}", external_absolute_path);
-    }
+    let ext_path = resolve_external_file(&project_root, &external_path)?;
 
     let qcbf_inspection = load_qcbf_data_impl(project_root, qcbf_relative_path, state)?;
     let qcbf_hash = qcbf_inspection.qcbf_hash.clone();
@@ -96,11 +95,8 @@ pub fn execute_join_impl(
             .clone()
     };
 
-    let ext_inspection = inspect_external_data_impl(
-        external_absolute_path.clone(),
-        sheet_name.clone(),
-        delimiter.clone(),
-    )?;
+    let ext_inspection =
+        inspect_external_data_impl(&ext_path, sheet_name.clone(), delimiter.clone())?;
     let external_hash = ext_inspection.file_hash.clone();
 
     let ext_rows = read_external_rows(&ext_path, sheet_name, delimiter.as_deref(), &na_tokens)?;
@@ -259,9 +255,9 @@ pub struct SanityCheckResult {
 
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn check_join_sanity_impl(
-    _project_root: PathBuf,
+    project_root: PathBuf,
     _qcbf_relative_path: String,
-    external_absolute_path: String,
+    external_path: String,
     keys: Vec<JoinKeyPair>,
     na_tokens: Vec<String>,
     sheet_name: Option<String>,
@@ -283,10 +279,7 @@ pub fn check_join_sanity_impl(
             .clone()
     };
 
-    let ext_path = PathBuf::from(&external_absolute_path);
-    if !ext_path.exists() {
-        bail!("External file not found: {}", external_absolute_path);
-    }
+    let ext_path = resolve_external_file(&project_root, &external_path)?;
     let ext_rows = read_external_rows(&ext_path, sheet_name, delimiter.as_deref(), &na_tokens)?;
 
     let mut right_key_counts: HashMap<Vec<String>, usize> = HashMap::new();
@@ -332,25 +325,27 @@ pub fn check_join_sanity_impl(
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn check_join_sanity(
-    project_root: String,
+    generation: u64,
     qcbf_relative_path: String,
-    external_absolute_path: String,
+    external_path: String,
     keys: Vec<JoinKeyPair>,
     na_tokens: Vec<String>,
     sheet_name: Option<String>,
     delimiter: Option<String>,
     state: State<'_, crate::app::state::AppState>,
 ) -> Result<SanityCheckResult, CommandError> {
-    check_join_sanity_impl(
-        PathBuf::from(project_root),
-        qcbf_relative_path,
-        external_absolute_path,
-        keys,
-        na_tokens,
-        sheet_name,
-        delimiter,
-        &state,
-    )
+    with_active_root(&state, generation, |root| {
+        check_join_sanity_impl(
+            root.to_path_buf(),
+            qcbf_relative_path,
+            external_path,
+            keys,
+            na_tokens,
+            sheet_name,
+            delimiter,
+            &state,
+        )
+    })
     .into_command_result()
 }
 
@@ -358,9 +353,9 @@ pub async fn check_join_sanity(
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_join(
-    project_root: String,
+    generation: u64,
     qcbf_relative_path: String,
-    external_absolute_path: String,
+    external_path: String,
     keys: Vec<JoinKeyPair>,
     drop_right_on: bool,
     na_tokens: Vec<String>,
@@ -368,16 +363,18 @@ pub async fn execute_join(
     delimiter: Option<String>,
     state: State<'_, crate::app::state::AppState>,
 ) -> Result<DataInspection, CommandError> {
-    execute_join_impl(
-        PathBuf::from(project_root),
-        qcbf_relative_path,
-        external_absolute_path,
-        keys,
-        drop_right_on,
-        na_tokens,
-        sheet_name,
-        delimiter,
-        &state,
-    )
+    with_active_root(&state, generation, |root| {
+        execute_join_impl(
+            root.to_path_buf(),
+            qcbf_relative_path,
+            external_path,
+            keys,
+            drop_right_on,
+            na_tokens,
+            sheet_name,
+            delimiter,
+            &state,
+        )
+    })
     .into_command_result()
 }

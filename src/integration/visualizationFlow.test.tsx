@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen } from "@testing-library/react";
 import { renderWithMantine } from "../test/render";
 
 // Mock Tauri APIs
@@ -39,7 +39,11 @@ vi.mock("@niivue/niivue", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { useVisualizationStore, acceptedVisualizationSettings } from "../stores/visualizationStore";
+import {
+  useVisualizationStore,
+  acceptedVisualizationSettings,
+  type DataInspection,
+} from "../stores/visualizationStore";
 import { useProjectStore } from "../stores/projectStore";
 import { projectView } from "../schemas/project";
 import { projectFixture } from "../test/projectFixtures";
@@ -248,21 +252,20 @@ describe("Visualization setup flow integration", () => {
     });
   });
 
-  it("discards a late external-file focus check after replacement", async () => {
-    let resolveStat!: (stats: { mtime: string; size: number }) => void;
-    let deferStat = false;
+  it("discards a late focus join after relinking within the same activation", async () => {
+    let resolveJoin!: (inspection: DataInspection) => void;
+    let deferJoin = false;
     mockInvoke.mockImplementation((command: string) => {
       if (command === "list_stats_files") return Promise.resolve(mockFiles);
-      if (command === "stat_file") {
-        if (!deferStat) return Promise.resolve({ mtime: "1000", size: 1 });
+      if (command === "stat_file") return Promise.resolve({ mtime: "2000", size: 2 });
+      if (command === "execute_join") {
+        if (!deferJoin) return Promise.resolve({ ...mockInspection, externalHash: "ext123" });
         return new Promise((resolve) => {
-          resolveStat = resolve;
+          resolveJoin = resolve;
         });
       }
-      if (command === "execute_join") {
-        return Promise.resolve({ ...mockInspection, externalHash: "ext123" });
-      }
       if (command === "inspect_external_data") return Promise.resolve(mockExtInspection);
+      if (command === "accept_project_edit") return Promise.resolve(acceptedReply);
       return Promise.resolve([]);
     });
     Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
@@ -276,22 +279,33 @@ describe("Visualization setup flow integration", () => {
       },
     });
     useVisualizationStore.getState()._setLastExtMtime("1000");
-    activateProjectLease("same-id", "/tmp/test");
     renderWithMantine(<VisualizationPage />);
     await vi.waitFor(() => expect(useVisualizationStore.getState().inspection).not.toBeNull());
-    deferStat = true;
+    deferJoin = true;
     window.dispatchEvent(new Event("focus"));
-    await vi.waitFor(() => expect(resolveStat).toBeTypeOf("function"));
+    await vi.waitFor(() => expect(resolveJoin).toBeTypeOf("function"));
 
-    invalidateProjectLease();
-    activateProjectLease("same-id", "/tmp/replacement");
-    useVisualizationStore.getState().reset();
-    useProjectStore.getState().project!.uiState.dataVis = undefined;
-    resolveStat({ mtime: "2000", size: 2 });
-    await Promise.resolve();
+    const old = useProjectStore.getState().project!.uiState.dataVis!;
+    const source = { absolutePath: "/external/relinked.csv", fileHash: "ext123", sheetName: null };
+    acceptedReply = {
+      ...projectFixture("test-id", "Test Project", "/tmp/test", {
+        uiState: {
+          dataVis: { ...old, joinConfig: { ...old.joinConfig!, externalSource: source } },
+        },
+      }),
+      acceptedRevision: 1,
+    };
+    await act(async () => {
+      useVisualizationStore.getState().relinkMatchingExternalSource(source);
+      await useProjectStore.getState().flushEdits();
+    });
+    await act(async () => resolveJoin({ ...mockInspection, externalHash: "ext123", rowCount: 2 }));
 
-    expect(useVisualizationStore.getState()._lastExtMtime).toBeNull();
-    expect(acceptedVisualizationSettings().joinConfig).toBeNull();
+    expect(useVisualizationStore.getState()).toMatchObject({
+      _lastExtMtime: null,
+      externalSourceAvailability: { status: "available", savedPath: source.absolutePath },
+      inspection: { rowCount: mockInspection.rowCount },
+    });
   });
 
   it("renders the visualization page with stepper", async () => {
@@ -419,7 +433,7 @@ describe("Visualization setup flow integration", () => {
       if (cmd === "load_qcbf_data") return Promise.resolve(mockInspection);
       if (cmd === "execute_join") {
         expect(args.qcbfRelativePath).toBe("test.tsv");
-        expect(args.externalAbsolutePath).toBe("/tmp/external.csv");
+        expect(args.externalPath).toBe("/tmp/external.csv");
         return Promise.resolve(mockJoinedInspection);
       }
       if (cmd === "inspect_external_data") return Promise.resolve(mockExtInspection);
@@ -528,7 +542,7 @@ describe("Visualization setup flow integration", () => {
     Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
       qcbfSource: { relativePath: "test.tsv", fileHash: "abc123" },
       joinConfig: {
-        externalSource: { absolutePath: "/tmp/external.csv", fileHash: "ext123", sheetName: null },
+        externalSource: { relativePath: "./covariates.csv", fileHash: "ext123", sheetName: null },
         keys: [{ left: "participant_id", right: "SubjectID" }],
         dropRightOn: true,
         naTokens: ["", "NaN"],
@@ -560,13 +574,15 @@ describe("Visualization setup flow integration", () => {
     let statShouldFail = false;
     let executeJoinHash = "ext123";
 
-    mockInvoke.mockImplementation((cmd: string) => {
+    mockInvoke.mockImplementation((cmd: string, args) => {
       if (cmd === "list_stats_files") return Promise.resolve(mockFiles);
       if (cmd === "stat_file") {
+        expect(args).toEqual({ generation: 1, path: "./covariates.csv" });
         if (statShouldFail) return Promise.reject("File not found");
         return Promise.resolve({ mtime: statMtime, size: 123 });
       }
       if (cmd === "execute_join") {
+        expect(args).toMatchObject({ generation: 1, externalPath: "./covariates.csv" });
         return Promise.resolve({
           ...mockJoinedInspection,
           externalHash: executeJoinHash,
@@ -576,6 +592,7 @@ describe("Visualization setup flow integration", () => {
         return Promise.resolve(mockInspection);
       }
       if (cmd === "inspect_external_data") {
+        expect(args).toMatchObject({ generation: 1, path: "./covariates.csv" });
         return Promise.resolve(mockExtInspection);
       }
       return Promise.resolve([]);
@@ -606,6 +623,7 @@ describe("Visualization setup flow integration", () => {
     await vi.waitFor(() => {
       expect(useVisualizationStore.getState().externalSourceAvailability.status).toBe("changed");
     });
+    expect(useVisualizationStore.getState()._lastExtMtime).toBe("3000");
     expect(acceptedVisualizationSettings().joinConfig).not.toBeNull();
     expect(useVisualizationStore.getState().inspection).toEqual(mockInspection);
     expect(await screen.findByTestId("visualization-missing-source-warning")).toHaveTextContent(
@@ -613,29 +631,18 @@ describe("Visualization setup flow integration", () => {
     );
 
     // Scenario 4: Focus event when stat_file fails (file deleted)
-    Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
-      qcbfSource: { relativePath: "test.tsv", fileHash: "abc123" },
-      joinConfig: {
-        externalSource: { absolutePath: "/tmp/external.csv", fileHash: "ext123", sheetName: null },
-        keys: [{ left: "participant_id", right: "SubjectID" }],
-        dropRightOn: true,
-        naTokens: ["", "NaN"],
-        delimiter: ",",
-      },
-      stage: "selectData",
-    });
-    useVisualizationStore.setState({ inspection: mockInspection, _lastExtMtime: "3000" });
     statShouldFail = true;
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => {
       expect(useVisualizationStore.getState().externalSourceAvailability.status).toBe("missing");
     });
+    expect(useVisualizationStore.getState()._lastExtMtime).toBeNull();
     expect(acceptedVisualizationSettings().joinConfig).not.toBeNull();
     expect(useVisualizationStore.getState().inspection).toEqual(mockInspection);
     const errorBanner = await screen.findByTestId("visualization-missing-source-warning");
     expect(errorBanner).toHaveTextContent("missing");
     expect(screen.getByTestId("visualization-missing-source-path")).toHaveTextContent(
-      "/tmp/external.csv",
+      "./covariates.csv",
     );
   });
 });

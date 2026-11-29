@@ -7,4 +7,5 @@ pub mod path;
 pub mod scan;
 pub mod schema;
 pub mod sidecar;
+pub mod validation;
 pub mod vendor;

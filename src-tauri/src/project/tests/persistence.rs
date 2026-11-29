@@ -12,6 +12,54 @@ fn project_path() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[test]
+fn metadata_persistence_validates_estimates_and_context_without_requiring_complete_groups() {
+    use crate::project::{model::BidsMetadata, validation::validate_metadata};
+    use serde_json::json;
+
+    for value in [json!({}), json!({"M0Type": "Estimate"})] {
+        let metadata: BidsMetadata = serde_json::from_value(value).unwrap();
+        validate_metadata(&metadata).expect("sparse groups remain editable");
+    }
+    let value = json!({
+        "M0Type": "Estimate",
+        "M0Estimate": 1250.5,
+        "ASLContext": " control , label "
+    });
+    let metadata: BidsMetadata = serde_json::from_value(value.clone()).unwrap();
+    validate_metadata(&metadata).unwrap();
+    assert_eq!(serde_json::to_value(&metadata).unwrap(), value);
+    assert_eq!(metadata.M0Estimate, Some(1250.5));
+    assert!(!metadata.extensions.contains_key("M0Estimate"));
+
+    for value in [json!("1250"), json!(false), json!([1250]), json!({})] {
+        assert!(
+            serde_json::from_value::<BidsMetadata>(json!({"M0Estimate": value})).is_err(),
+            "estimates must be numeric"
+        );
+    }
+    for value in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        assert!(
+            validate_metadata(&BidsMetadata {
+                M0Estimate: Some(value),
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
+    for context in [
+        "",
+        "control,,label",
+        ",control,label",
+        "control,label,",
+        "control, ,label",
+    ] {
+        let metadata: BidsMetadata =
+            serde_json::from_value(json!({"ASLContext": context})).unwrap();
+        assert!(validate_metadata(&metadata).is_err(), "{context:?}");
+    }
+}
+
+#[test]
 fn creates_primary_without_backup() {
     let (_dir, project) = project_path();
 
@@ -38,7 +86,9 @@ fn replacement_keeps_previous_primary_as_backup() {
 #[test]
 fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     let (_dir, project) = project_path();
-    let original = br#"{
+    let legacy_source = project.with_file_name("external.csv");
+    fs::write(&legacy_source, "subject,site\n1,A\n").unwrap();
+    let original = r#"{
   "schemaVersion": 2,
   "projectMeta": {
     "id": "project-1",
@@ -49,6 +99,10 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     "dataSource": "dicom"
   },
   "uiState": {
+    "dataVis": {
+      "qcbfSource":{"relativePath":"qcbf.tsv","fileHash":"q"},"joinConfig":{"externalSource":{"absolutePath":"LEGACY_COVARIATES","fileHash":"same","sheetName":null},"keys":[{"left":"subject","right":"id"}],"dropRightOn":true,"naTokens":["NA"],"delimiter":","},
+      "columnTypes":{"group":"nominal"},"levelOrderings":{"group":["A","B"]},"identifiers":{"subject":"subject","session":"session","run":"run"},"axisAssignment":{"x":"group","y":"qcbf","colorBy":null},"connectBy":"subject","domainFilters":{"xMin":null,"xMax":null,"yMin":1,"yMax":2},"stage":"visualize","pointSize":14,"showRightAxis":true,"showSelectedPointIndicator":false,"showPinnedPointIndicator":true,"nvColormap":"hot"
+    },
     "processing": {"currentPhase":"completed","structural":{"completed":true,"lastRun":{"profileId":"old","exploreASLVersion":"1","matlabVersion":"2","guiVersion":"3","Mtime":12}},"asl":{"completed":true,"lastRun":{"profileId":"old","exploreASLVersion":"1","matlabVersion":"2","guiVersion":"3","Mtime":13}},"population":{"completed":true,"lastRun":{"profileId":"old","exploreASLVersion":"1","matlabVersion":"2","guiVersion":"3","Mtime":14}}},
     "manifest": {"reviewers": [{"id": "11111111-1111-4111-8111-111111111111", "label": "Reviewer 1", "createdAt": "2026-01-01T00:00:00Z"}, {"id": "33333333-3333-4333-8333-333333333333", "label": "Reviewer 2", "createdAt": "2026-01-01T00:00:00Z"}], "activeReviewerId": "11111111-1111-4111-8111-111111111111", "verdicts": {"11111111-1111-4111-8111-111111111111": {"sub-01_01": {"status": "pass", "reason": "motion", "notes": "Reviewed", "setAt": 1}}, "33333333-3333-4333-8333-333333333333": {}}, "resolvedVerdicts": {"sub-01_01": {"status": "fail", "reason": "coverage", "setAt": 2}}},
     "import": {"mostRecentConfig": {"sourceDataPath": ".", "pathPatterns": [], "tokenizerConfigs": {}, "bMatchDirectories": true, "modalityAliases": [], "sessionAliases": [], "runAliases": [], "subjectRenames": [], "metadataGroups": [{"id": "g", "label": "Group", "bidsParams": {"PostLabelingDelay": [1.8, 0], "BolusCutOffTechnique": "PICORE", "vendor": {"nested": [true, null, 3]}}}], "subjectRows": [], "selectedProfileId": "profile"}}
@@ -64,9 +118,11 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     "bRunLongReg": 1, "bRunDARTEL": 0, "WMHsegmAlg": "LPA", "bSegmentSPM12": 1, "bHammersCAT12": 0, "bFixResolution": true, "bLesionFilling": false, "bAutoACPC": true,
     "bAutomaticallyDetectFSL": true, "bAutomaticallyDetectVABY": false, "vendor": {"nested": [true,null,3]}
   }
-}"#;
+}"#
+    .replace("\"LEGACY_COVARIATES\"", &serde_json::to_string(&legacy_source).unwrap())
+    .into_bytes();
 
-    atomic_write_project_for_test(&project, original, false, None).expect("create project");
+    atomic_write_project_for_test(&project, &original, false, None).expect("create project");
     let state = crate::app::state::AppState::default();
     let inspection = crate::project::config::inspect_for_state(
         &state,
@@ -152,6 +208,14 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     assert!(reopened.data_par.motionCorrection.is_none());
     assert_eq!(reopened.ui_state.import, opened.document.ui_state.import);
     assert_eq!(
+        reopened.ui_state.data_vis,
+        opened.document.ui_state.data_vis
+    );
+    assert_eq!(
+        serde_json::to_value(&reopened.ui_state.data_vis).unwrap()["joinConfig"]["externalSource"],
+        serde_json::json!({"absolutePath": legacy_source, "fileHash": "same", "sheetName": null})
+    );
+    assert_eq!(
         reopened.ui_state.manifest,
         opened.document.ui_state.manifest
     );
@@ -177,13 +241,13 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         crate::project::config::snapshot_for_state(&state, opened.activation_generation).unwrap();
     assert_eq!(pending.accepted_revision, newer.accepted_revision);
     assert_eq!(pending.persisted_revision, saved.persisted_revision);
-    crate::project::config::save_for_state(&state, opened.activation_generation).unwrap();
     let candidate = crate::project::config::inspect_for_state(
         &state,
         project.to_string_lossy().into_owned(),
         vec![],
     )
     .unwrap();
+    crate::project::config::save_for_state(&state, opened.activation_generation).unwrap();
     let reopened =
         crate::project::config::activate_for_state(&state, candidate.candidate_id, false).unwrap();
     assert_ne!(reopened.activation_generation, opened.activation_generation);
@@ -262,26 +326,23 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         false,
     )
     .unwrap();
-    let persisted =
-        crate::project::validation::parse_document(&fs::read(&copy_path).unwrap()).unwrap();
-    assert_ne!(persisted.project_meta.id, reopened.document.project_meta.id);
-    assert_eq!(persisted.project_meta.id, copied.project_id);
-    let mut expected = reopened.document.clone();
-    expected.project_meta.id = copied.project_id;
-    assert_eq!(
-        persisted, expected,
-        "copy preserves every non-identity field"
-    );
-    assert_eq!(fs::read(&project).unwrap(), original_bytes);
+    assert_eq!(fs::read(&copy_path).unwrap(), original_bytes);
     assert_eq!(
         crate::project::config::snapshot_for_state(&state, reopened.activation_generation)
             .unwrap()
             .document,
         reopened.document,
-        "copy persistence precedes activation and retains A"
+        "copy consent alone does not replace A"
     );
     let activated =
         crate::project::config::activate_for_state(&state, copied.candidate_id, false).unwrap();
+    let persisted =
+        crate::project::validation::parse_document(&fs::read(&copy_path).unwrap()).unwrap();
+    assert_ne!(persisted.project_meta.id, reopened.document.project_meta.id);
+    let mut expected = reopened.document.clone();
+    expected.project_meta.id = persisted.project_meta.id.clone();
+    assert_eq!(persisted, expected, "copy preserves non-identity fields");
+    assert_eq!(fs::read(&project).unwrap(), original_bytes);
     assert_eq!(activated.document, persisted);
     assert_eq!(activated.accepted_revision, activated.persisted_revision);
     for (path, project_id, moved) in [
@@ -312,7 +373,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         );
         assert_eq!(inspected.duplicate_path, None);
     }
-    use crate::project::{config, model::*};
+    use crate::project::{config, model::*, validation::validate_review_target};
     let generation = activated.activation_generation;
     let mut expected = activated.document.clone();
     for (modules, normalized, workers) in [
@@ -366,10 +427,6 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
             "selection preserves every result and sibling section"
         );
     }
-    let visualization: VisualizationConfig = serde_json::from_value(serde_json::json!({
-        "qcbfSource":{"relativePath":"qcbf.tsv","fileHash":"q"}, "joinConfig":{"externalSource":{"absolutePath":copy.path().join("external.csv"),"fileHash":"same","sheetName":null},"keys":[{"left":"subject","right":"id"}],"dropRightOn":true,"naTokens":["NA"],"delimiter":","},
-        "columnTypes":{"group":"nominal"},"levelOrderings":{"group":["A","B"]},"identifiers":{"subject":"subject","session":"session","run":"run"},"axisAssignment":{"x":"group","y":"qcbf","colorBy":null},"connectBy":"subject","domainFilters":{"xMin":null,"xMax":null,"yMin":1,"yMax":2},"stage":"visualize","pointSize":14,"showRightAxis":true,"showSelectedPointIndicator":false,"showPinnedPointIndicator":true,"nvColormap":"hot"
-    })).unwrap();
     let mut values = expected.data_par.clone();
     values.Quality = Some(1_u8.try_into().unwrap());
     let visibility = AdvancedVisibility {
@@ -390,27 +447,29 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         .document,
         expected
     );
-    expected.ui_state.data_vis = Some(visualization.clone());
-    assert_eq!(
-        config::edit_for_state(
-            &state,
-            generation,
-            ProjectEdit::Visualization {
-                config: visualization
-            }
-        )
-        .unwrap()
-        .document,
-        expected
-    );
     for compatible in [true, false] {
+        let replacement = if compatible {
+            copy.path().join("replacement.csv")
+        } else {
+            project.with_file_name("replacement.csv")
+        };
+        fs::write(&replacement, "subject,site\n1,A\n").unwrap();
         let source = ExternalSource {
-            absolute_path: copy.path().join("replacement.csv").to_string_lossy().into(),
+            absolute_path: Some(replacement.to_string_lossy().into()),
+            relative_path: None,
             file_hash: if compatible { "same" } else { "changed" }.into(),
             sheet_name: None,
         };
         let vis = expected.ui_state.data_vis.as_mut().unwrap();
-        vis.join_config.as_mut().unwrap().external_source = source.clone();
+        let selected = &mut vis.join_config.as_mut().unwrap().external_source;
+        *selected = source.clone();
+        if compatible {
+            selected.absolute_path = None;
+            selected.relative_path = Some("./replacement.csv".into());
+        } else {
+            selected.absolute_path =
+                Some(replacement.canonicalize().unwrap().to_string_lossy().into());
+        }
         if !compatible {
             vis.join_config.as_mut().unwrap().keys.clear();
             vis.column_types = Some(Default::default());
@@ -460,6 +519,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         generation,
         ProjectEdit::Verdict {
             subject_session: "sub-01_01".into(),
+            run: None,
             reviewer_id: None,
             value: Some(value.clone()),
         },
@@ -482,6 +542,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         generation,
         ProjectEdit::Resolution {
             subject_session: "sub-01_01".into(),
+            run: None,
             value: Some(value),
         },
     )
@@ -491,6 +552,61 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         mtime
     );
     let edit = |edit| config::edit_for_state(&state, generation, edit).unwrap();
+    let prior = serde_json::to_value(&resolved.document.ui_state.manifest).unwrap();
+    assert!(prior.get("runVerdicts").is_none());
+    assert!(prior.get("pairReviews").is_none());
+    for (run, status) in [("1", "pass"), ("2", "fail")] {
+        for kind in ["verdict", "resolution"] {
+            edit(
+                serde_json::from_value(serde_json::json!({
+                    "kind": kind, "subjectSession": "sub-01_01", "run": run,
+                    "value": {"status": status, "reason": "motion", "notes": "run", "setAt": 999}
+                }))
+                .unwrap(),
+            );
+        }
+    }
+    config::save_for_state(&state, generation).unwrap();
+    let runs = crate::project::validation::parse_document(&fs::read(&copy_path).unwrap()).unwrap();
+    let mut invalid = serde_json::to_value(&runs).unwrap();
+    invalid["uiState"]["manifest"]["runVerdicts"][&id]["sub-01_01"]["2"]["reason"] =
+        serde_json::Value::Null;
+    assert!(
+        crate::project::validation::parse_document(&serde_json::to_vec(&invalid).unwrap()).is_err()
+    );
+    let mut manifest = serde_json::to_value(&runs.ui_state.manifest).unwrap();
+    let fields = manifest.as_object_mut().unwrap();
+    let originals = fields.remove("runVerdicts").unwrap();
+    let resolutions = fields.remove("resolvedRunVerdicts").unwrap();
+    assert_eq!(manifest, prior);
+    assert_eq!(
+        originals,
+        serde_json::json!({&id: {"sub-01_01": {
+            "1": {"status":"pass","reason":"motion","notes":"run","setAt":mtime},
+            "2": {"status":"fail","reason":"motion","notes":"run","setAt":mtime}
+        }}})
+    );
+    assert_eq!(resolutions, originals[&id]);
+    let clear: ProjectEdit = serde_json::from_value(serde_json::json!({
+        "kind": "verdict", "subjectSession": "sub-01_01", "run": "2", "value": null
+    }))
+    .unwrap();
+    let cleared = edit(clear.clone());
+    let mut expected = runs.ui_state.manifest;
+    expected
+        .run_verdicts
+        .get_mut(&id)
+        .unwrap()
+        .get_mut("sub-01_01")
+        .unwrap()
+        .remove("2");
+    expected
+        .resolved_run_verdicts
+        .get_mut("sub-01_01")
+        .unwrap()
+        .remove("2");
+    assert_eq!(cleared.document.ui_state.manifest, expected);
+    assert_eq!(edit(clear), cleared);
     let before = resolved;
     let appended = edit(ProjectEdit::AddReviewer);
     let manifest = &appended.document.ui_state.manifest;
@@ -502,6 +618,13 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         before.document.ui_state.manifest.verdicts[&id]
     );
     assert!(manifest.verdicts[&added.id].is_empty());
+    edit(
+        serde_json::from_value(serde_json::json!({
+            "kind": "verdict", "subjectSession": "sub-01_01", "run": "2", "reviewerId": added.id,
+            "value": {"status": "pass", "setAt": 999}
+        }))
+        .unwrap(),
+    );
     let second = manifest.reviewers[1].id.clone();
     let selected = edit(ProjectEdit::ActiveReviewer { id: second.clone() });
     let renamed = edit(ProjectEdit::RenameReviewer {
@@ -537,6 +660,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     };
     let targeted = edit(ProjectEdit::Verdict {
         subject_session: "sub-02_01".into(),
+        run: None,
         reviewer_id: Some(id.clone()),
         value: Some(pass.clone()),
     });
@@ -546,6 +670,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     );
     let active = edit(ProjectEdit::Verdict {
         subject_session: "sub-01_01".into(),
+        run: None,
         reviewer_id: None,
         value: Some(pass.clone()),
     });
@@ -556,34 +681,43 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     let mut fail = pass.clone();
     fail.status = VerdictStatus::Fail;
     fail.reason = None;
-    for edit in [
-        ProjectEdit::Verdict {
-            subject_session: "sub-01_01".into(),
-            reviewer_id: None,
-            value: Some(fail.clone()),
-        },
-        ProjectEdit::Resolution {
-            subject_session: "sub-01_01".into(),
-            value: Some(fail),
-        },
-        ProjectEdit::Verdict {
-            subject_session: "sub-01_01".into(),
-            reviewer_id: Some("unknown".into()),
-            value: Some(pass.clone()),
-        },
-    ] {
-        assert!(config::edit_for_state(&state, generation, edit).is_err());
-        assert_eq!(
-            config::snapshot_for_state(&state, generation).unwrap(),
-            active
-        );
+    assert!(validate_review_target("../visit", Some("1")).is_err());
+    assert!(validate_review_target("sub-01_01", Some("01")).is_err());
+    for run in [None, Some("2")] {
+        for edit in [
+            ProjectEdit::Verdict {
+                subject_session: "sub-01_01".into(),
+                run: run.map(str::to_owned),
+                reviewer_id: None,
+                value: Some(fail.clone()),
+            },
+            ProjectEdit::Resolution {
+                subject_session: "sub-01_01".into(),
+                run: run.map(str::to_owned),
+                value: Some(fail.clone()),
+            },
+            ProjectEdit::Verdict {
+                subject_session: "sub-01_01".into(),
+                run: run.map(str::to_owned),
+                reviewer_id: Some("unknown".into()),
+                value: Some(pass.clone()),
+            },
+        ] {
+            assert!(config::edit_for_state(&state, generation, edit).is_err());
+            assert_eq!(
+                config::snapshot_for_state(&state, generation).unwrap(),
+                active
+            );
+        }
     }
     edit(ProjectEdit::Resolution {
         subject_session: "sub-01_01".into(),
+        run: None,
         value: Some(pass.clone()),
     });
     let changed = edit(ProjectEdit::Verdict {
         subject_session: "sub-01_01".into(),
+        run: None,
         reviewer_id: Some(id.clone()),
         value: None,
     });
@@ -601,10 +735,13 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
     );
     edit(ProjectEdit::Resolution {
         subject_session: "sub-01_01".into(),
+        run: None,
         value: Some(pass),
     });
     let removed = edit(ProjectEdit::RemoveReviewer { id: second });
     assert_eq!(removed.document.ui_state.manifest.active_reviewer_id, id);
+    let adjudications = &removed.document.ui_state.manifest.resolved_run_verdicts;
+    assert!(!adjudications.is_empty());
     let sole = edit(ProjectEdit::RemoveReviewer {
         id: added.id.clone(),
     });
@@ -613,6 +750,9 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         vec![before.document.ui_state.manifest.reviewers[0].clone()]
     );
     assert!(sole.document.ui_state.manifest.resolved_verdicts.is_empty());
+    let sole_json = serde_json::to_value(&sole.document.ui_state.manifest).unwrap();
+    assert!(sole_json.get("resolvedRunVerdicts").is_none());
+    assert!(sole_json["runVerdicts"].get(&added.id).is_none());
     assert_eq!(sole.document.ui_state.manifest.verdicts.len(), 1);
     assert_eq!(edit(ProjectEdit::RemoveReviewer { id: id.clone() }), sole);
     for _ in 1..5 {
@@ -628,6 +768,127 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         crate::project::validation::parse_document(&fs::read(&copy_path).unwrap()).unwrap(),
         capped.document
     );
+    for visit in ["01", "02"] {
+        let perf = copy.path().join(format!("rawdata/sub-01/ses-{visit}/perf"));
+        fs::create_dir_all(&perf).unwrap();
+        fs::write(perf.join(format!("sub-01_ses-{visit}_run-1_asl.nii")), "").unwrap();
+    }
+    let mut pair_edit = serde_json::json!({
+        "kind": "pairReview", "reviewerId": id, "reaffirm": false, "review": {
+            "reference": {"subjectSession": "sub-01_01", "run": "1"},
+            "compared": {"subjectSession": "sub-01_02", "run": "1"},
+            "choice": "interpretable", "reason": "Shorter delay at visit 02",
+            "referenceCompletion": {"structural": null, "asl": null},
+            "comparedCompletion": {"structural": null, "asl": null}
+        }
+    });
+    let submitted: ProjectEdit = serde_json::from_value(pair_edit.clone())
+        .expect("pair-review edits are part of the native acceptance contract");
+    let accepted_pair = edit(submitted);
+    let record = accepted_pair.document.ui_state.manifest.pair_reviews[&id][0].clone();
+    let mut reversed = record.clone();
+    std::mem::swap(&mut reversed.reference, &mut reversed.compared);
+    reversed.choice = PairChoice::NeedsReview;
+    pair_edit["review"] = serde_json::to_value(&reversed).unwrap();
+    let changed = edit(serde_json::from_value(pair_edit.clone()).unwrap());
+    let saved_pair = &changed.document.ui_state.manifest.pair_reviews[&id];
+    assert_eq!(saved_pair.len(), 1);
+    assert_eq!(saved_pair[0].reference, record.reference);
+    assert_eq!(
+        edit(serde_json::from_value(pair_edit.clone()).unwrap()),
+        changed
+    );
+    reversed.reason = "Rewritten in reverse".into();
+    pair_edit["review"] = serde_json::to_value(&reversed).unwrap();
+    let rewritten = edit(serde_json::from_value(pair_edit.clone()).unwrap());
+    assert_eq!(
+        rewritten.document.ui_state.manifest.pair_reviews[&id][0].reference,
+        reversed.reference
+    );
+    for (name, seconds) in [
+        ("xASL_module_Structural_sub-01_01.log", 100),
+        ("xASL_module_ASL_sub-01_01_ASL_1.log", 200),
+        ("xASL_module_Structural_sub-01_02.log", 1000),
+        ("xASL_module_ASL_sub-01_02_ASL_1.log", 2000),
+    ] {
+        fs::write(log_dir.join(name), "complete").unwrap();
+        fs::File::open(log_dir.join(name))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+    use crate::project::pair_reviews::completion;
+    let current_reference = completion(copy.path(), &reversed.reference);
+    let current_compared = completion(copy.path(), &reversed.compared);
+    assert_eq!(
+        reversed.freshness(&reversed.reference, &current_reference, &current_compared),
+        PairReviewFreshness::Unverifiable
+    );
+    pair_edit["reaffirm"] = true.into();
+    let unseen = serde_json::from_value(pair_edit.clone()).unwrap();
+    assert!(config::edit_for_state(&state, generation, unseen).is_err());
+    reversed.reference_completion = current_reference;
+    reversed.compared_completion = current_compared;
+    pair_edit["review"] = serde_json::to_value(&reversed).unwrap();
+    edit(serde_json::from_value(pair_edit.clone()).unwrap());
+    let r = &reversed;
+    let freshness = r.freshness(
+        &r.reference,
+        &r.reference_completion,
+        &r.compared_completion,
+    );
+    assert_eq!(freshness, PairReviewFreshness::Current);
+    let mut other = pair_edit.clone();
+    let other_id = &capped.document.ui_state.manifest.reviewers[1].id;
+    other["reviewerId"] = other_id.clone().into();
+    other["reaffirm"] = false.into();
+    let reaffirmed = edit(serde_json::from_value(other).unwrap());
+    fs::File::open(log_dir.join("xASL_module_Structural_sub-01_01.log"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(300))
+        .unwrap();
+    let evidence = crate::visualization::pair_evidence::read_pair_evidence_impl(
+        &state,
+        generation,
+        reversed.reference.clone(),
+        reversed.compared.clone(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(evidence.review_freshness[&id], PairReviewFreshness::Stale);
+    assert_eq!(evidence.compared.completion.asl, Some(200_000));
+    let unseen = serde_json::from_value(pair_edit.clone()).unwrap();
+    assert!(config::edit_for_state(&state, generation, unseen).is_err());
+    fs::remove_file(log_dir.join("xASL_module_ASL_sub-01_02_ASL_1.log")).unwrap();
+    assert_eq!(
+        reversed.freshness(
+            &reversed.reference,
+            &completion(copy.path(), &reversed.reference),
+            &evidence.compared.completion
+        ),
+        PairReviewFreshness::Stale
+    );
+    config::save_for_state(&state, generation).unwrap();
+    fs::remove_dir_all(copy.path().join("rawdata")).unwrap();
+    let historical =
+        crate::project::validation::parse_document(&fs::read(&copy_path).unwrap()).unwrap();
+    assert_eq!(historical, reaffirmed.document);
+    let mut invalid = historical.clone();
+    let pairs = &mut invalid.ui_state.manifest.pair_reviews;
+    pairs.get_mut(&id).unwrap().push(record);
+    assert!(crate::project::validation::validate_document(&invalid).is_err());
+    pair_edit["reaffirm"] = false.into();
+    let absent = serde_json::from_value(pair_edit).unwrap();
+    assert!(config::edit_for_state(&state, generation, absent).is_err());
+    let removed = edit(ProjectEdit::RemoveReviewer { id: id.clone() });
+    let mut expected = historical;
+    expected.ui_state.manifest.pair_reviews.remove(&id);
+    expected.ui_state.manifest.reviewers.remove(0);
+    expected.ui_state.manifest.verdicts.remove(&id);
+    expected.ui_state.manifest.run_verdicts.remove(&id);
+    expected.ui_state.manifest.active_reviewer_id =
+        expected.ui_state.manifest.reviewers[0].id.clone();
+    assert_eq!(removed.document, expected);
 }
 
 #[test]
@@ -1064,6 +1325,15 @@ fn current_backup_inspection_requires_consent_and_preserves_recovery_bytes() {
         }
         let candidate = inspection.unwrap();
         assert_eq!(candidate.recovered_from_backup, recovered);
+        if !recovered {
+            let mut replacement = original.clone();
+            replacement.project_meta.id = "replacement".into();
+            fs::write(&path, config::serialize(&replacement).unwrap()).unwrap();
+            assert!(
+                config::activate_for_state(&state, candidate.candidate_id.clone(), false).is_err()
+            );
+            fs::write(&path, &bytes).unwrap();
+        }
         if recovered {
             let before = state
                 .project_config

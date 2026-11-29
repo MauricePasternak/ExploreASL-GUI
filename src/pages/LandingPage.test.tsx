@@ -328,15 +328,15 @@ describe("LandingPage", () => {
     },
   );
 
-  it("requires confirmation before opening a recovered backup and leaves it unwritten on decline", async () => {
+  it("opens a copy without recents and still requires backup consent", async () => {
     const confirmRecovery = vi.fn();
     const declineRecovery = vi.fn();
     useProjectStore.setState({
-      loadProject: vi.fn(async () => {
+      loadProject: vi.fn(async (_, options) => {
         useProjectStore.setState({
           recovery: {
             ...inspection,
-            copied: false,
+            copied: options?.copied ?? false,
             recoveredFromBackup: true,
             easlPath: "/tmp/recovery/project.easl",
             projectId: "recovered-project",
@@ -347,11 +347,14 @@ describe("LandingPage", () => {
       declineRecovery,
     });
     vi.mocked(open).mockResolvedValue("/tmp/recovery/project.easl");
+    vi.mocked(invoke).mockResolvedValue({ ...inspection, recoveredFromBackup: true });
 
     renderPage();
 
-    fireEvent.click(screen.getByTestId("landing-open-project-btn"));
+    fireEvent.click(screen.getByTestId("landing-open-project-more"));
+    fireEvent.click(await screen.findByTestId("landing-open-project-as-copy"));
     await waitFor(() => expect(screen.getByTestId("project-recovery-dialog")).toBeInTheDocument());
+    expect(useProjectStore.getState().recovery?.copied).toBe(true);
     expect(confirmRecovery).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("project-recovery-decline-btn"));
@@ -360,30 +363,49 @@ describe("LandingPage", () => {
   });
 
   it("opens a recovered backup only after explicit confirmation", async () => {
-    const confirmRecovery = vi.fn().mockResolvedValue(undefined);
+    const oldPath = "/old/project.easl";
+    const path = "/tmp/recovery/project.easl";
+    const projectId = "recovered-project";
+    const confirmRecovery = vi.fn(async () => {
+      useProjectStore.setState({ project: projectView(projectFixture(projectId, "Recovered")) });
+    });
+    useGlobalStore.setState((state) => ({
+      settings: { ...state.settings, recentProjects: [{ path: oldPath, projectId }] },
+    }));
     useProjectStore.setState({
-      loadProject: vi.fn(async () => {
+      loadProject: vi.fn(async (_, options) => {
         useProjectStore.setState({
           recovery: {
             ...inspection,
             copied: false,
             recoveredFromBackup: true,
-            easlPath: "/tmp/recovery/project.easl",
-            projectId: "recovered-project",
+            easlPath: path,
+            movedFrom: options?.inspection?.movedFrom ?? null,
+            projectId,
           },
         });
       }),
       confirmRecovery,
     });
-    vi.mocked(open).mockResolvedValue("/tmp/recovery/project.easl");
+    vi.mocked(open).mockResolvedValue(path);
+    vi.mocked(invoke).mockResolvedValue({
+      ...inspection,
+      recoveredFromBackup: true,
+      movedFrom: oldPath,
+    });
 
     renderPage();
 
     fireEvent.click(screen.getByTestId("landing-open-project-btn"));
     await screen.findByTestId("project-recovery-dialog");
+    expect(confirmRecovery).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("project-recovery-confirm-btn"));
 
-    await waitFor(() => expect(confirmRecovery).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(useGlobalStore.getState().settings.recentProjects).toEqual([
+        { path, projectId, name: "Recovered" },
+      ]),
+    );
   });
 
   it("shows WelcomeCard when no execution profiles are configured", () => {

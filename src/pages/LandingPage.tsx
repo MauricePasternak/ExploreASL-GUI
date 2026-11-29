@@ -195,7 +195,17 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
     prompt.resolve(choice);
   }
 
-  async function openProjectWithIdentity(path: string): Promise<boolean> {
+  function rememberOpenedProject(path: string, replacePath: string | null) {
+    const project = useProjectStore.getState().project;
+    if (project) {
+      if (replacePath)
+        replaceRecentProject(replacePath, path, project.projectMeta.id, project.projectMeta.name);
+      else addRecentProject(path, project.projectMeta.id, project.projectMeta.name);
+    }
+    return project;
+  }
+
+  async function openProjectWithIdentity(path: string, asCopy = false): Promise<boolean> {
     if (!useGlobalStore.getState().hasValidProfile())
       throw new Error("Cannot open a project without a valid execution profile.");
     const inspection = await inspectProject(path, recentProjects);
@@ -205,22 +215,20 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
         title: "Previous setup recovered",
         message: `Recovered ${inspection.setupRecovered} prior setup transaction(s).`,
       });
-    const resolution = await resolveProjectIdentity(path, inspection, chooseDuplicateIdentity);
+    const resolution = asCopy
+      ? { cancelled: false, copied: true, replacePath: null }
+      : await resolveProjectIdentity(path, inspection, chooseDuplicateIdentity);
     if (resolution.cancelled) return false;
-    await loadProject(path, { inspection, copied: resolution.copied });
+    await loadProject(path, {
+      // Keep only the accepted move through backup consent, not the initial
+      // duplicate suggestion (session restoration may not have asked).
+      inspection: inspection.recoveredFromBackup
+        ? { ...inspection, movedFrom: resolution.replacePath }
+        : inspection,
+      copied: resolution.copied,
+    });
     if (useProjectStore.getState().recovery?.easlPath === path) return false;
-    const openedProject = useProjectStore.getState().project;
-    if (openedProject) {
-      if (resolution.replacePath)
-        replaceRecentProject(
-          resolution.replacePath,
-          path,
-          openedProject.projectMeta.id,
-          openedProject.projectMeta.name,
-        );
-      else addRecentProject(path, openedProject.projectMeta.id, openedProject.projectMeta.name);
-    }
-    return openedProject !== null;
+    return rememberOpenedProject(path, resolution.replacePath) !== null;
   }
 
   async function handleNewProject(selectedPath?: string) {
@@ -500,7 +508,7 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
     await handleNewProject();
   }
 
-  async function handleOpenProject(selectedPath?: string) {
+  async function handleOpenProject(selectedPath?: string, asCopy = false) {
     setLoading(true);
     logAction("landing_open_project_start");
 
@@ -530,7 +538,7 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
         (await open({
           filters: [{ name: "ExploreASL Project", extensions: ["easl"] }],
           multiple: false,
-          title: "Open Project File",
+          title: asCopy ? "Open Project as a Copy" : "Open Project File",
           defaultPath,
         }));
 
@@ -540,7 +548,7 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
       }
 
       try {
-        if (!(await openProjectWithIdentity(selected))) return;
+        if (!(await openProjectWithIdentity(selected, asCopy))) return;
       } catch (error) {
         showErrorNotification({
           id: `project-open:${selected}`,
@@ -590,17 +598,17 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
   }
 
   async function handleConfirmRecovery() {
-    if (!recoveryPath) return;
+    if (!recovery) return;
+    const path = recovery.easlPath;
     setLoading(true);
     try {
       await confirmRecovery();
-      const project = useProjectStore.getState().project;
-      addRecentProject(recoveryPath, project?.projectMeta.id, project?.projectMeta.name);
+      const project = rememberOpenedProject(path, recovery.copied ? null : recovery.movedFrom);
       if (project)
         navigate(`/project/${project.projectMeta.id}/${project.projectMeta.currentPhase}`);
     } catch (error) {
       showErrorNotification({
-        id: `project-recovery:${recoveryPath}`,
+        id: `project-recovery:${path}`,
         title: "Recovery failed",
         message: "The project backup could not be opened.",
         details: projectErrorDetails(error),
@@ -738,6 +746,16 @@ export default function LandingPage({ onOpenSettings: onOpenSettingsProp }: Land
                                 >
                                   {action.manual}
                                 </Menu.Item>
+                                {action.id === "open" && (
+                                  <Menu.Item
+                                    leftSection={<IconFolderOpen size={17} aria-hidden="true" />}
+                                    disabled={projectActionsDisabled || loading}
+                                    onClick={() => void handleOpenProject(undefined, true)}
+                                    data-testid="landing-open-project-as-copy"
+                                  >
+                                    Open project as a copy…
+                                  </Menu.Item>
+                                )}
                               </Menu.Dropdown>
                             </Menu>
                           )}

@@ -109,10 +109,8 @@ pub(crate) fn validate_document(document: &ProjectDocument) -> Result<()> {
                 false,
             )?;
         }
-        if let Some(join) = &visualization.join_config
-            && !absolute_path(&join.external_source.absolute_path)
-        {
-            bail!("uiState.dataVis.joinConfig.externalSource.absolutePath must be absolute");
+        if let Some(join) = &visualization.join_config {
+            external_source_path(&join.external_source)?;
         }
     }
     validate_manifest(&document.ui_state.manifest)
@@ -147,7 +145,24 @@ pub(crate) fn absolute_path(path: &str) -> bool {
             && matches!(path.as_bytes()[2], b'/' | b'\\'))
 }
 
-fn stored_path(path: &str, field: &str, allow_absolute: bool) -> Result<()> {
+pub(crate) fn external_source_path(source: &ExternalSource) -> Result<&str> {
+    const FIELD: &str = "uiState.dataVis.joinConfig.externalSource";
+    match (&source.absolute_path, &source.relative_path) {
+        (Some(path), None) if absolute_path(path) => Ok(path),
+        (Some(_), None) => bail!("{FIELD}.absolutePath must be absolute"),
+        (None, Some(path)) if !path.is_empty() => {
+            stored_path(
+                path,
+                "uiState.dataVis.joinConfig.externalSource.relativePath",
+                false,
+            )?;
+            Ok(path)
+        }
+        _ => bail!("{FIELD} must specify exactly one nonempty path"),
+    }
+}
+
+pub(crate) fn stored_path(path: &str, field: &str, allow_absolute: bool) -> Result<()> {
     if absolute_path(path) {
         if !allow_absolute {
             bail!("{field} must be relative");
@@ -205,11 +220,7 @@ fn values(value: &NumberOrArray) -> &[f64] {
 
 pub(crate) fn validate_metadata(metadata: &BidsMetadata) -> Result<()> {
     if let Some(context) = &metadata.ASLContext {
-        let tokens = context
-            .split(',')
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .collect::<Vec<_>>();
+        let tokens = context.split(',').map(str::trim).collect::<Vec<_>>();
         if tokens.is_empty()
             || tokens
                 .iter()
@@ -217,6 +228,12 @@ pub(crate) fn validate_metadata(metadata: &BidsMetadata) -> Result<()> {
         {
             bail!("bidsParams.ASLContext must contain control, label, m0scan or deltam tokens");
         }
+    }
+    if metadata
+        .M0Estimate
+        .is_some_and(|value| !value.is_finite() || value <= 0.0)
+    {
+        bail!("bidsParams.M0Estimate must be a finite positive number");
     }
     if metadata.M0_GMScaleFactor.is_some_and(|value| value <= 0.0) {
         bail!("bidsParams.M0_GMScaleFactor must be positive");
@@ -277,6 +294,53 @@ fn validate_manifest(manifest: &ManifestConfig) -> Result<()> {
     }
     for (key, verdict) in &manifest.resolved_verdicts {
         validate_verdict(verdict, &format!("uiState.manifest.resolvedVerdicts.{key}"))?;
+    }
+    for (id, visits) in &manifest.run_verdicts {
+        if !ids.contains(id.as_str()) {
+            bail!("uiState.manifest.runVerdicts.{id} reviewer is not registered");
+        }
+        for (visit, runs) in visits {
+            for (run, verdict) in runs {
+                validate_review_target(visit, Some(run))?;
+                validate_verdict(
+                    verdict,
+                    &format!("uiState.manifest.runVerdicts.{id}.{visit}.{run}"),
+                )?;
+            }
+        }
+    }
+    for (visit, runs) in &manifest.resolved_run_verdicts {
+        for (run, verdict) in runs {
+            validate_review_target(visit, Some(run))?;
+            validate_verdict(
+                verdict,
+                &format!("uiState.manifest.resolvedRunVerdicts.{visit}.{run}"),
+            )?;
+        }
+    }
+    for (id, reviews) in &manifest.pair_reviews {
+        if !ids.contains(id.as_str()) {
+            bail!("uiState.manifest.pairReviews.{id} reviewer is not registered");
+        }
+        for (index, review) in reviews.iter().enumerate() {
+            super::pair_reviews::validate(review)?;
+            if reviews[..index]
+                .iter()
+                .any(|saved| saved.matches(&review.reference, &review.compared))
+            {
+                bail!("uiState.manifest.pairReviews.{id} contains a duplicate unordered pair");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_review_target(visit: &str, run: Option<&str>) -> Result<()> {
+    crate::import::validate_subject_components(&[visit.to_owned()])?;
+    if let Some(run) = run
+        && (run.parse::<u32>().is_err() || crate::processing::normalize_asl_run_id(run) != run)
+    {
+        bail!("Manifest run must be a canonical positive run ID");
     }
     Ok(())
 }

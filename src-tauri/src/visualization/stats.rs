@@ -7,13 +7,14 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use tauri::State;
 
 use super::data::{
     ActiveData, ColumnMetadata, ColumnSource, DataInspection, infer_type, is_missing_value,
 };
 use crate::error::{CommandError, IntoCommandResult};
+use crate::project::validation::stored_path;
 
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -96,12 +97,45 @@ pub fn load_qcbf_data_impl(
     relative_path: String,
     state: &crate::app::state::AppState,
 ) -> AnyResult<DataInspection> {
-    let stats_dir = project_root.join("derivatives/ExploreASL/Population/Stats");
-    let file_path = stats_dir.join(&relative_path);
+    let (inspection, rows) = read_qcbf_data(&project_root, &relative_path)?;
+    *state
+        .active_data
+        .lock()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))? = Some(ActiveData {
+        rows: rows.clone(),
+        qcbf_rows: rows,
+    });
+    Ok(inspection)
+}
 
-    let canonical = std::fs::canonicalize(&file_path).context("Path not found")?;
-    let canonical_stats = std::fs::canonicalize(&stats_dir)?;
-    if !canonical.starts_with(&canonical_stats) {
+pub(super) fn read_qcbf_data(
+    project_root: &Path,
+    relative_path: &str,
+) -> AnyResult<(DataInspection, Vec<HashMap<String, String>>)> {
+    stored_path(relative_path, "qCBF path", false)?;
+    let relative_path = Path::new(&relative_path);
+    if matches!(
+        relative_path.components().next(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    ) {
+        bail!("qCBF path must be relative");
+    }
+
+    let root = project_root
+        .canonicalize()
+        .context("Project root not found")?;
+    let stats = root
+        .join("derivatives/ExploreASL/Population/Stats")
+        .canonicalize()
+        .context("Path not found")?;
+    if stats == root || !stats.starts_with(&root) {
+        bail!("Statistics directory escapes project root");
+    }
+    let canonical = stats
+        .join(relative_path)
+        .canonicalize()
+        .context("Path not found")?;
+    if !canonical.starts_with(&stats) {
         bail!("Path traversal detected");
     }
 
@@ -317,22 +351,16 @@ pub fn load_qcbf_data_impl(
         rows.push(row);
     }
 
-    let active = ActiveData {
-        rows: rows.clone(),
-        qcbf_rows: rows,
-    };
-    *state
-        .active_data
-        .lock()
-        .map_err(|error| anyhow::anyhow!(error.to_string()))? = Some(active);
-
-    Ok(DataInspection {
-        columns,
-        row_count,
-        qcbf_row_count: row_count,
-        qcbf_hash,
-        external_hash: None,
-    })
+    Ok((
+        DataInspection {
+            columns,
+            row_count,
+            qcbf_row_count: row_count,
+            qcbf_hash,
+            external_hash: None,
+        },
+        rows,
+    ))
 }
 
 #[tauri::command]

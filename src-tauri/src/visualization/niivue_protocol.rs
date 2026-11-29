@@ -87,7 +87,18 @@ pub fn resolve_niivue_request(
     );
 
     let filename = match volume_type {
-        "qCBF" => {
+        "qCBF" | "BrainMaskProcessing" => {
+            if volume_type == "BrainMaskProcessing"
+                && (segments.len() != 3
+                    || segments[1..].iter().any(|segment| {
+                        segment.is_empty()
+                            || segment.contains(['/', '\\', '%'])
+                            || *segment == "."
+                            || *segment == ".."
+                    }))
+            {
+                return Err((http::StatusCode::BAD_REQUEST, b"Invalid mask run identity"));
+            }
             let r = match run {
                 Some(s) => {
                     let s_str = *s;
@@ -107,7 +118,10 @@ pub fn resolve_niivue_request(
                     ));
                 }
             };
-            format!("qCBF_{}_{}.nii", participant_id, r)
+            if volume_type == "BrainMaskProcessing" && r.is_empty() {
+                return Err((http::StatusCode::BAD_REQUEST, b"Missing mask run"));
+            }
+            format!("{}_{}_{}.nii", volume_type, participant_id, r)
         }
         "rT1" => {
             let identifier = participant_id
@@ -180,6 +194,16 @@ pub fn resolve_niivue_request(
             root_canonical
         );
         return Err((http::StatusCode::FORBIDDEN, b"Path traversal rejected"));
+    }
+    if volume_type == "BrainMaskProcessing" {
+        let population = std::fs::canonicalize(&pop_dir)
+            .map_err(|_| (http::StatusCode::NOT_FOUND, &b"Population unavailable"[..]))?;
+        if !population.starts_with(&root_canonical)
+            || population == root_canonical
+            || !file_path.starts_with(&population)
+        {
+            return Err((http::StatusCode::FORBIDDEN, b"Mask escapes Population"));
+        }
     }
 
     Ok((file_path, content_type))

@@ -400,3 +400,36 @@ Controls SHALL display logical worker progress and actionable errors without exp
 
 - **WHEN** the user has not confirmed the exact interrupted run
 - **THEN** Start and automatic terminal acknowledgement SHALL remain disabled while project viewing remains available
+
+### Requirement: Fresh staged Processing entry
+
+Processing configuration SHALL refresh the subject/session roster and historical status on every visit and when historical discovery resumes after an active run. It SHALL display the roster without waiting for log or report discovery, distinguish checking, verified empty, and failed reads, and offer retry after failure.
+
+#### Scenario: Returning after filesystem changes
+
+- **WHEN** the user returns to Processing after source files or derivatives changed
+- **THEN** the page SHALL replace the previous roster and historical status with fresh results
+- **AND** a previous roster from the same activation SHALL be display-only and marked as refreshing or unverified until replaced
+- **AND** a failed or superseded response SHALL NOT make the selection appear verified or enable Start
+
+#### Scenario: Discovery outlives its owner
+
+- **WHEN** an obsolete discovery response arrives after a newer refresh, visit, activation, or run begins
+- **THEN** it SHALL NOT publish results or alter native run outcomes
+
+### Requirement: Fresh preflight and completed-run confirmation
+
+In addition to existing admission and preflight checks, Start SHALL require successful roster and historical-status discovery for the current refresh. Optional log and report results SHALL NOT gate Start.
+
+#### Scenario: Selection is checked against the current visit
+
+- **WHEN** Start is evaluated or a reprocessing confirmation is submitted
+- **THEN** Start SHALL recheck readiness and selection after flushing edits
+- **AND** a confirmation SHALL NOT authorize a different selection or superseded evidence
+- **AND** selected sessions missing from a fresh roster SHALL be reported without silently changing saved selections
+
+#### Scenario: A selected ASL session has mixed run statuses
+
+- **WHEN** a selected session has both a completed and an incomplete ASL run and ASL is selected
+- **THEN** the UI SHALL require reprocessing confirmation regardless of the order of the status rows
+- **AND** Population and statuses marked outdated SHALL NOT, by themselves, trigger this warning

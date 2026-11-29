@@ -1,7 +1,4 @@
-use super::types::{
-    ProcessState, ProcessingLifecycle, ProcessingRun, ProcessingRunSnapshot,
-    ProcessingTerminalResult,
-};
+use super::types::{ProcessState, ProcessingRun, ProcessingRunSnapshot, ProcessingTerminalResult};
 use crate::app::state::AppState;
 use crate::error::{CommandError, IntoCommandResult};
 use std::path::PathBuf;
@@ -265,12 +262,11 @@ pub(crate) fn confirm_processing_workers_stopped_impl(
     state: &AppState,
     run_id: uuid::Uuid,
     revision: u64,
-) -> Result<ProcessingRunSnapshot, String> {
+) -> Result<ProcessingRunSnapshot, CommandError> {
     let _transition = lock_project_transition(state)?;
     let root = active_project_root(state)?;
-    let previous = super::record::records(&root)
-        .map_err(|e| e.to_string())?
-        .pop()
+    let backup_project_id = crate::project::config::active_backup_identity(state, &root)?;
+    let previous = super::record::current_for_project(&root, backup_project_id.as_deref())?
         .ok_or("No current processing run")?;
     if previous.run_id != run_id
         || previous.revision != revision
@@ -281,21 +277,37 @@ pub(crate) fn confirm_processing_workers_stopped_impl(
     // A missing journal is already-cleaned authority, not a reason to strand an
     // exact Interrupted record. Existing journals select the only allowed
     // mutation: rollback before commit, cleanup after commit.
-    if super::recovery::journal_exists(&previous).map_err(|e| e.to_string())? {
-        let mut transaction =
-            super::transaction::LaunchTransaction::reopen_confirmed(&root, &run_id.to_string())
-                .map_err(|e| e.to_string())?;
-        if previous.execution_committed {
-            if transaction.cleanup_pending() {
-                transaction.cleanup().map_err(|e| e.to_string())?;
-            }
-        } else if transaction.rollback_pending() {
-            transaction.rollback().map_err(|e| e.to_string())?;
+    let settle_journal = || -> anyhow::Result<bool> {
+        if !super::recovery::journal_exists(&previous)? {
+            return Ok(previous.execution_committed);
         }
-    }
+        let mut transaction =
+            super::transaction::LaunchTransaction::reopen_confirmed(&root, &run_id.to_string())?;
+        let committed = transaction.recover_execution_commit(previous.execution_committed)?;
+        if transaction.cleanup_pending() {
+            transaction.cleanup()?;
+        } else if transaction.rollback_pending() {
+            transaction.rollback()?;
+        }
+        Ok(committed)
+    };
+    let committed = match settle_journal() {
+        Ok(committed) => committed,
+        Err(error) if !previous.directory_matches(&root)? => {
+            return Err(CommandError::from_error(
+                &error,
+                "This copy could not be recovered safely. Exit the app, settle and acknowledge the run in the original project, then make a fresh copy.",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut next = previous.clone();
-    next.revision += 1;
-    next.lifecycle = ProcessingLifecycle::Interrupted;
+    next.rebind_directory_identity()?;
+    next.revision = next
+        .revision
+        .checked_add(1)
+        .ok_or("Processing revision exhausted")?;
+    next.execution_committed = committed;
     next.available_action = super::record::AvailableAction::Acknowledge;
     next.terminal_revision = Some(next.revision);
     next.terminal_summary = Some(super::record::ProcessingTerminalSummary {
@@ -305,7 +317,7 @@ pub(crate) fn confirm_processing_workers_stopped_impl(
         profile_id: next.request.execution_profile.id().into(),
         explore_asl_version: next.versions.as_ref().map(|v| v.explore_asl.clone()),
     });
-    super::record::persist(&next, Some(&previous)).map_err(|e| e.to_string())?;
+    super::record::persist_for_project(&next, Some(&previous), backup_project_id.as_deref())?;
     let mut processing = lock_processing_state(state)?;
     processing.current_run = Some(ProcessingRun::from_record(next));
     Ok(processing.current_run.as_ref().unwrap().snapshot())
@@ -317,7 +329,7 @@ pub fn confirm_processing_workers_stopped(
     run_id: uuid::Uuid,
     revision: u64,
 ) -> Result<ProcessingRunSnapshot, CommandError> {
-    confirm_processing_workers_stopped_impl(&state, run_id, revision).into_command_result()
+    confirm_processing_workers_stopped_impl(&state, run_id, revision)
 }
 
 pub(crate) fn acknowledge_locked(
@@ -368,11 +380,12 @@ pub(crate) fn get_active_run_impl(
     }) {
         return Ok(Some(run.snapshot()));
     }
-    Ok(super::record::records(&project_root)
+    let backup_project_id = crate::project::config::active_backup_identity(state, &project_root)
+        .map_err(|e| e.to_string())?;
+    let record = super::record::current_for_project(&project_root, backup_project_id.as_deref())
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|r| !r.acknowledged)
-        .map(|r| r.snapshot()))
+        .filter(|r| !r.acknowledged);
+    Ok(record.map(|r| r.snapshot()))
 }
 
 #[tauri::command]

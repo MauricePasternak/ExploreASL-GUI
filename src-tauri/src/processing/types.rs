@@ -248,6 +248,15 @@ pub struct SubjectInfo {
     #[serde(rename = "hasASL")]
     pub has_asl: bool,
     pub asl_runs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_files: Vec<SourceImage>,
+}
+
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceImage {
+    pub relative_filename: String,
+    pub asl_run: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, specta::Type)]

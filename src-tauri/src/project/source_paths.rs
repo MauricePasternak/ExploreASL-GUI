@@ -75,10 +75,18 @@ pub fn inspect_source_path_impl(
     project_root: &Path,
     source_path: &Path,
 ) -> AnyResult<SourcePathInspection> {
-    safe_relative_path(source_path)?;
     let canonical_project = project_root
         .canonicalize()
         .with_context(|| format!("Failed to resolve project root {}", project_root.display()))?;
+    inspect_source_path_in_root(&canonical_project, source_path)
+}
+
+/// The caller supplies the canonical root; do not rebase it through a replacement symlink.
+pub(crate) fn inspect_source_path_in_root(
+    canonical_project: &Path,
+    source_path: &Path,
+) -> AnyResult<SourcePathInspection> {
+    safe_relative_path(source_path)?;
     let candidate = if source_path.is_absolute() {
         source_path.to_path_buf()
     } else {
@@ -99,7 +107,7 @@ pub fn inspect_source_path_impl(
     let canonical_source = candidate
         .canonicalize()
         .with_context(|| format!("Failed to resolve source path {}", candidate.display()))?;
-    if !source_path.is_absolute() && !canonical_source.starts_with(&canonical_project) {
+    if !source_path.is_absolute() && !canonical_source.starts_with(canonical_project) {
         bail!("Project-relative source escapes its root through a symlink");
     }
     let is_directory = canonical_source.is_dir();
@@ -109,7 +117,7 @@ pub fn inspect_source_path_impl(
         fs::File::open(&canonical_source).is_ok()
     };
     let project_relative_path = canonical_source
-        .strip_prefix(&canonical_project)
+        .strip_prefix(canonical_project)
         .ok()
         .map(portable_relative_path);
     let ownership = if project_relative_path.is_some() {

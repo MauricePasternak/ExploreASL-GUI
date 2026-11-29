@@ -547,6 +547,9 @@ pub struct BidsMetadata {
     pub M0Type: Option<M0Type>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
+    pub M0Estimate: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
     pub M0_GMScaleFactor: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ASLContext: Option<String>,
@@ -701,7 +704,10 @@ pub struct QcbfSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExternalSource {
-    pub absolute_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absolute_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
     pub file_hash: String,
     pub sheet_name: Option<String>,
 }
@@ -874,6 +880,42 @@ pub struct Verdict {
     pub set_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PairChoice {
+    Interpretable,
+    NeedsReview,
+    NotComparable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunCompletion {
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub structural: Option<i64>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub asl: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PairReview {
+    pub reference: crate::visualization::pair_evidence::RunEndpoint,
+    pub compared: crate::visualization::pair_evidence::RunEndpoint,
+    pub choice: PairChoice,
+    pub reason: String,
+    pub reference_completion: RunCompletion,
+    pub compared_completion: RunCompletion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PairReviewFreshness {
+    Current,
+    Stale,
+    Unverifiable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManifestConfig {
@@ -883,6 +925,12 @@ pub struct ManifestConfig {
     pub verdicts: BTreeMap<String, BTreeMap<String, Verdict>>,
     #[serde(default)]
     pub resolved_verdicts: BTreeMap<String, Verdict>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_verdicts: BTreeMap<String, BTreeMap<String, BTreeMap<String, Verdict>>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_run_verdicts: BTreeMap<String, BTreeMap<String, Verdict>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pair_reviews: BTreeMap<String, Vec<PairReview>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -940,16 +988,32 @@ pub enum ProjectEdit {
     ActiveReviewer {
         id: String,
     },
+    PairReview {
+        #[serde(rename = "reviewerId")]
+        reviewer_id: String,
+        review: PairReview,
+        reaffirm: bool,
+    },
+    RemovePairReview {
+        #[serde(rename = "reviewerId")]
+        reviewer_id: String,
+        reference: crate::visualization::pair_evidence::RunEndpoint,
+        compared: crate::visualization::pair_evidence::RunEndpoint,
+    },
     Verdict {
         #[serde(rename = "subjectSession")]
         subject_session: String,
         #[serde(rename = "reviewerId")]
         reviewer_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
         value: Option<Verdict>,
     },
     Resolution {
         #[serde(rename = "subjectSession")]
         subject_session: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
         value: Option<Verdict>,
     },
     RelinkDicom {

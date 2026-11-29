@@ -151,3 +151,12 @@ The BIDS option SHALL explain that existing images are used without DICOM conver
 
 - **WHEN** a setup plan is presented with its technical disclosure collapsed
 - **THEN** warnings and conflicts SHALL remain visible, and expanding the keyboard-accessible disclosure SHALL reveal the canonical folder, project summary, every operation, exact text previews, preservation notice, and temporary-artifact disclosure
+
+### Requirement: Desktop remains responsive during BIDS detection
+
+The desktop UI SHALL remain responsive while the selected BIDS dataset is inspected.
+
+#### Scenario: Detection is in progress on a large dataset
+
+- **WHEN** a user selects a large BIDS dataset for detection
+- **THEN** the desktop SHALL continue to process UI events until the existing detection result is ready

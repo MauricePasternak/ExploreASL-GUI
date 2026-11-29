@@ -34,6 +34,11 @@ export function reconcileImportTerminal(
     !ownsTerminal(runId, lease)
   )
     return Promise.resolve();
+  const state = useImportStore.getState();
+  const qualifies =
+    useProjectStore.getState().project?.projectMeta.dataSource === "dicom" &&
+    ["completed", "failed", "cancelled", "interrupted"].includes(state.importPhase) &&
+    (state.importSummary?.succeeded ?? 0) > 0;
   // Register a thunk, not an already-started promise. Closing a project must
   // either drain this terminal save/acknowledgement or reject it before any
   // project mutation begins.
@@ -49,6 +54,7 @@ export function reconcileImportTerminal(
       if (ownsTerminal(runId, lease)) {
         useProjectStore.getState().acceptSnapshot(accepted);
         useImportStore.setState({ terminalRunId: null, ownershipGeneration: null });
+        return true;
       }
     } catch (error) {
       if (ownsTerminal(runId, lease)) {
@@ -59,7 +65,17 @@ export function reconcileImportTerminal(
       throw error;
     }
   };
-  return registerProjectTask(operation);
+  return registerProjectTask(operation).then((reconciled) => {
+    if (
+      reconciled &&
+      qualifies &&
+      isCurrentProjectLease(lease) &&
+      useImportStore.getState().terminalRunId === null &&
+      useImportStore.getState().activeRunId === null
+    ) {
+      void useImportStore.getState().runBidsValidation(runId);
+    }
+  });
 }
 
 /** Activation-level reconciliation. Components consume same coordinator but

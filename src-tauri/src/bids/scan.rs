@@ -24,6 +24,8 @@ pub struct BidsSession {
     pub has_m0: bool,
     #[serde(skip)]
     pub(super) has_m0_image: bool,
+    #[serde(skip)]
+    pub m0_files: Vec<String>,
     pub anat_files: Vec<String>,
 }
 
@@ -102,10 +104,10 @@ pub(super) fn parse_bids_structure_with_inventory(
             }
             let has_anat = !anat_files.is_empty();
 
-            let (asl_files, has_m0, has_m0_image) = if has_perf {
+            let (asl_files, has_m0, m0_files) = if has_perf {
                 scan_perf_dir(&perf_path, inventory)
             } else {
-                (Vec::new(), false, false)
+                (Vec::new(), false, Vec::new())
             };
 
             sessions.push(BidsSession {
@@ -120,7 +122,8 @@ pub(super) fn parse_bids_structure_with_inventory(
                 has_anat,
                 asl_files,
                 has_m0,
-                has_m0_image,
+                has_m0_image: !m0_files.is_empty(),
+                m0_files,
                 anat_files,
             });
         }
@@ -221,6 +224,12 @@ fn scan_anat_dir(anat_path: &Path, inventory: &mut Inventory) -> Vec<String> {
     }
     {
         for entry in &inventory.directory(anat_path).entries {
+            if !entry
+                .file_type
+                .is_some_and(|kind| kind.is_file() || (kind.is_symlink() && entry.path.is_file()))
+            {
+                continue;
+            }
             let name = entry.name.to_string_lossy().to_string();
             if is_anat_file(&name) {
                 anat_files.push(entry.path.to_string_lossy().to_string());
@@ -232,13 +241,19 @@ fn scan_anat_dir(anat_path: &Path, inventory: &mut Inventory) -> Vec<String> {
 }
 
 /// Scan a `perf/` directory for ASL images, M0, and structural files.
-fn scan_perf_dir(perf_path: &Path, inventory: &mut Inventory) -> (Vec<AslFile>, bool, bool) {
+fn scan_perf_dir(perf_path: &Path, inventory: &mut Inventory) -> (Vec<AslFile>, bool, Vec<String>) {
     let mut asl_files = Vec::new();
     let mut has_m0 = false;
-    let mut has_m0_image = false;
+    let mut m0_files = Vec::new();
 
     {
         for entry in &inventory.directory(perf_path).entries {
+            if !entry
+                .file_type
+                .is_some_and(|kind| kind.is_file() || (kind.is_symlink() && entry.path.is_file()))
+            {
+                continue;
+            }
             let name = entry.name.to_string_lossy().to_string();
             let path_str = entry.path.to_string_lossy().to_string();
 
@@ -250,12 +265,14 @@ fn scan_perf_dir(perf_path: &Path, inventory: &mut Inventory) -> (Vec<AslFile>, 
                 });
             } else if is_m0_file(&name) {
                 has_m0 = true;
-                has_m0_image |= name.ends_with(".nii") || name.ends_with(".nii.gz");
+                if name.ends_with(".nii") || name.ends_with(".nii.gz") {
+                    m0_files.push(path_str);
+                }
             }
         }
     }
 
-    (asl_files, has_m0, has_m0_image)
+    (asl_files, has_m0, m0_files)
 }
 
 #[cfg(test)]

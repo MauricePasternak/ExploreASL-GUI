@@ -87,13 +87,14 @@ pub(crate) fn set_active_project_locked(
     root_path: String,
     state: &crate::app::state::AppState,
 ) -> AnyResult<crate::import::relocation::RelocationRecoverySummary> {
-    set_active_project_with_config_locked(root_path, state, None)
+    set_active_project_with_config_locked(root_path, state, None, false)
 }
 
 pub(crate) fn set_active_project_with_config_locked(
     root_path: String,
     state: &crate::app::state::AppState,
     mut configuration: Option<crate::project::config::ActiveProjectConfig>,
+    separate_copy: bool,
 ) -> AnyResult<crate::import::relocation::RelocationRecoverySummary> {
     ensure_processing_runtime_released(state)?;
     let path = std::fs::canonicalize(&root_path)
@@ -101,10 +102,34 @@ pub(crate) fn set_active_project_with_config_locked(
         .context("Invalid project path")?;
     let ownership =
         crate::project::ownership::for_root(state, &path).map_err(anyhow::Error::msg)?;
-    crate::import::recover_processing_before_import(&path)?;
+    ownership.verify_root_identity()?;
+    if let Some(config) = &configuration {
+        config.ownership.verify_root_identity()?;
+        crate::project::config::verify_candidate_on_disk(
+            &path,
+            &config.document,
+            config.recovered_from_backup,
+        )?;
+        if let Err(error) = super::persistence::cleanup_current_owned(&config.ownership) {
+            log::warn!("Could not clean stale project candidates: {error}");
+        }
+    }
+    let candidate_project_id = configuration
+        .as_ref()
+        .map(|config| config.document.project_meta.id.as_str());
+    let record = crate::processing::recovery::recover(&path, candidate_project_id)?;
     // BIDS setup recovery is separate from import relocation. A pending setup
     // transaction must settle before this root is made observable as active.
-    crate::project::setup::recover_root_after_processing_recovery(&ownership)?;
+    let setup = crate::project::setup::recover_root_after_processing_recovery(&ownership)?;
+    if setup.recovered > 0
+        && let Some(config) = configuration.as_ref()
+    {
+        crate::project::config::verify_candidate_on_disk(
+            ownership.root(),
+            &config.document,
+            config.recovered_from_backup,
+        )?;
+    }
     // Recovery must finish before this candidate can become observable through
     // active-root IPC or frontend hydration.
     let recovery = crate::import::relocation::recover(&path)?;
@@ -121,13 +146,19 @@ pub(crate) fn set_active_project_with_config_locked(
     };
     let activation = (|| -> AnyResult<()> {
         crate::import::recover_import_run_after_processing_recovery(state, &path)?;
-        let record = crate::processing::record::records(&path)?.pop();
         lock_state(&state.processing_state, None)?.current_run = record
+            .as_ref()
             .filter(|r| !r.acknowledged)
+            .cloned()
             .map(crate::processing::ProcessingRun::from_record);
         if let Some(configuration) = &mut configuration {
             configuration.ownership = ownership.clone();
-            crate::project::config::reconcile_candidate_locked(state, configuration)?;
+            crate::project::config::reconcile_candidate_locked(
+                state,
+                configuration,
+                record.as_ref(),
+                separate_copy,
+            )?;
         }
         replace_active_project_state(state, Some(ownership.clone()), configuration)
     })();

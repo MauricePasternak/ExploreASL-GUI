@@ -42,6 +42,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1.0.104"
+bids-validator-rs = { git = "https://github.com/MauricePasternak/bids-validator-rs", rev = "21e177f2e7de556401ddd9a510b8df3bb19d3bf7" }
 thiserror = "2.0.21"
 tauri = { version = "2.12.5", features = ["image-png"] }
 tauri-plugin-opener = "2.7.2"

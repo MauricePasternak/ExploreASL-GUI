@@ -39,6 +39,7 @@ import { useImportStore } from "../../stores/importStore";
 import { useProjectStore } from "../../stores/projectStore";
 import BIDSIcon from "../BIDSIcon";
 import HeaderCard from "../common/HeaderCard";
+import BidsValidationPanel from "./BidsValidationPanel";
 import "./BIDSReviewPanel.css";
 
 /** Keys from bidsParams that are not displayed in the params table. */
@@ -402,6 +403,7 @@ export default function BIDSReviewPanel() {
         dataTestId="bids-review-header"
       />
       {renderContent()}
+      <BidsValidationPanel />
     </Stack>
   );
 

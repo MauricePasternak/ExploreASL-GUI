@@ -178,6 +178,14 @@ impl LaunchTransaction {
     pub(crate) fn cleanup_pending(&self) -> bool {
         self.journal.phase() == Phase::ExecutionCommitted
     }
+    pub(crate) fn recover_execution_commit(&self, recorded_commit: bool) -> Result<bool> {
+        let committed = self.cleanup_pending() || self.journal.phase() == Phase::Cleaned;
+        anyhow::ensure!(
+            !recorded_commit || committed,
+            "Processing record and launch journal disagree on execution commit"
+        );
+        Ok(committed)
+    }
     pub(crate) fn rollback(&mut self) -> Result<()> {
         if !self.started {
             return Ok(());

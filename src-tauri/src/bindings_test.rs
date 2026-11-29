@@ -20,6 +20,7 @@ impl LanguageExt for CheckRegistry {
             .map(|command| command.name())
             .collect();
         assert_eq!(names.len(), config.commands.len());
+        assert!(names.contains("validate_bids_dataset"));
         Ok(())
     }
 }

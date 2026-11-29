@@ -4,15 +4,22 @@ use crate::fs_safety::ProjectDirectory;
 use anyhow::{Context, Result};
 use std::path::Path;
 
-pub(crate) fn validate(root: &Path) -> Result<Option<ProcessingRecord>> {
-    let current = super::record::records(root)?.pop();
-    super::record::validate_archives(root)?;
+pub(crate) fn validate(
+    root: &Path,
+    accepted_project_id: Option<&str>,
+) -> Result<Option<ProcessingRecord>> {
+    let current = current_for_project(root, accepted_project_id)?;
+    validate_archives(root, current.as_ref())?;
     if let Some(record) = &current {
         // A copied unresolved record is readable only to publish Interrupted.
         // Its old journal identity cannot authorize automatic mutation.
-        if record.directory_matches(root)? && journal_exists(record)? {
-            LaunchTransaction::reopen(root, &record.run_id.to_string())?;
-        } else if record.directory_matches(root)? {
+        if journal_exists(record)? {
+            if record.directory_matches(root)? {
+                LaunchTransaction::reopen(root, &record.run_id.to_string())?;
+            } else {
+                super::journal::validate_copied(root, record.run_id)?;
+            }
+        } else {
             super::journal::compaction_state(root, record.run_id)?;
         }
     }
@@ -29,6 +36,9 @@ pub(crate) fn journal_exists(record: &ProcessingRecord) -> Result<bool> {
 }
 
 pub(crate) fn cleanup_archive(record: &ProcessingRecord) -> Result<()> {
+    if !record.directory_matches(&record.project_root)? {
+        return super::journal::compaction_state(&record.project_root, record.run_id);
+    }
     if !journal_exists(record)? {
         return Ok(());
     }
@@ -97,35 +107,55 @@ fn audit(record: &mut ProcessingRecord) -> Result<()> {
     Ok(())
 }
 
-/// Current in-process settlement or explicit confirmation authorizes this path.
-/// Before commit restore owned preparation; after commit preserve scientific
-/// artifacts and remove only proven GUI-owned residue.
-pub(crate) fn settle(root: &Path, recovering: bool) -> Result<Option<ProcessingRecord>> {
-    let Some(previous) = validate(root)? else {
+pub(crate) fn recover(
+    root: &Path,
+    accepted_project_id: Option<&str>,
+) -> Result<Option<ProcessingRecord>> {
+    let Some(previous) = validate(root, accepted_project_id)? else {
         return Ok(None);
     };
+    if previous.lifecycle.is_terminal() {
+        if previous.available_action != AvailableAction::ConfirmStopped
+            && !previous.directory_matches(root)?
+        {
+            // A terminal result can be copied before its source cleans up.
+            // Reconcile only proven settled evidence; don't adopt its journal.
+            super::journal::compaction_state(root, previous.run_id).context(
+                "Copied terminal processing record requires cleanup in the source project; use a verified settled copy"
+            )?;
+        }
+        return Ok(Some(previous));
+    }
+    let mut next = previous.clone();
+    // Preserve the old directory binding as well as the journal. Only exact
+    // stop confirmation can adopt either at a copied root.
+    next.set_lifecycle(ProcessingLifecycle::Interrupted)?;
+    next.available_action = AvailableAction::ConfirmStopped;
+    next.error = Some(ProcessingError { code: "interrupted".into(), message: "Processing ownership ended outside this native process. Confirm external workers stopped before cleanup.".into() });
+    next.terminal_revision = None;
+    next.terminal_summary = None;
+    persist_for_project(&next, Some(&previous), accepted_project_id)?;
+    Ok(Some(next))
+}
+
+/// Settle current in-process ownership. Restore preparation before commit;
+/// after commit preserve scientific artifacts and remove only owned residue.
+pub(crate) fn settle(root: &Path) -> Result<Option<ProcessingRecord>> {
+    let Some(previous) = validate(root, None)? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        previous.directory_matches(root)?,
+        "Copied processing authority requires external-stop confirmation"
+    );
     if previous.lifecycle.is_terminal() {
         return Ok(Some(previous));
     }
     let mut next = previous.clone();
-    // No current owner after activation: preserve every artifact until the
-    // user has checked external work and confirms this exact run.
-    if recovering {
-        next.rebind_directory_identity()?;
-        next.lifecycle = ProcessingLifecycle::Interrupted;
-        next.revision += 1;
-        next.available_action = AvailableAction::ConfirmStopped;
-        next.error = Some(ProcessingError { code: "interrupted".into(), message: "Processing ownership ended outside this native process. Confirm external workers stopped before cleanup.".into() });
-        next.terminal_revision = None;
-        next.terminal_summary = None;
-        super::record::persist(&next, Some(&previous))?;
-        return Ok(Some(next));
-    }
     if journal_exists(&next)? {
         let mut transaction = LaunchTransaction::reopen(root, &next.run_id.to_string())?;
-        if transaction.cleanup_pending() {
-            next.execution_committed = true;
-        }
+        next.execution_committed =
+            transaction.recover_execution_commit(next.execution_committed)?;
         if transaction.rollback_pending() {
             transaction.rollback()?;
         }

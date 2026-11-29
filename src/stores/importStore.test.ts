@@ -9,10 +9,15 @@ import {
   resetProjectLifecycleForTests,
 } from "../lib/projectLifecycle";
 import { useGlobalStore } from "./globalStore";
-import { acceptedImportSettings, useImportStore } from "./importStore";
+import {
+  acceptedImportSettings,
+  bidsValidationDisabledReason,
+  useImportStore,
+} from "./importStore";
 import { useProjectStore } from "./projectStore";
 import { projectFixture } from "../test/projectFixtures";
 import { invoke } from "@tauri-apps/api/core";
+import { commands } from "../lib/ipc";
 import type { SidecarGroup_Serialize } from "../generated/bindings";
 
 const MATLAB_PROFILE: ExecutionProfile = {
@@ -75,9 +80,100 @@ beforeEach(() => {
 
 // Reset store state between tests
 afterEach(() => {
+  vi.restoreAllMocks();
   useImportStore.getState().resetImport();
   useProjectStore.getState().cancelAutosave();
   resetProjectLifecycleForTests();
+});
+
+describe("advisory BIDS validation", () => {
+  it("deduplicates admitted work and reruns without scanning or changing accepted metadata", async () => {
+    const report = {
+      issues: { issues: [], codeMessages: {} },
+      datasetTarget: ".",
+      errorCount: 1,
+      warningCount: 0,
+      validatorRevision: "rev",
+      validatorVersion: "1",
+      schemaVersion: "1",
+      bidsVersion: "1",
+    };
+    let finish!: (value: { status: "ok"; data: typeof report }) => void;
+    const validate = vi.spyOn(commands, "validateBidsDataset").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const project = useProjectStore.getState().project;
+    useImportStore.setState({ importPhase: "finalizing" });
+    expect(bidsValidationDisabledReason()).toContain("modifying");
+    await useImportStore.getState().runBidsValidation();
+    expect(validate).not.toHaveBeenCalled();
+    useImportStore.setState({ importPhase: "idle" });
+    const first = useImportStore.getState().runBidsValidation();
+    const duplicate = useImportStore.getState().runBidsValidation();
+    expect(validate).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(validate).toHaveBeenCalledOnce());
+    finish({ status: "ok", data: report });
+    await Promise.all([first, duplicate]);
+    expect(useImportStore.getState().bidsValidation).toMatchObject({
+      status: "complete",
+      report,
+      error: null,
+    });
+    validate.mockResolvedValue({ status: "ok", data: report });
+    await useImportStore.getState().runBidsValidation();
+    expect(validate).toHaveBeenCalledTimes(2);
+    expect(useProjectStore.getState().project).toBe(project);
+    expect(invoke).not.toHaveBeenCalled();
+    useImportStore.getState().bindImportRunSnapshot(nativeSnapshot("preparing"));
+    expect(useImportStore.getState().bidsValidation).toMatchObject({
+      status: "idle",
+      report: null,
+    });
+  });
+
+  it.each(["success", "failure"] as const)(
+    "discards obsolete %s after activation replacement",
+    async (outcome) => {
+      let finish!: () => void;
+      vi.spyOn(commands, "validateBidsDataset").mockImplementation(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () =>
+              outcome === "success"
+                ? resolve({ status: "ok", data: {} as never })
+                : reject(new Error("old"));
+          }),
+      );
+      const pending = useImportStore.getState().runBidsValidation();
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      activateProjectLease("project-1", "/project");
+      const before = useImportStore.getState().bidsValidation;
+      finish();
+      await pending;
+      expect(useImportStore.getState().bidsValidation).toBe(before);
+    },
+  );
+
+  it("invalidates pending delivery on a new reservation", async () => {
+    let finish!: () => void;
+    vi.spyOn(commands, "validateBidsDataset").mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          finish = () => reject(new Error("obsolete"));
+        }),
+    );
+    const pending = useImportStore.getState().runBidsValidation();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    useImportStore.getState().bindImportRunSnapshot(nativeSnapshot("preparing"));
+    const before = useImportStore.getState().bidsValidation;
+    finish();
+    await pending;
+    expect(useImportStore.getState().bidsValidation).toBe(before);
+    expect(before).toMatchObject({ status: "idle", report: null, error: null });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -438,6 +534,7 @@ describe("importStore reset", () => {
     expect(state.importPhase).toBe("idle");
     expect(state.importCompleted).toBe(false);
     expect(state.importLog).toEqual([]);
+    expect(state.bidsValidation).toEqual(useImportStore.getInitialState().bidsValidation);
   });
 });
 
@@ -721,6 +818,11 @@ describe("importStore BIDS review slice", () => {
   });
 
   it("startBidsScan sets scanError and clears detectedGroups on failure", async () => {
+    useProjectStore.getState().project!.projectMeta.dataSource = "bids";
+    const validate = vi.spyOn(commands, "validateBidsDataset").mockResolvedValue({
+      status: "error",
+      error: { message: "Validation could not complete", details: "Check access." },
+    });
     const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockRejectedValueOnce(new Error("permission denied"));
 
@@ -731,6 +833,8 @@ describe("importStore BIDS review slice", () => {
     expect(state.bidsReview.scanError).toBe("permission denied");
     expect(state.bidsReview.detectedGroups).toEqual([]);
     expect(state.bidsReview.skippedSubjects).toEqual([]);
+    await vi.waitFor(() => expect(validate).toHaveBeenCalledOnce());
+    expect(useImportStore.getState().bidsValidation.error?.details).toBe("Check access.");
   });
 
   it("ignores an older scan success after a newer scan completes", async () => {
@@ -783,6 +887,11 @@ describe("importStore BIDS review slice", () => {
   });
 
   it("retryBidsScan clears scanError and re-invokes scan_bids_sidecars", async () => {
+    useProjectStore.getState().project!.projectMeta.dataSource = "bids";
+    const validate = vi.spyOn(commands, "validateBidsDataset").mockResolvedValue({
+      status: "error",
+      error: { message: "Validation could not complete", details: "" },
+    });
     const { invoke } = await import("@tauri-apps/api/core");
 
     // First call fails
@@ -804,6 +913,7 @@ describe("importStore BIDS review slice", () => {
     expect(invoke).toHaveBeenCalledWith("scan_bids_sidecars", {
       rootPath: "/tmp/retry-root",
     });
+    await vi.waitFor(() => expect(validate).toHaveBeenCalledTimes(2));
   });
 
   it("rescanConfirmedBidsProject failure only updates session scan error state", async () => {

@@ -205,6 +205,24 @@ pub(super) fn load_effective_json(
     Ok(Value::Object(effective))
 }
 
+/// Read image-owned evidence without fingerprint normalization or group projection.
+/// Callers retain their project lease and supply the canonical selected BIDS root.
+pub(crate) fn read_image_metadata(root: &Path, image: &Path) -> AnyResult<(Value, Vec<PathBuf>)> {
+    anyhow::ensure!(
+        image.canonicalize()?.starts_with(root),
+        "ASL image escapes BIDS root"
+    );
+    let sources = discover_metadata(root, image, &mut super::inventory::Inventory::default())?;
+    for path in &sources.json_paths {
+        anyhow::ensure!(
+            path.canonicalize()?.starts_with(root),
+            "ASL metadata escapes BIDS root"
+        );
+    }
+    let value = load_effective_json(&sources, &mut ParseCache::default())?;
+    Ok((value, sources.json_paths))
+}
+
 /// Source outcomes are reused, never merged acquisitions or validation results.
 #[derive(Default)]
 pub(super) struct ParseCache {

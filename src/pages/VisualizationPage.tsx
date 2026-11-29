@@ -1,7 +1,6 @@
 import { Alert, Button, Code, Group, Stack, Stepper, Text } from "@mantine/core";
 import { IconAlertCircle, IconChartDots } from "@tabler/icons-react";
 import { commands, unwrap } from "../lib/ipc";
-import type { FileStats } from "../generated/bindings";
 import { useEffect, useState } from "react";
 import HeaderCard from "../components/common/HeaderCard";
 
@@ -11,7 +10,11 @@ import LevelOrdering from "../components/visualization/LevelOrdering";
 import VisualizeStep from "../components/visualization/VisualizeStep";
 import { useProjectStore } from "../stores/projectStore";
 import { useVisualizationStore } from "../stores/visualizationStore";
-import { visualizationSettings, acceptedVisualizationSettings } from "../stores/visualizationStore";
+import {
+  acceptedVisualizationSettings,
+  externalSourcePath,
+  visualizationSettings,
+} from "../stores/visualizationStore";
 import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
 import "../components/visualization/Visualization.css";
 
@@ -65,59 +68,32 @@ export default function VisualizationPage() {
       await scanStats();
       if (!isCurrent()) return;
 
-      const { joinConfig, qcbfSource } = acceptedVisualizationSettings();
       const currentProject = useProjectStore.getState().project;
+      const { joinConfig, qcbfSource } = visualizationSettings(currentProject);
       if (!joinConfig || !qcbfSource || !currentProject) return;
-
-      const loadQcbfOnly = async () => {
-        const result = await unwrap(
-          commands.loadQcbfData(currentProject.projectMeta.rootPath, qcbfSource.relativePath),
-        );
-        if (!isCurrent()) return null;
-        if (result.qcbfHash !== qcbfSource.fileHash) {
-          useVisualizationStore.getState().invalidateContract();
-          setInvalidationBanner("Data file has changed. Please reconfigure.");
-          return null;
-        }
-        useVisualizationStore.getState().setInspection(result);
-        return result;
+      const contract = JSON.stringify([qcbfSource, joinConfig]);
+      const isCurrentContract = () => {
+        if (!isCurrent()) return false;
+        const current = useProjectStore.getState().project;
+        if (current?.activationGeneration !== currentProject.activationGeneration) return false;
+        const { qcbfSource, joinConfig } = visualizationSettings(current);
+        return JSON.stringify([qcbfSource, joinConfig]) === contract;
       };
-
-      // Step 1: Stat external file mtime (cheap, no full read)
-      let stats: FileStats;
+      const externalPath = externalSourcePath(joinConfig.externalSource);
+      const store = useVisualizationStore.getState();
+      let status: "missing" | "unreadable" | "changed" = "missing";
       try {
-        stats = await unwrap(commands.statFile(joinConfig.externalSource.absolutePath));
-        if (!isCurrent()) return;
-      } catch {
-        if (!isCurrent()) return;
-        useVisualizationStore.getState().setExternalSourceAvailability({
-          status: "missing",
-          savedPath: joinConfig.externalSource.absolutePath,
-          message:
-            "The saved external visualization file is missing. Relink it to restore joined data.",
-        });
-        try {
-          await loadQcbfOnly();
-        } catch {
-          if (!isCurrent()) return;
-          useVisualizationStore.getState().invalidateContract();
-          setInvalidationBanner(`File '${qcbfSource.relativePath}' no longer exists.`);
-        }
-        return;
-      }
-
-      // Step 2: Compare mtime — skip if unchanged
-      const lastMtime = useVisualizationStore.getState()._lastExtMtime;
-      if (lastMtime && stats.mtime === lastMtime) return;
-      useVisualizationStore.getState()._setLastExtMtime(stats.mtime);
-
-      // Step 3: mtime changed — re-run execute_join to get fresh hash
-      try {
+        const { mtime } = await unwrap(
+          commands.statFile(currentProject.activationGeneration, externalPath),
+        );
+        if (!isCurrentContract()) return;
+        if (mtime && mtime === useVisualizationStore.getState()._lastExtMtime) return;
+        status = "unreadable";
         const result = await unwrap(
           commands.executeJoin(
-            currentProject.projectMeta.rootPath,
+            currentProject.activationGeneration,
             qcbfSource.relativePath,
-            joinConfig.externalSource.absolutePath,
+            externalPath,
             joinConfig.keys,
             joinConfig.dropRightOn,
             joinConfig.naTokens,
@@ -125,40 +101,50 @@ export default function VisualizationPage() {
             joinConfig.delimiter === "auto" ? null : joinConfig.delimiter,
           ),
         );
-        if (!isCurrent()) return;
-
-        // Step 4: Compare external hash
-        if (result.externalHash !== joinConfig.externalSource.fileHash) {
-          useVisualizationStore.getState().setExternalSourceAvailability({
-            status: "changed",
-            savedPath: joinConfig.externalSource.absolutePath,
-            message:
-              "External data content changed. Relink and confirm before resetting dependent visualization setup.",
-          });
-          await loadQcbfOnly();
-        } else {
-          useVisualizationStore.getState().setExternalSourceAvailability({
+        if (!isCurrentContract()) return;
+        if (result.qcbfHash !== qcbfSource.fileHash) {
+          store.invalidateContract();
+          setInvalidationBanner("Data file has changed. Please reconfigure.");
+          return;
+        }
+        store._setLastExtMtime(mtime || null);
+        if (result.externalHash === joinConfig.externalSource.fileHash) {
+          store.setExternalSourceAvailability({
             status: "available",
-            savedPath: joinConfig.externalSource.absolutePath,
+            savedPath: externalPath,
             message: null,
           });
-          useVisualizationStore.getState().setInspection(result);
+          store.setInspection(result);
+          return;
+        }
+        status = "changed";
+      } catch {
+        // The last attempted operation determines the warning.
+      }
+      if (!isCurrentContract()) return;
+      store.setExternalSourceAvailability({
+        status,
+        savedPath: externalPath,
+        message:
+          status === "changed"
+            ? "External data content changed. Relink and confirm before resetting dependent visualization setup."
+            : `The saved external visualization file is ${status}. Relink it to restore joined data.`,
+      });
+      try {
+        const result = await unwrap(
+          commands.loadQcbfData(currentProject.projectMeta.rootPath, qcbfSource.relativePath),
+        );
+        if (!isCurrentContract()) return;
+        if (result.qcbfHash === qcbfSource.fileHash) {
+          store.setInspection(result);
+        } else {
+          store.invalidateContract();
+          setInvalidationBanner("Data file has changed. Please reconfigure.");
         }
       } catch {
-        if (!isCurrent()) return;
-        useVisualizationStore.getState().setExternalSourceAvailability({
-          status: "unreadable",
-          savedPath: joinConfig.externalSource.absolutePath,
-          message:
-            "The saved external visualization file is unreadable. Relink it to restore joined data.",
-        });
-        try {
-          await loadQcbfOnly();
-        } catch {
-          if (!isCurrent()) return;
-          useVisualizationStore.getState().invalidateContract();
-          setInvalidationBanner(`File '${qcbfSource.relativePath}' no longer exists.`);
-        }
+        if (!isCurrentContract()) return;
+        store.invalidateContract();
+        setInvalidationBanner(`File '${qcbfSource.relativePath}' no longer exists.`);
       }
     };
 
@@ -175,13 +161,14 @@ export default function VisualizationPage() {
       if (!currentProject || !qcbfSource) return;
 
       if (joinConfig) {
+        const externalPath = externalSourcePath(joinConfig.externalSource);
         // Join-active path: call execute_join
         try {
           const result = await unwrap(
             commands.executeJoin(
-              currentProject.projectMeta.rootPath,
+              currentProject.activationGeneration,
               qcbfSource.relativePath,
-              joinConfig.externalSource.absolutePath,
+              externalPath,
               joinConfig.keys,
               joinConfig.dropRightOn,
               joinConfig.naTokens,
@@ -198,7 +185,7 @@ export default function VisualizationPage() {
           if (result.externalHash !== joinConfig.externalSource.fileHash) {
             useVisualizationStore.getState().setExternalSourceAvailability({
               status: "changed",
-              savedPath: joinConfig.externalSource.absolutePath,
+              savedPath: externalPath,
               message:
                 "External data content changed. Relink and confirm before resetting dependent visualization setup.",
             });
@@ -211,7 +198,7 @@ export default function VisualizationPage() {
           }
           useVisualizationStore.getState().setExternalSourceAvailability({
             status: "available",
-            savedPath: joinConfig.externalSource.absolutePath,
+            savedPath: externalPath,
             message: null,
           });
           useVisualizationStore.getState().setInspection(result);
@@ -230,7 +217,7 @@ export default function VisualizationPage() {
             useVisualizationStore.getState().setInspection(qcbfOnly);
             useVisualizationStore.getState().setExternalSourceAvailability({
               status: "unreadable",
-              savedPath: joinConfig.externalSource.absolutePath,
+              savedPath: externalPath,
               message:
                 "The saved external visualization file is missing or unreadable. Relink it to restore joined data.",
             });
@@ -280,9 +267,9 @@ export default function VisualizationPage() {
       try {
         const result = await unwrap(
           commands.executeJoin(
-            project.projectMeta.rootPath,
+            project.activationGeneration,
             qcbfSource.relativePath,
-            joinConfig.externalSource.absolutePath,
+            externalSourcePath(joinConfig.externalSource),
             joinConfig.keys,
             joinConfig.dropRightOn,
             joinConfig.naTokens,

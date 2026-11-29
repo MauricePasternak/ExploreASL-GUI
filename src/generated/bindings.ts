@@ -145,7 +145,7 @@ export const commands = {
       __TAURI_INVOKE("read_import_status", { generation }),
     ),
   listSubjects: (projectRoot: string, dataSource: string | null) =>
-    typedError<SubjectInfo[], CommandError>(
+    typedError<SubjectInfo_Serialize[], CommandError>(
       __TAURI_INVOKE("list_subjects", { projectRoot, dataSource }),
     ),
   readLockStatus: (projectRoot: string) =>
@@ -211,18 +211,32 @@ export const commands = {
     typedError<DataInspection_Serialize, CommandError>(
       __TAURI_INVOKE("load_qcbf_data", { projectRoot, relativePath }),
     ),
+  readPairEvidence: (
+    generation: number,
+    reference: RunEndpoint,
+    compared: RunEndpoint,
+    measurementSource: string | null,
+  ) =>
+    typedError<PairEvidence_Serialize, CommandError>(
+      __TAURI_INVOKE("read_pair_evidence", { generation, reference, compared, measurementSource }),
+    ),
   readDataColumns: (projectRoot: string, columnNames: string[]) =>
     typedError<{ [key in string]: string }[], CommandError>(
       __TAURI_INVOKE("read_data_columns", { projectRoot, columnNames }),
     ),
-  inspectExternalData: (absolutePath: string, sheetName: string | null, delimiter: string | null) =>
+  inspectExternalData: (
+    generation: number,
+    path: string,
+    sheetName: string | null,
+    delimiter: string | null,
+  ) =>
     typedError<ExternalDataInspection_Serialize, CommandError>(
-      __TAURI_INVOKE("inspect_external_data", { absolutePath, sheetName, delimiter }),
+      __TAURI_INVOKE("inspect_external_data", { generation, path, sheetName, delimiter }),
     ),
   executeJoin: (
-    projectRoot: string,
+    generation: number,
     qcbfRelativePath: string,
-    externalAbsolutePath: string,
+    externalPath: string,
     keys: JoinKeyPair[],
     dropRightOn: boolean,
     naTokens: string[],
@@ -231,9 +245,9 @@ export const commands = {
   ) =>
     typedError<DataInspection_Serialize, CommandError>(
       __TAURI_INVOKE("execute_join", {
-        projectRoot,
+        generation,
         qcbfRelativePath,
-        externalAbsolutePath,
+        externalPath,
         keys,
         dropRightOn,
         naTokens,
@@ -243,9 +257,9 @@ export const commands = {
     ),
   clearActiveProject: () => typedError<null, CommandError>(__TAURI_INVOKE("clear_active_project")),
   checkJoinSanity: (
-    projectRoot: string,
+    generation: number,
     qcbfRelativePath: string,
-    externalAbsolutePath: string,
+    externalPath: string,
     keys: JoinKeyPair[],
     naTokens: string[],
     sheetName: string | null,
@@ -253,17 +267,17 @@ export const commands = {
   ) =>
     typedError<SanityCheckResult, CommandError>(
       __TAURI_INVOKE("check_join_sanity", {
-        projectRoot,
+        generation,
         qcbfRelativePath,
-        externalAbsolutePath,
+        externalPath,
         keys,
         naTokens,
         sheetName,
         delimiter,
       }),
     ),
-  statFile: (path: string) =>
-    typedError<FileStats, CommandError>(__TAURI_INVOKE("stat_file", { path })),
+  statFile: (generation: number, path: string) =>
+    typedError<FileStats, CommandError>(__TAURI_INVOKE("stat_file", { generation, path })),
   getSubjectSessionQc: (
     projectRoot: string,
     subjectSession: string,
@@ -284,6 +298,10 @@ export const commands = {
   scanBidsSidecars: (rootPath: string) =>
     typedError<BidsSidecarScan_Serialize, CommandError>(
       __TAURI_INVOKE("scan_bids_sidecars", { rootPath }),
+    ),
+  validateBidsDataset: (generation: number) =>
+    typedError<BidsValidationReport_Serialize, CommandError>(
+      __TAURI_INVOKE("validate_bids_dataset", { generation }),
     ),
   preflightBidsProjectMutations: (
     rootPath: string,
@@ -500,6 +518,7 @@ export type BidsMetadata_Deserialize = {
   PulseSequenceType?: string | null;
   Manufacturer?: string | null;
   M0Type?: M0Type | null;
+  M0Estimate?: number | null;
   M0_GMScaleFactor?: number | null;
   ASLContext?: string | null;
   DatasetType?: string | null;
@@ -535,6 +554,7 @@ export type BidsMetadata_Serialize = {
   PulseSequenceType?: string;
   Manufacturer?: string;
   M0Type?: M0Type;
+  M0Estimate?: number;
   M0_GMScaleFactor?: number;
   ASLContext?: string;
   DatasetType?: string;
@@ -581,6 +601,70 @@ export type BidsSidecarScan_Serialize = {
   groups: SidecarGroup_Serialize[];
   skipped: string[];
 };
+
+export type BidsValidationIssue = BidsValidationIssue_Serialize | BidsValidationIssue_Deserialize;
+
+export type BidsValidationIssue_Deserialize = {
+  code: string;
+  severity: BidsValidationSeverity;
+  location?: string | null;
+  subCode?: string | null;
+  issueMessage?: string | null;
+  rule?: string | null;
+  affects?: string[] | null;
+  line?: number | null;
+};
+
+export type BidsValidationIssue_Serialize = {
+  code: string;
+  severity: BidsValidationSeverity;
+  location: string | null;
+  subCode: string | null;
+  issueMessage: string | null;
+  rule: string | null;
+  affects: string[] | null;
+  line: number | null;
+};
+
+export type BidsValidationIssues =
+  BidsValidationIssues_Serialize | BidsValidationIssues_Deserialize;
+
+export type BidsValidationIssues_Deserialize = {
+  issues: BidsValidationIssue_Deserialize[];
+  codeMessages: { [key in string]: string };
+};
+
+export type BidsValidationIssues_Serialize = {
+  issues: BidsValidationIssue_Serialize[];
+  codeMessages: { [key in string]: string };
+};
+
+export type BidsValidationReport =
+  BidsValidationReport_Serialize | BidsValidationReport_Deserialize;
+
+export type BidsValidationReport_Deserialize = {
+  issues: BidsValidationIssues_Deserialize;
+  datasetTarget: string;
+  errorCount: number;
+  warningCount: number;
+  validatorRevision: string;
+  validatorVersion: string;
+  schemaVersion: string;
+  bidsVersion: string;
+};
+
+export type BidsValidationReport_Serialize = {
+  issues: BidsValidationIssues_Serialize;
+  datasetTarget: string;
+  errorCount: number;
+  warningCount: number;
+  validatorRevision: string;
+  validatorVersion: string;
+  schemaVersion: string;
+  bidsVersion: string;
+};
+
+export type BidsValidationSeverity = "error" | "warning";
 
 export type CaslType = "single-coil" | "double-coil";
 
@@ -786,6 +870,20 @@ export type DomainFilters_Serialize = {
   yMax: number | null;
 };
 
+export type Evidence<T> = Evidence_Serialize<T> | Evidence_Deserialize<T>;
+
+export type Evidence_Deserialize<T> = {
+  value?: T | null;
+  sources: string[];
+  unavailableReason?: string | null;
+};
+
+export type Evidence_Serialize<T> = {
+  value: T | null;
+  sources: string[];
+  unavailableReason: string | null;
+};
+
 export type ExecutionPhase =
   | "idle"
   | "preparing"
@@ -878,13 +976,15 @@ export type ExternalDataInspection_Serialize = {
 export type ExternalSource = ExternalSource_Serialize | ExternalSource_Deserialize;
 
 export type ExternalSource_Deserialize = {
-  absolutePath: string;
+  absolutePath?: string | null;
+  relativePath?: string | null;
   fileHash: string;
   sheetName?: string | null;
 };
 
 export type ExternalSource_Serialize = {
-  absolutePath: string;
+  absolutePath?: string;
+  relativePath?: string;
   fileHash: string;
   sheetName: string | null;
 };
@@ -1245,6 +1345,9 @@ export type ManifestConfig_Deserialize = {
   activeReviewerId: string;
   verdicts?: { [key in string]: { [key in string]: Verdict_Deserialize } };
   resolvedVerdicts?: { [key in string]: Verdict_Deserialize };
+  runVerdicts?: { [key in string]: { [key in string]: { [key in string]: Verdict_Deserialize } } };
+  resolvedRunVerdicts?: { [key in string]: { [key in string]: Verdict_Deserialize } };
+  pairReviews?: { [key in string]: PairReview_Deserialize[] };
 };
 
 export type ManifestConfig_Serialize = {
@@ -1252,6 +1355,9 @@ export type ManifestConfig_Serialize = {
   activeReviewerId: string;
   verdicts: { [key in string]: { [key in string]: Verdict_Serialize } };
   resolvedVerdicts: { [key in string]: Verdict_Serialize };
+  runVerdicts?: { [key in string]: { [key in string]: { [key in string]: Verdict_Serialize } } };
+  resolvedRunVerdicts?: { [key in string]: { [key in string]: Verdict_Serialize } };
+  pairReviews?: { [key in string]: PairReview_Serialize[] };
 };
 
 export type MappingState = MappingState_Serialize | MappingState_Deserialize;
@@ -1284,6 +1390,12 @@ export type MappingState_Serialize = {
   subjectRenames?: SubjectRename[];
   metadataGroups?: MetadataGroup_Serialize[];
   subjectRows?: SubjectRow[];
+};
+
+export type MeasurementSource = {
+  relativePath: string;
+  column: string;
+  units: string;
 };
 
 export type MetadataGroup = MetadataGroup_Serialize | MetadataGroup_Deserialize;
@@ -1331,6 +1443,46 @@ export type NumberOrArray = number | number[];
 export type NumericFlag = 0 | 1;
 
 export type OperationKind = "create" | "update" | "no_op";
+
+export type PairChoice = "interpretable" | "needsReview" | "notComparable";
+
+export type PairEvidence = PairEvidence_Serialize | PairEvidence_Deserialize;
+
+export type PairEvidence_Deserialize = {
+  reference: RunEvidence_Deserialize;
+  compared: RunEvidence_Deserialize;
+  measurement: Evidence_Deserialize<MeasurementSource>;
+  reviewFreshness: { [key in string]: PairReviewFreshness };
+};
+
+export type PairEvidence_Serialize = {
+  reference: RunEvidence_Serialize;
+  compared: RunEvidence_Serialize;
+  measurement: Evidence_Serialize<MeasurementSource>;
+  reviewFreshness: { [key in string]: PairReviewFreshness };
+};
+
+export type PairReview = PairReview_Serialize | PairReview_Deserialize;
+
+export type PairReviewFreshness = "current" | "stale" | "unverifiable";
+
+export type PairReview_Deserialize = {
+  reference: RunEndpoint;
+  compared: RunEndpoint;
+  choice: PairChoice;
+  reason: string;
+  referenceCompletion: RunCompletion_Deserialize;
+  comparedCompletion: RunCompletion_Deserialize;
+};
+
+export type PairReview_Serialize = {
+  reference: RunEndpoint;
+  compared: RunEndpoint;
+  choice: PairChoice;
+  reason: string;
+  referenceCompletion: RunCompletion_Serialize;
+  comparedCompletion: RunCompletion_Serialize;
+};
 
 export type ParticipantGroup = {
   id: string;
@@ -1625,13 +1777,21 @@ export type ProjectEdit_Deserialize =
   | { kind: "removeReviewer"; id: string }
   | { kind: "renameReviewer"; id: string; label: string }
   | { kind: "activeReviewer"; id: string }
+  | { kind: "pairReview"; reviewerId: string; review: PairReview_Deserialize; reaffirm: boolean }
+  | { kind: "removePairReview"; reviewerId: string; reference: RunEndpoint; compared: RunEndpoint }
   | {
       kind: "verdict";
       subjectSession: string;
       reviewerId?: string | null;
+      run?: string | null;
       value?: Verdict_Deserialize | null;
     }
-  | { kind: "resolution"; subjectSession: string; value?: Verdict_Deserialize | null }
+  | {
+      kind: "resolution";
+      subjectSession: string;
+      run?: string | null;
+      value?: Verdict_Deserialize | null;
+    }
   | {
       kind: "relinkDicom";
       path: string;
@@ -1658,13 +1818,16 @@ export type ProjectEdit_Serialize =
   | { kind: "removeReviewer"; id: string }
   | { kind: "renameReviewer"; id: string; label: string }
   | { kind: "activeReviewer"; id: string }
+  | { kind: "pairReview"; reviewerId: string; review: PairReview_Serialize; reaffirm: boolean }
+  | { kind: "removePairReview"; reviewerId: string; reference: RunEndpoint; compared: RunEndpoint }
   | {
       kind: "verdict";
       subjectSession: string;
       reviewerId: string | null;
+      run?: string;
       value: Verdict_Serialize | null;
     }
-  | { kind: "resolution"; subjectSession: string; value: Verdict_Serialize | null }
+  | { kind: "resolution"; subjectSession: string; run?: string; value: Verdict_Serialize | null }
   | {
       kind: "relinkDicom";
       path: string;
@@ -1857,6 +2020,54 @@ export type Reviewer = {
   createdAt: string;
 };
 
+export type RunCompletion = RunCompletion_Serialize | RunCompletion_Deserialize;
+
+export type RunCompletion_Deserialize = {
+  structural?: number | null;
+  asl?: number | null;
+};
+
+export type RunCompletion_Serialize = {
+  structural: number | null;
+  asl: number | null;
+};
+
+export type RunEndpoint = {
+  subjectSession: string;
+  /**  Canonical ExploreASL Session (GUI/BIDS Run), e.g. "2", not a visit. */
+  run: string;
+};
+
+export type RunEvidence = RunEvidence_Serialize | RunEvidence_Deserialize;
+
+export type RunEvidence_Deserialize = {
+  endpoint: RunEndpoint;
+  acquired: boolean;
+  completion: RunCompletion_Deserialize;
+  map: Evidence_Deserialize<string>;
+  mask: Evidence_Deserialize<string>;
+  meanGmCbf: Evidence_Deserialize<number | null>;
+  postLabelingDelay: Evidence_Deserialize<Value>;
+  m0Type: Evidence_Deserialize<Value>;
+  softwareVersions: Evidence_Deserialize<Value>;
+  motion: Evidence_Deserialize<number | null>;
+  coverage: Evidence_Deserialize<number | null>;
+};
+
+export type RunEvidence_Serialize = {
+  endpoint: RunEndpoint;
+  acquired: boolean;
+  completion: RunCompletion_Serialize;
+  map: Evidence_Serialize<string>;
+  mask: Evidence_Serialize<string>;
+  meanGmCbf: Evidence_Serialize<number | null>;
+  postLabelingDelay: Evidence_Serialize<Value>;
+  m0Type: Evidence_Serialize<Value>;
+  softwareVersions: Evidence_Serialize<Value>;
+  motion: Evidence_Serialize<number | null>;
+  coverage: Evidence_Serialize<number | null>;
+};
+
 export type SanityCheckResult = {
   overlapCount: number;
   unmatchedLeftCount: number;
@@ -1962,6 +2173,18 @@ export type SidecarGroup_Serialize = {
   subjects: GroupSubject[];
 };
 
+export type SourceImage = SourceImage_Serialize | SourceImage_Deserialize;
+
+export type SourceImage_Deserialize = {
+  relativeFilename: string;
+  aslRun?: string | null;
+};
+
+export type SourceImage_Serialize = {
+  relativeFilename: string;
+  aslRun: string | null;
+};
+
 export type SourcePathInspection =
   SourcePathInspection_Serialize | SourcePathInspection_Deserialize;
 
@@ -2010,7 +2233,10 @@ export type StagingIssueCode =
   | "NON_NFC_COMPONENT"
   | "RESERVED_BASENAME"
   | "INVALID_SUBJECT"
+  | "INVALID_SESSION"
   | "INVALID_MODALITY"
+  | "INVALID_GROUP_ASSIGNMENT"
+  | "MISSING_SEPARATE_M0"
   | "PORTABLE_COLLISION"
   | "DUPLICATE_SOURCE"
   | "SOURCE_MISSING"
@@ -2062,13 +2288,26 @@ export type StatsFileInfo = {
   modified: string;
 };
 
-export type SubjectInfo = {
+export type SubjectInfo = SubjectInfo_Serialize | SubjectInfo_Deserialize;
+
+export type SubjectInfo_Deserialize = {
   subjectSession: string;
   subject: string;
   session: string;
   hasStructural: boolean;
   hasASL: boolean;
   aslRuns: string[];
+  sourceFiles?: SourceImage_Deserialize[];
+};
+
+export type SubjectInfo_Serialize = {
+  subjectSession: string;
+  subject: string;
+  session: string;
+  hasStructural: boolean;
+  hasASL: boolean;
+  aslRuns: string[];
+  sourceFiles?: SourceImage_Serialize[];
 };
 
 export type SubjectInventory = {

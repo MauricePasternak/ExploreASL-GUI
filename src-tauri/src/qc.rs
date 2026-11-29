@@ -235,9 +235,8 @@ pub fn extract_subject_qc_outputs(file_path: &Path) -> AnyResult<SubjectQcOutput
         if key.starts_with("ASL_")
             && let Some(run_obj) = val.as_object()
         {
-            if let Some(cov_val) = run_obj.get("ASL_Coverage_Perc")
-                && let Some(cov) = val_to_f64(cov_val)
-            {
+            let (coverage, motion) = run_qc_values(val);
+            if let Some(cov) = coverage {
                 coverages.push(cov);
             }
             if let Some(sc_val) = run_obj.get("SpatialCoV_GM_Perc")
@@ -245,9 +244,7 @@ pub fn extract_subject_qc_outputs(file_path: &Path) -> AnyResult<SubjectQcOutput
             {
                 spatial_covs.push(sc);
             }
-            if let Some(mot_val) = run_obj.get("MotionMean_mm")
-                && let Some(mot) = val_to_f64(mot_val)
-            {
+            if let Some(mot) = motion {
                 motions.push(mot);
             }
             if let Some(excl_val) = run_obj.get("MotionExcl_Perc")
@@ -282,6 +279,30 @@ pub fn extract_subject_qc_outputs(file_path: &Path) -> AnyResult<SubjectQcOutput
         motion: motions,
         motion_exclusion_pct,
     })
+}
+
+fn run_qc_values(run: &Value) -> (Option<f64>, Option<f64>) {
+    (
+        run.get("ASL_Coverage_Perc").and_then(val_to_f64),
+        run.get("MotionMean_mm").and_then(val_to_f64),
+    )
+}
+
+/// Exact ExploreASL Session (GUI Run); never use the visit aggregate as run evidence.
+pub(crate) fn extract_run_qc_outputs(
+    file_path: &Path,
+    run: &str,
+) -> AnyResult<(Option<f64>, Option<f64>)> {
+    let json: Value = serde_json::from_str(&fs::read_to_string(file_path)?)?;
+    let value = json
+        .get("ASL")
+        .and_then(|asl| asl.get(format!("ASL_{run}")))
+        .context("Exact ASL run QC not recorded")?;
+    let (coverage, motion) = run_qc_values(value);
+    Ok((
+        coverage.filter(|v| v.is_finite()),
+        motion.filter(|v| v.is_finite()),
+    ))
 }
 
 #[tauri::command]

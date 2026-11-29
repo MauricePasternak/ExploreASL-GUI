@@ -38,6 +38,16 @@ vi.mock("@niivue/niivue", () => ({
 
 const mockInvoke = vi.mocked(invoke);
 
+function selectedSource(args: unknown, projectRelativePath: string | null = null) {
+  return Promise.resolve({
+    absolutePath: (args as { sourcePath: string }).sourcePath,
+    exists: true,
+    readable: true,
+    isDirectory: false,
+    projectRelativePath,
+  });
+}
+
 afterEach(() => {
   cleanup();
   useProjectStore.getState().cancelAutosave();
@@ -89,7 +99,11 @@ describe("JoinConfig", () => {
 
     Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
       joinConfig: {
-        externalSource: { absolutePath: "/tmp/external.csv", fileHash: "ext123", sheetName: null },
+        externalSource: {
+          absolutePath: "/tmp/test/external.csv",
+          fileHash: "ext123",
+          sheetName: null,
+        },
         keys: [{ left: "participant_id", right: "" }],
         dropRightOn: true,
         naTokens: ["", "NaN"],
@@ -102,7 +116,8 @@ describe("JoinConfig", () => {
     // Verify it automatically invoked inspect_external_data
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("inspect_external_data", {
-        absolutePath: "/tmp/external.csv",
+        generation: 1,
+        path: "/tmp/test/external.csv",
         sheetName: null,
         delimiter: ",",
       });
@@ -115,7 +130,11 @@ describe("JoinConfig", () => {
 
   it("manual external path uses native inspection without opening a chooser", async () => {
     vi.mocked(open).mockClear();
-    mockInvoke.mockRejectedValue(new Error("Unreadable external file"));
+    mockInvoke.mockImplementation((command, args) =>
+      command === "inspect_source_path"
+        ? selectedSource(args)
+        : Promise.reject(new Error("Unreadable external file")),
+    );
     renderComponent();
     fireEvent.click(screen.getByTestId("external-data-path"));
     fireEvent.change(screen.getByTestId("external-data-path-input"), {
@@ -126,7 +145,8 @@ describe("JoinConfig", () => {
       await screen.findByText(/Failed to inspect external file: Unreadable external file/),
     ).toBeInTheDocument();
     expect(mockInvoke).toHaveBeenCalledWith("inspect_external_data", {
-      absolutePath: "/study/covariates.xlsx",
+      generation: 1,
+      path: "/study/covariates.xlsx",
       sheetName: null,
       delimiter: "auto",
     });
@@ -149,7 +169,8 @@ describe("JoinConfig", () => {
       sheetName: null,
     };
 
-    mockInvoke.mockImplementation((cmd) => {
+    mockInvoke.mockImplementation((cmd, args) => {
+      if (cmd === "inspect_source_path") return selectedSource(args);
       if (cmd === "inspect_external_data") {
         return Promise.resolve(mockExtInspection);
       }
@@ -189,7 +210,7 @@ describe("JoinConfig", () => {
   it("updates only the path when a replacement hash matches", async () => {
     vi.useFakeTimers();
     const { open } = await import("@tauri-apps/plugin-dialog");
-    vi.mocked(open).mockResolvedValue("/tmp/new_external.csv");
+    vi.mocked(open).mockResolvedValue("/tmp/test/new_external.csv");
     const inspection = {
       columns: [{ name: "Diagnosis", inferredType: "nominal", levels: ["A"], isIdentifier: false }],
       rowCount: 10,
@@ -223,7 +244,7 @@ describe("JoinConfig", () => {
             joinConfig: {
               ...saved.joinConfig!,
               externalSource: {
-                absolutePath: "/tmp/new_external.csv",
+                relativePath: "./new_external.csv",
                 fileHash: "ext123",
                 sheetName: null,
               },
@@ -238,9 +259,10 @@ describe("JoinConfig", () => {
       acceptRelink = resolve;
     });
     mockInvoke.mockImplementation(async (command, args) => {
+      if (command === "inspect_source_path") return selectedSource(args, "./new_external.csv");
       if (
         command === "inspect_external_data" &&
-        (args as { absolutePath: string }).absolutePath === "/tmp/old_external.csv"
+        (args as { path: string }).path === "/tmp/old_external.csv"
       )
         return Promise.reject(new Error("Source unreadable"));
       if (command === "accept_project_edit") await acceptance;
@@ -259,7 +281,16 @@ describe("JoinConfig", () => {
     );
     fireEvent.click(screen.getByTestId("change-external-btn"));
     await vi.waitFor(() =>
-      expect(mockInvoke).toHaveBeenCalledWith("accept_project_edit", expect.anything()),
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "accept_project_edit",
+        expect.objectContaining({
+          edit: {
+            kind: "relinkExternal",
+            compatible: true,
+            source: { relativePath: "./new_external.csv", fileHash: "ext123", sheetName: null },
+          },
+        }),
+      ),
     );
     expect(useVisualizationStore.getState().externalSourceAvailability.status).toBe("unreadable");
     expect(acceptedVisualizationSettings().joinConfig?.externalSource.absolutePath).toBe(
@@ -267,16 +298,23 @@ describe("JoinConfig", () => {
     );
     acceptRelink();
     await vi.waitFor(() =>
-      expect(acceptedVisualizationSettings().joinConfig?.externalSource.absolutePath).toBe(
-        "/tmp/new_external.csv",
+      expect(acceptedVisualizationSettings().joinConfig?.externalSource.relativePath).toBe(
+        "./new_external.csv",
       ),
     );
     expect(useVisualizationStore.getState().externalSourceAvailability).toEqual({
       status: "available",
-      savedPath: "/tmp/new_external.csv",
+      savedPath: "./new_external.csv",
       message: null,
     });
     expect(screen.queryByTestId("external-source-warning")).not.toBeInTheDocument();
+    expect(
+      mockInvoke.mock.calls.filter(
+        ([command, args]) =>
+          command === "inspect_external_data" &&
+          (args as { path: string }).path === "./new_external.csv",
+      ),
+    ).toHaveLength(1);
 
     expect(acceptedVisualizationSettings()).toMatchObject({
       joinConfig: { keys: [{ left: "participant_id", right: "SubjectID" }] },
@@ -328,20 +366,28 @@ describe("JoinConfig", () => {
     await useProjectStore.getState().flushEdits();
     expect(submitted[1]).toEqual({ ...join, delimiter: ";", dropRightOn: false });
     expect(acceptedVisualizationSettings().joinConfig).toEqual(submitted[1]);
+    await waitFor(() =>
+      expect(
+        mockInvoke.mock.calls.filter(
+          ([command, args]) =>
+            command === "inspect_external_data" &&
+            (args as { delimiter: string }).delimiter === ";",
+        ),
+      ).toHaveLength(1),
+    );
   });
 
   it("preserves setup when a changed replacement is declined", async () => {
     const { open } = await import("@tauri-apps/plugin-dialog");
     vi.mocked(open).mockResolvedValue("/tmp/new_external.csv");
     mockInvoke.mockImplementation((command, args) => {
+      if (command === "inspect_source_path") return selectedSource(args);
       if (command === "inspect_external_data") {
         return Promise.resolve({
           columns: [],
           rowCount: 10,
           fileHash:
-            (args as { absolutePath: string }).absolutePath === "/tmp/new_external.csv"
-              ? "changed"
-              : "saved",
+            (args as { path: string }).path === "/tmp/new_external.csv" ? "changed" : "saved",
           sheetName: null,
         });
       }
@@ -372,14 +418,13 @@ describe("JoinConfig", () => {
     const { open } = await import("@tauri-apps/plugin-dialog");
     vi.mocked(open).mockResolvedValue("/tmp/new_external.csv");
     mockInvoke.mockImplementation((command, args) => {
+      if (command === "inspect_source_path") return selectedSource(args);
       if (command === "inspect_external_data") {
         return Promise.resolve({
           columns: [],
           rowCount: 10,
           fileHash:
-            (args as { absolutePath: string }).absolutePath === "/tmp/new_external.csv"
-              ? "changed"
-              : "saved",
+            (args as { path: string }).path === "/tmp/new_external.csv" ? "changed" : "saved",
           sheetName: null,
         });
       }
@@ -460,7 +505,7 @@ describe("JoinConfig", () => {
   it("uses the project root as defaultPath when selecting external file for the first time", async () => {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const mockOpen = vi.mocked(open);
-    mockOpen.mockResolvedValue("/tmp/external.csv");
+    mockOpen.mockResolvedValue(null);
 
     // Initial state: joinConfig is null
     Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
@@ -485,7 +530,7 @@ describe("JoinConfig", () => {
   it("uses the current external file's directory as defaultPath when changing the external file", async () => {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const mockOpen = vi.mocked(open);
-    mockOpen.mockResolvedValue("/tmp/new_external.csv");
+    mockOpen.mockResolvedValue(null);
 
     const mockExtInspection = {
       columns: [],
@@ -501,11 +546,10 @@ describe("JoinConfig", () => {
       return Promise.resolve([]);
     });
 
-    // Initial state: joinConfig points to /tmp/old_external.csv
     Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
       joinConfig: {
         externalSource: {
-          absolutePath: "/tmp/some_dir/old_external.csv",
+          relativePath: "./some_dir/old_external.csv",
           fileHash: "ext123",
           sheetName: null,
         },
@@ -525,7 +569,7 @@ describe("JoinConfig", () => {
     await waitFor(() => {
       expect(mockOpen).toHaveBeenCalledWith(
         expect.objectContaining({
-          defaultPath: "/tmp/some_dir",
+          defaultPath: "/tmp/test/some_dir",
         }),
       );
     });

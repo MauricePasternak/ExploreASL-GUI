@@ -9,7 +9,7 @@ import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLif
 
 interface SanityChecksProps {
   qcbfRelativePath: string;
-  externalAbsolutePath: string;
+  externalPath: string;
   keys: Array<{ left: string; right: string }>;
   naTokens: string[];
   sheetName: string | null;
@@ -19,18 +19,19 @@ interface SanityChecksProps {
 
 export default function SanityChecks({
   qcbfRelativePath,
-  externalAbsolutePath,
+  externalPath,
   keys,
   naTokens,
   sheetName,
   delimiter,
 }: SanityChecksProps) {
-  const project = useProjectStore((s) => s.project);
+  const generation = useProjectStore((s) => s.project?.activationGeneration);
   const [result, setResult] = useState<SanityResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Reset result if keys are empty/invalid during render to avoid synchronous effect warnings
-  const hasValidKeys = !!project && keys.length > 0 && !keys.some((k) => !k.left || !k.right);
+  const hasValidKeys =
+    generation !== undefined && keys.length > 0 && !keys.some((k) => !k.left || !k.right);
   if (!hasValidKeys && result !== null) {
     setResult(null);
   }
@@ -42,13 +43,13 @@ export default function SanityChecks({
     let cancelled = false;
     const lease = captureProjectLease();
     async function runChecks() {
-      if (!project) return;
+      if (generation === undefined) return;
       try {
         const res = await unwrap(
           commands.checkJoinSanity(
-            project.projectMeta.rootPath,
+            generation,
             qcbfRelativePath,
-            externalAbsolutePath,
+            externalPath,
             keys,
             naTokens,
             sheetName,
@@ -71,9 +72,9 @@ export default function SanityChecks({
       cancelled = true;
     };
   }, [
-    project,
+    generation,
     qcbfRelativePath,
-    externalAbsolutePath,
+    externalPath,
     keys,
     naTokens,
     sheetName,
