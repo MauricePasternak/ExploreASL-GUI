@@ -68,29 +68,29 @@ Current configuration SHALL contain `uiState.manifest` with an ordered registry 
 - **WHEN** an indexed Fail verdict lacks a reason
 - **THEN** validation SHALL identify the offending entry and opening SHALL fail safely
 
-### Requirement: Reviewer-scoped SubjectSession verdicts
+### Requirement: Independent visit and ASL run verdicts
 
-Each reviewer slice SHALL contain at most one verdict per SubjectSession. Multiple ASL runs SHALL still produce one aggregated review unit. Fail SHALL require a reason from motion, coverage, dropout, artifact, registration, or other; Pass SHALL allow an optional reason. Notes SHALL allow at most 500 Unicode characters. Invalid verdict edits SHALL leave accepted configuration unchanged and display validation feedback.
+Each reviewer SHALL have at most one accepted verdict for the visit and one per canonical ASL run in it. The same registered-reviewer, validation, native timestamp, autosave and no-op rules SHALL apply at both levels. Neutral SHALL mean absence. Optional run ratings and resolutions SHALL be independent of the existing visit maps.
 
-#### Scenario: Setting two verdicts on same key overwrites
+#### Scenario: Reopen an existing visit-only project
 
-- **WHEN** the same reviewer replaces a Pass verdict with a valid Fail verdict
-- **THEN** that reviewer's SubjectSession entry SHALL contain only the later verdict
+- **WHEN** the current-format project contains an adjudicated visit and two inventoried ASL runs, but no run ratings
+- **THEN** the original visit ratings and adjudication SHALL survive, both runs SHALL start Neutral, and writing a valid Fail on one run SHALL NOT fill or change the visit or other run.
 
-#### Scenario: Fail verdict without reason is rejected
+#### Scenario: Independent edits round-trip
 
-- **WHEN** a Fail edit omits reason
-- **THEN** the edit SHALL be rejected visibly without modifying verdicts
+- **WHEN** a registered reviewer records a visit Pass with notes, a run 1 Pass and a run 2 Fail with a reason, then edits or clears just run 2
+- **THEN** only run 2's accepted verdict and its affected resolution SHALL change; valid values SHALL survive save/reopen. Both levels SHALL capture the parent visit's Structural/ASL evidence reference, not the time of the edit.
 
-#### Scenario: Pass verdict with reason is preserved
+#### Scenario: Invalid verdict leaves accepted data unchanged
 
-- **WHEN** a sole reviewer saves Pass with reason and notes
-- **THEN** its indexed entry SHALL retain both values through save/reopen
+- **WHEN** a reviewer submits Fail without one of `motion`, `coverage`, `dropout`, `artifact`, `registration`, `other`, or notes exceed 500 Unicode characters
+- **THEN** validation SHALL reject the edit visibly without replacing an accepted verdict. Pass SHALL allow an optional reason and notes.
 
-#### Scenario: Different reviewers hold independent verdicts
+#### Scenario: Run-only reviewer removal
 
-- **WHEN** different reviewers rate the same SubjectSession
-- **THEN** each slice SHALL retain its own verdict independently
+- **WHEN** a reviewer's only accepted decisions are run ratings
+- **THEN** removing that reviewer SHALL require the existing nonempty-review confirmation; cancelling SHALL preserve all ratings. A confirmed removal SHALL delete only that reviewer's ratings, and dropping to one reviewer SHALL clear resolutions at both levels. Renaming SHALL preserve the reviewer's ID and ratings.
 
 ### Requirement: Registered reviewer targeting
 

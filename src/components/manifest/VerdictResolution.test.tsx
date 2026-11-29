@@ -38,6 +38,10 @@ const reviewers = [
 
 const disagreements: ManifestDisagreement[] = [
   {
+    key: "sub-01_01",
+    subject: "sub-01",
+    session: "01",
+    qcState: "available",
     subjectSession: "sub-01_01",
     verdictsByReviewer: {
       [reviewers[0].id]: { status: "pass", notes: "looks good", setAt: 5 },
@@ -46,6 +50,10 @@ const disagreements: ManifestDisagreement[] = [
   },
   {
     subjectSession: "sub-02_02",
+    key: "sub-02_02",
+    subject: "sub-02",
+    session: "02",
+    qcState: "available",
     verdictsByReviewer: {
       [reviewers[0].id]: { status: "fail", reason: "coverage", setAt: 6 },
       [reviewers[1].id]: { status: "pass", setAt: 6 },
@@ -174,7 +182,7 @@ describe("VerdictResolution", () => {
     );
   });
 
-  it("renders every disagreement with parsed subject/session and reviewer verdict details", () => {
+  it("renders every disagreement with inventory subject/session and reviewer verdict details", () => {
     setState();
 
     renderResolution();
@@ -238,10 +246,15 @@ describe("VerdictResolution", () => {
 
     await user.click(screen.getByTestId("final-reason-sub-01_01"));
     await user.click(screen.getByRole("option", { name: "Motion", hidden: true }));
-    expect(setResolvedVerdict).toHaveBeenCalledWith("sub-01_01", "fail", {
-      reason: "motion",
-      notes: undefined,
-    });
+    expect(setResolvedVerdict).toHaveBeenCalledWith(
+      "sub-01_01",
+      "fail",
+      {
+        reason: "motion",
+        notes: undefined,
+      },
+      undefined,
+    );
 
     reply.acceptedRevision = 2;
     reply.document.uiState.manifest.resolvedVerdicts["sub-02_02"] = { status: "pass", setAt: 20 };

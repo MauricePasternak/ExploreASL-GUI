@@ -39,7 +39,7 @@ function renderTabs(eligibleSubjectSessions = ["sub-01_01", "sub-02_01"]) {
   return render(
     <MantineProvider env="test">
       <ReviewerTabs
-        eligibleSubjectSessions={eligibleSubjectSessions}
+        eligibleUnits={eligibleSubjectSessions.map((subjectSession) => ({ subjectSession }))}
         inventoryCount={eligibleSubjectSessions.length}
       >
         {(reviewerId) => <div data-testid="reviewer-content">{reviewerId}</div>}
@@ -171,7 +171,7 @@ describe("ReviewerTabs", () => {
 
     view.rerender(
       <MantineProvider env="test">
-        <ReviewerTabs eligibleSubjectSessions={["sub-01_01"]} inventoryCount={1}>
+        <ReviewerTabs eligibleUnits={[{ subjectSession: "sub-01_01" }]} inventoryCount={1}>
           {(reviewerId) => <div data-testid="reviewer-content">{reviewerId}</div>}
         </ReviewerTabs>
       </MantineProvider>,
@@ -220,13 +220,26 @@ describe("ReviewerTabs", () => {
     expect(screen.queryByTestId(`remove-reviewer-${reviewers[0].id}`)).not.toBeInTheDocument();
   });
 
-  it("keeps a nonempty reviewer slice when removal is cancelled", async () => {
+  it.each(["runVerdicts", "pairReviews"] as const)("preserves %s on cancel", async (slice) => {
     const user = userEvent.setup();
     setManifest({
       reviewers,
       activeReviewerId: reviewers[0].id,
-      verdicts: {
-        [reviewers[1].id]: { "sub-01_01": { status: "pass", setAt: 1 } },
+      verdicts: {},
+      [slice]: {
+        [reviewers[1].id]:
+          slice === "runVerdicts"
+            ? { "sub-01_01": { "1": { status: "pass", setAt: 1 } } }
+            : [
+                {
+                  reference: { subjectSession: "sub-01_01", run: "1" },
+                  compared: { subjectSession: "sub-01_02", run: "2" },
+                  choice: "interpretable",
+                  reason: "Comparable",
+                  referenceCompletion: { structural: null, asl: null },
+                  comparedCompletion: { structural: null, asl: null },
+                },
+              ],
       },
     });
 
@@ -238,7 +251,7 @@ describe("ReviewerTabs", () => {
 
     const manifest = useProjectStore.getState().project?.uiState.manifest;
     expect(manifest?.reviewers).toHaveLength(2);
-    const verdicts = (manifest?.verdicts ?? {}) as Record<string, unknown>;
+    const verdicts = (manifest?.[slice] ?? {}) as Record<string, unknown>;
     expect(verdicts[reviewers[1].id]).toBeDefined();
   });
 });

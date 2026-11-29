@@ -182,12 +182,24 @@ export async function resetAndLoadScenario(
     },
   };
   manifest.resolvedVerdicts = { "sub-01_01": { status: "pass", setAt: 0 } };
+  manifest.runVerdicts = Object.fromEntries(
+    [a, b].map((reviewer) => [
+      reviewer,
+      Object.fromEntries(
+        subjectRows.map(({ id }) => [id, { "1": { status: "pass" as const, setAt: 0 } }]),
+      ),
+    ]),
+  );
+  manifest.runVerdicts[a]["sub-02_01"]["2"] = { status: "fail", reason: "motion", setAt: 0 };
+  manifest.runVerdicts[b]["sub-02_01"]["2"] = { status: "pass", setAt: 0 };
   for (const { id, subject, session } of subjectRows) {
     const perf = join(scenarioRoot, subject, `ses-${session}`, "perf");
     const output = join(scenarioRoot, "derivatives", "ExploreASL", id);
     await mkdir(perf, { recursive: true });
     await mkdir(output, { recursive: true });
     await writeFile(join(perf, `${subject}_ses-${session}_asl.nii.gz`), "");
+    if (id === "sub-02_01")
+      await writeFile(join(perf, `${subject}_ses-${session}_run-2_asl.nii.gz`), "");
     await writeFile(
       join(output, `QC_collection_${id}.json`),
       JSON.stringify({ ASL: { ASL_1: { ASL_Coverage_Perc: 95 } } }),

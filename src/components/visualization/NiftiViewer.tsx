@@ -10,6 +10,7 @@ import {
 import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
+import { deltaCbfScale, millimeterImage } from "../../lib/visitPairDelta";
 
 const getBackColor = (color: string): [number, number, number, number] => {
   if (color === "white") return [1, 1, 1, 1];
@@ -44,18 +45,24 @@ function formatCbf(value: number, world: ArrayLike<number>) {
 }
 
 export type CbfWindow = [number, number];
-interface Props {
+type Pane = "primary" | "companion" | "delta";
+interface Props<P extends Pane> {
   scan: ScanIdentity | null;
-  modality: "qCBF" | "rT1";
-  pane: "primary" | "companion";
-  onReady?: (pane: "primary" | "companion", viewer: Niivue | null) => void;
-  onDisconnect?: (pane: "primary" | "companion") => void;
+  modality: "qCBF" | "rT1" | "delta";
+  pane: P;
+  onReady?: (pane: P, viewer: Niivue | null) => void;
+  onDisconnect?: (pane: P) => void;
+  onNavigation?: (viewer: Niivue) => void;
+  worldMillimeters?: boolean;
+  delta?: { images: NVImage[]; readout: (world: number[]) => string };
   onWindowChange?: (limits: CbfWindow) => void;
   windowLimits?: CbfWindow | null;
   showCrosshairReadout?: boolean;
+  cacheSelectedVolume?: boolean;
+  label?: string;
 }
 
-export default function NiftiViewer({
+export default function NiftiViewer<P extends Pane>({
   scan,
   modality,
   pane,
@@ -64,7 +71,12 @@ export default function NiftiViewer({
   onWindowChange,
   windowLimits,
   showCrosshairReadout = false,
-}: Props) {
+  cacheSelectedVolume = true,
+  label,
+  delta,
+  worldMillimeters = false,
+  onNavigation,
+}: Props<P>) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const nvRef = useRef<Niivue | null>(null);
   const generation = useRef(0);
@@ -80,7 +92,9 @@ export default function NiftiViewer({
     nvBackColor,
   } = visualizationSettings(project);
   const volumeLabel =
-    modality === "rT1" ? "Structural" : pane === "primary" ? "Selected" : "Pinned reference";
+    label ??
+    (modality === "rT1" ? "Structural" : pane === "primary" ? "Selected" : "Pinned reference");
+  const viewerId = pane === "primary" ? "nifti-viewer" : `${pane}-viewer`;
   const scanId = scan?.id;
   const participantId = scan?.participantId;
   const run = modality === "qCBF" ? scan?.run : undefined;
@@ -107,6 +121,8 @@ export default function NiftiViewer({
     windowLimits,
     nvColormap,
     nvSliceType,
+    delta,
+    onNavigation,
   });
   useEffect(() => {
     params.current = {
@@ -116,8 +132,19 @@ export default function NiftiViewer({
       windowLimits,
       nvColormap,
       nvSliceType,
+      delta,
+      onNavigation,
     };
-  }, [onReady, onDisconnect, onWindowChange, windowLimits, nvColormap, nvSliceType]);
+  }, [
+    onReady,
+    onDisconnect,
+    onWindowChange,
+    windowLimits,
+    nvColormap,
+    nvSliceType,
+    delta,
+    onNavigation,
+  ]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -125,45 +152,71 @@ export default function NiftiViewer({
     let mounted = true;
     if (!document.createElement("canvas").getContext("webgl2")) {
       void Promise.resolve().then(() => {
-        if (mounted) setWebglError("WebGL2 not available. Cannot render NIfTI images.");
+        if (mounted) {
+          setWebglError("WebGL2 not available. Cannot render NIfTI images.");
+          params.current.onReady?.(pane, null);
+        }
       });
       return () => {
         mounted = false;
       };
     }
     const nv = new Niivue({ dragAndDropEnabled: false, trustCalMinMax: false, loadingText: "" });
+    if (pane === "delta") nv.addColormap(deltaCbfScale.name, deltaCbfScale.colormap);
     // NiiVue's default 2D sync uses display-space millimeters, which can differ on oblique grids.
     nv.doSync2d = (other) => {
       other.scene.crosshairPos = other.mm2frac(nv.frac2mm(nv.scene.crosshairPos, 0, true), 0, true);
       nv.doSyncZoomPan(other);
     };
     nvRef.current = nv;
+    let disposed = false;
+    const release = () => {
+      if (!disposed) {
+        disposed = true;
+        nv.broadcastTo([]);
+        nv.onIntensityChange = () => {};
+        nv.onLocationChange = () => {};
+        nv.volumes = [];
+        nv.cleanup();
+        if (nvRef.current === nv) nvRef.current = null;
+      }
+      // Effect replay shares a connected canvas with its replacement viewer.
+      // Only final detachment permits releasing that canvas's WebGL allocations.
+      if (!canvas.isConnected)
+        canvas.getContext("webgl2")?.getExtension?.("WEBGL_lose_context")?.loseContext();
+    };
     void Promise.resolve(nv.attachToCanvas(canvas)).then(() => {
-      if (mounted) setReady(true);
+      if (mounted && !disposed) setReady(true);
+      else {
+        nv.cleanup();
+        if (!canvas.isConnected)
+          canvas.getContext("webgl2")?.getExtension?.("WEBGL_lose_context")?.loseContext();
+      }
     });
     function contextLost(event: Event) {
       event.preventDefault();
+      canvas?.removeEventListener("webglcontextlost", contextLost);
       generation.current++;
-      nv.broadcastTo([]);
       params.current.onReady?.(pane, null);
       setHover("—");
+      setCrosshair("—");
       setWebglError("WebGL context lost. Restart the application to restore the viewer.");
+      release();
     }
     canvas.addEventListener("webglcontextlost", contextLost);
     return () => {
       mounted = false;
       canvas.removeEventListener("webglcontextlost", contextLost);
-      nv.broadcastTo([]);
       params.current.onDisconnect?.(pane);
-      nv.onIntensityChange = () => {};
-      nv.cleanup();
-      nvRef.current = null;
+      release();
     };
   }, [pane]);
 
   useEffect(() => {
     const nv = nvRef.current;
     if (!nv || !ready || webglError) return;
+    // Pan/zoom must use world-space slices too, not only world-space crosshair broadcasts.
+    nv.opts.isSliceMM = worldMillimeters || modality === "delta";
     nv.opts.isColorbar = nvColorbar;
     nv.opts.show3Dcrosshair = nvCrosshair;
     nv.opts.isCornerOrientationText = nvCornerOrientation;
@@ -173,7 +226,7 @@ export default function NiftiViewer({
     nv.opts.fontColor = nvBackColor === "white" ? [0, 0, 0, 1] : [1, 1, 1, 1];
     configureViewerLayout(nv, nvSliceType);
     const image = nv.volumes[0];
-    if (image) {
+    if (image && modality !== "delta") {
       const colormap = modality === "rT1" ? "gray" : nvColormap;
       if (image.colormap !== colormap) nv.setColormap(image.id, colormap);
       if (modality === "qCBF" && params.current.windowLimits)
@@ -192,6 +245,7 @@ export default function NiftiViewer({
     nvBackColor,
     nvSliceType,
     nvColormap,
+    worldMillimeters,
   ]);
 
   useEffect(() => {
@@ -218,7 +272,7 @@ export default function NiftiViewer({
         modality === "qCBF" ? `qCBF_${participantId}_${run}.nii.gz` : `rT1_${participantId}.nii.gz`;
       const project = useProjectStore.getState().project;
       const cacheKey =
-        project && pane === "primary" && modality === "qCBF"
+        cacheSelectedVolume && project && pane === "primary" && modality === "qCBF"
           ? JSON.stringify([
               project.projectMeta.rootPath,
               project.activationGeneration,
@@ -230,7 +284,8 @@ export default function NiftiViewer({
       const selectedVolume = useVisualizationStore.getState().selectedVolume;
       const cached = selectedVolume?.key === cacheKey ? selectedVolume : null;
       try {
-        const image =
+        const loadedImage =
+          delta?.images[0] ??
           cached?.image ??
           (await NVImage.loadFromUrl({
             url: `niivue://localhost/${modality}/${participantId}${suffix}`,
@@ -242,19 +297,35 @@ export default function NiftiViewer({
             colormap: modality === "rT1" ? "gray" : params.current.nvColormap,
           }));
         if (!current()) return;
+        const image = worldMillimeters ? millimeterImage(loadedImage) : loadedImage;
         // Window adjustments (including a shared window) belong to the old viewer.
         if (cached) [image.cal_min, image.cal_max] = cached.calibration;
         const { cal_min, cal_max } = image;
         const colormap = modality === "rT1" ? "gray" : params.current.nvColormap;
-        if (image.colormap !== colormap) image.colormap = colormap;
+        if (modality !== "delta" && image.colormap !== colormap) image.colormap = colormap;
         if (modality === "qCBF" && params.current.windowLimits)
           [image.cal_min, image.cal_max] = params.current.windowLimits;
+        if (delta) image.colorbarVisible = false;
         nv.addVolume(image);
+        if (delta) {
+          const overlay = delta.images[1];
+          // RGBA voxels keep their own colors and alpha; this colormap is only for the colorbar.
+          overlay.colormap = deltaCbfScale.name;
+          overlay.cal_min = -deltaCbfScale.limit;
+          overlay.cal_max = deltaCbfScale.limit;
+          nv.addVolume(overlay);
+        }
         configureViewerLayout(nv, params.current.nvSliceType);
         nv.scene.crosshairPos = world ? nv.mm2frac(world, 0, true) : [0.5, 0.5, 0.5];
         nv.onLocationChange = () => {
-          if (modality !== "qCBF" || !current() || !image.matRAS) return;
+          if (!current() || !image.matRAS) return;
+          params.current.onNavigation?.(nv);
           const coords = Array.from(nv.frac2mm(nv.scene.crosshairPos, 0, true)).slice(0, 3);
+          if (modality === "delta") {
+            setCrosshair(params.current.delta?.readout(coords) ?? "—");
+            return;
+          }
+          if (modality !== "qCBF") return;
           const voxel = nearestVoxel(image, coords);
           setCrosshair(
             voxel ? formatCbf(image.getValue(voxel[0], voxel[1], voxel[2]), coords) : "—",
@@ -296,7 +367,18 @@ export default function NiftiViewer({
       nv.onIntensityChange = () => {};
       nv.onLocationChange = () => {};
     };
-  }, [scanId, participantId, run, modality, ready, pane, webglError]);
+  }, [
+    scanId,
+    participantId,
+    run,
+    modality,
+    ready,
+    pane,
+    webglError,
+    cacheSelectedVolume,
+    delta,
+    worldMillimeters,
+  ]);
 
   useEffect(() => {
     const nv = nvRef.current;
@@ -387,22 +469,16 @@ export default function NiftiViewer({
   }, [state.status, participantId, run, modality, webglError]);
 
   return (
-    <div
-      data-testid={pane === "primary" ? "nifti-viewer" : "companion-viewer"}
-      className="dataviz-viewer"
-    >
+    <div data-testid={viewerId} className="dataviz-viewer">
       <div
-        data-testid={
-          scan
-            ? `${pane === "primary" ? "nifti-viewer" : "companion-viewer"}-header`
-            : `${pane}-header-placeholder`
-        }
+        data-testid={scan ? `${viewerId}-header` : `${pane}-header-placeholder`}
         className="dataviz-viewer-header"
       >
         {scan ? (
           <>
             <Text size="sm" fw={600} data-testid={`${pane}-modality`}>
-              {volumeLabel} · {modality === "qCBF" ? "ASL · qCBF" : "rT1"}
+              {volumeLabel} ·{" "}
+              {modality === "qCBF" ? "ASL · qCBF" : modality === "delta" ? "ΔCBF" : "rT1"}
             </Text>
             <Text size="xs" data-testid={`${pane}-identity`}>
               Subject: {scan.subject || scan.participantId} | Session: {scan.session || "01"}
@@ -450,8 +526,12 @@ export default function NiftiViewer({
         )}
         <canvas
           ref={canvasRef}
-          data-testid={pane === "primary" ? "niivue-canvas" : "companion-canvas"}
-          aria-label={`${volumeLabel} ${modality} volume. Click or scroll slices; drag 3D to rotate.`}
+          data-testid={pane === "primary" ? "niivue-canvas" : `${pane}-canvas`}
+          aria-label={`${volumeLabel} ${modality} volume. Click or scroll slices; drag 3D to rotate.${
+            modality === "delta" && nvColorbar
+              ? ` Compared minus reference in mL/100 g/min: blue −${deltaCbfScale.limit}, neutral 0, red +${deltaCbfScale.limit}.`
+              : ""
+          }`}
           style={{
             position: "absolute",
             inset: 0,
@@ -464,7 +544,11 @@ export default function NiftiViewer({
         />
       </div>
       <div data-testid={`${pane}-viewer-footer`} className="dataviz-viewer-footer">
-        {modality === "qCBF" ? (
+        {modality === "delta" ? (
+          <Text size="xs" data-testid="delta-sample">
+            Crosshair: {crosshair}
+          </Text>
+        ) : modality === "qCBF" ? (
           <>
             {showCrosshairReadout && (
               <Text size="xs" data-testid={`${pane}-crosshair`}>
@@ -482,7 +566,8 @@ export default function NiftiViewer({
         )}
         {modality === "qCBF" && windowLimits && (
           <Text size="xs" data-testid={`${pane}-cbf-window`}>
-            CBF window: {windowLimits[0]}–{windowLimits[1]} mL/100g/min
+            CBF window: {windowLimits.map((limit) => Number(limit.toFixed(2))).join("–")}{" "}
+            mL/100g/min
           </Text>
         )}
       </div>

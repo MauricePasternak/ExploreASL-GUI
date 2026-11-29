@@ -12,7 +12,8 @@ import { useGlobalStore } from "../../stores/globalStore";
 import type { SubjectInfo } from "../../schemas/processingSchemas";
 import type { MetadataGroup, SubjectRow } from "../../schemas/importSchemas";
 import type { ManifestVerdict } from "../../schemas/project";
-import { generateVerdictsCsv } from "../../lib/manifestCsvExport";
+import { generateRatingsTable } from "../../lib/manifestCsvExport";
+import { deriveReviewUnits } from "../../stores/manifestStore";
 import { flattenRunDataPar, generateMethodsParagraph } from "../../lib/manifestMethods";
 import { projectFixture } from "../../test/projectFixtures";
 import { projectView } from "../../schemas/project";
@@ -179,14 +180,14 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("ManifestPreview", () => {
-  it.each(["markdown", "html", "csv"])(
+  it.each(["markdown", "html", "ratings"])(
     "manual %s export matches native export and confirms overwrite",
     async (format) => {
       mockAvailableSubjects = [subj1];
       mockVerdicts = { SUB_01: { status: "pass", setAt: 1 } };
       vi.mocked(exists).mockResolvedValue(true);
       vi.mocked(writeTextFile).mockResolvedValue(undefined);
-      const extension = format === "markdown" ? "md" : format;
+      const extension = format === "markdown" ? "md" : format === "ratings" ? "TsV" : format;
       const path = `/study/manifest.${extension}`;
       vi.mocked(save).mockResolvedValue(path);
       renderPreview();
@@ -532,9 +533,6 @@ describe("ManifestPreview", () => {
       expect(output).not.toContain("This Methods draft");
       expect(output).not.toMatch(/### (Methods|References)|<h3>(Methods|References)<\/h3>/);
     }
-    vi.mocked(save).mockResolvedValueOnce("/chosen/manifest.csv");
-    await userEvent.click(screen.getByTestId("export-csv-btn"));
-    expect(vi.mocked(writeTextFile).mock.lastCall?.[1]).toContain("N_SubjectSessions,6\n");
   });
 
   // 13.6b — Ungrouped subjects appear in study parameters
@@ -821,18 +819,27 @@ describe("ManifestPreview", () => {
     );
   });
 
-  it("disables every export button for empty nested reviewer slices", () => {
+  it("disables empty review exports but allows No Info inventory without document verdicts", async () => {
     mockReviewers = [
       { id: "reviewer-1", label: "First", createdAt: "2026-01-01T00:00:00.000Z" },
       { id: "reviewer-2", label: "Second", createdAt: "2026-01-01T00:00:00.000Z" },
     ];
     mockVerdicts = { "reviewer-1": {}, "reviewer-2": {} } as any;
+    mockAvailableSubjects = [subj1];
 
     renderPreview();
 
     expect(screen.getByTestId("export-markdown-btn")).toBeDisabled();
     expect(screen.getByTestId("export-html-btn")).toBeDisabled();
-    expect(screen.getByTestId("export-csv-btn")).toBeDisabled();
+    expect(screen.getByTestId("export-ratings-btn")).toBeDisabled();
+    act(() => useManifestStore.setState({ qcLoaded: true, qcData: {} }));
+    expect(screen.getByTestId("export-ratings-btn")).toBeEnabled();
+    expect(screen.getByTestId("export-ratings-path")).toBeEnabled();
+    expect(screen.getByTestId("export-markdown-btn")).toBeDisabled();
+    expect(screen.getByTestId("export-html-btn")).toBeDisabled();
+    vi.mocked(save).mockResolvedValueOnce("/chosen/ratings.CSV");
+    await userEvent.click(screen.getByTestId("export-ratings-btn"));
+    expect(vi.mocked(writeTextFile).mock.lastCall?.[1]).toContain("SUB,01,,,,,,,,,,,");
   });
 
   it("excludes No Info subject sessions from multi-reviewer agreement", () => {
@@ -986,35 +993,23 @@ describe("ManifestPreview", () => {
     expect(buttons.map((button) => button.textContent)).toEqual([
       "Export Markdown",
       "Export HTML",
-      "Export CSV",
+      "Export ratings…",
     ]);
-    await userEvent.click(screen.getByTestId("export-csv-btn"));
+    await userEvent.click(screen.getByTestId("export-ratings-btn"));
     expect(save).toHaveBeenLastCalledWith({
       defaultPath: "/test/project/manifest_export.csv",
-      filters: [{ name: "CSV", extensions: ["csv"] }],
+      filters: [{ name: "CSV / TSV", extensions: ["csv", "tsv"] }],
     });
     expect(writeTextFile).toHaveBeenCalledTimes(writesBeforeCancel);
 
-    await userEvent.click(screen.getByTestId("export-csv-btn"));
+    await userEvent.click(screen.getByTestId("export-ratings-btn"));
     expect(writeTextFile).toHaveBeenLastCalledWith(
       "/chosen/manifest_export.csv",
-      generateVerdictsCsv({
-        reviewers: mockReviewers,
-        subjectSessions: ["SUB_01"],
-        verdicts: mockVerdicts as any,
-        qcMetrics: useManifestStore.getState().qcData ?? undefined,
-        agreement: {
-          numberOfReviewers: 2,
-          overall: { agreementRate: 1, kappa: null, ci95Lower: null, ci95Upper: null, n: 1 },
-          numberOfDisagreements: 0,
-          perGroup: [
-            {
-              group: "Ungrouped",
-              result: { agreementRate: 1, kappa: null, ci95Lower: null, ci95Upper: null, n: 1 },
-            },
-          ],
-        },
-      }),
+      generateRatingsTable(
+        useProjectStore.getState().project!.uiState.manifest,
+        mockAvailableSubjects,
+        deriveReviewUnits(mockAvailableSubjects, useManifestStore.getState().qcData, true),
+      ),
     );
   });
 

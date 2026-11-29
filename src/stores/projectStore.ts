@@ -5,6 +5,7 @@ import type {
   ProjectInspection_Serialize as ProjectInspection,
   ProjectSnapshot_Serialize as ProjectSnapshot,
   BidsReviewGroup_Serialize as BidsReviewGroup,
+  RunEndpoint,
 } from "../generated/bindings";
 import type {
   ProjectFile,
@@ -86,19 +87,35 @@ interface ProjectState {
   removeReviewer: (id: string) => Promise<void>;
   renameReviewer: (id: string, label: string) => Promise<void>;
   setActiveReviewerId: (id: string) => Promise<void>;
+  savePairReview: (
+    reviewerId: string,
+    review: Extract<ProjectEdit, { kind: "pairReview" }>["review"],
+    reaffirm?: boolean,
+  ) => Promise<void>;
+  removePairReview: (
+    reviewerId: string,
+    reference: RunEndpoint,
+    compared: RunEndpoint,
+  ) => Promise<void>;
   setManifestVerdict: (
     subjectSession: string,
     status: "pass" | "fail",
     options?: VerdictOptions,
     reviewerId?: string,
+    run?: string,
   ) => Promise<void>;
-  removeManifestVerdict: (subjectSession: string, reviewerId?: string) => Promise<void>;
+  removeManifestVerdict: (
+    subjectSession: string,
+    reviewerId?: string,
+    run?: string,
+  ) => Promise<void>;
   setResolvedVerdict: (
     subjectSession: string,
     status: "pass" | "fail",
     options?: VerdictOptions,
+    run?: string,
   ) => Promise<void>;
-  removeResolvedVerdict: (subjectSession: string) => Promise<void>;
+  removeResolvedVerdict: (subjectSession: string, run?: string) => Promise<void>;
   confirmBidsReview: () => Promise<void>;
 }
 
@@ -372,24 +389,40 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   removeReviewer: (id) => get().submitEdit({ kind: "removeReviewer", id }),
   renameReviewer: (id, label) => get().submitEdit({ kind: "renameReviewer", id, label }),
   setActiveReviewerId: (id) => get().submitEdit({ kind: "activeReviewer", id }),
-  setManifestVerdict: (subjectSession, status, options, reviewerId) =>
+  savePairReview: (reviewerId, review, reaffirm = false) =>
+    get().submitEdit({ kind: "pairReview", reviewerId, review, reaffirm }),
+  removePairReview: (reviewerId, reference, compared) =>
+    get().submitEdit({ kind: "removePairReview", reviewerId, reference, compared }),
+  setManifestVerdict: (subjectSession, status, options, reviewerId, run) =>
     get().submitEdit({
       kind: "verdict",
       subjectSession,
       reviewerId: reviewerId ?? null,
+      ...(run === undefined ? {} : { run }),
       value: verdict(status, options),
     }),
-  removeManifestVerdict: (subjectSession, reviewerId) =>
+  removeManifestVerdict: (subjectSession, reviewerId, run) =>
     get().submitEdit({
       kind: "verdict",
       subjectSession,
       reviewerId: reviewerId ?? null,
+      ...(run === undefined ? {} : { run }),
       value: null,
     }),
-  setResolvedVerdict: (subjectSession, status, options) =>
-    get().submitEdit({ kind: "resolution", subjectSession, value: verdict(status, options) }),
-  removeResolvedVerdict: (subjectSession) =>
-    get().submitEdit({ kind: "resolution", subjectSession, value: null }),
+  setResolvedVerdict: (subjectSession, status, options, run) =>
+    get().submitEdit({
+      kind: "resolution",
+      subjectSession,
+      ...(run === undefined ? {} : { run }),
+      value: verdict(status, options),
+    }),
+  removeResolvedVerdict: (subjectSession, run) =>
+    get().submitEdit({
+      kind: "resolution",
+      subjectSession,
+      ...(run === undefined ? {} : { run }),
+      value: null,
+    }),
   confirmBidsReview: async () => {
     const review = useImportStore.getState().bidsReview;
     // Draft metadata may contain null/unknown JSON; native acceptance validates it.

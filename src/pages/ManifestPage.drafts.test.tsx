@@ -30,6 +30,17 @@ async function renderReview(disagreement = false) {
     },
   };
   manifest.resolvedVerdicts = disagreement ? { "sub-01_01": { status: "pass", setAt: 1 } } : {};
+  if (disagreement) {
+    manifest.runVerdicts = {
+      [first.id]: {
+        "sub-01_01": {
+          "1": { status: "pass", setAt: 1 },
+          "2": { status: "fail", reason: "motion", setAt: 1 },
+        },
+      },
+      [second.id]: { "sub-01_01": { "1": { status: "pass", setAt: 1 } } },
+    };
+  }
   useProjectStore.setState({ project: projectView(snapshot), loaded: true, draftErrors: {} });
   activateProjectLease("project-1", "/project");
   useProcessingStore.setState({
@@ -40,7 +51,7 @@ async function renderReview(disagreement = false) {
         session: "01",
         hasStructural: true,
         hasASL: true,
-        aslRuns: [],
+        aslRuns: disagreement ? ["1", "2", "2"] : [],
       },
     ],
     subjectStatuses: [],
@@ -113,9 +124,10 @@ it.each(["notes", "Fail"])(
     expect(screen.queryByTestId("verdict-notes-sub-01_01")).not.toBeInTheDocument();
     expect(screen.getByTestId("next-button")).toBeDisabled();
     act(() => useManifestStore.getState().setStep(1));
-    expect(screen.getByTestId("manifest-preview")).toBeInTheDocument();
+    expect(screen.queryByTestId("manifest-preview")).not.toBeInTheDocument();
     await expect(useProjectStore.getState().flushEdits()).rejects.toThrow(error);
     act(() => useManifestStore.getState().setStep(0));
+    fireEvent.change(screen.getByTestId("qc-search"), { target: { value: "" } });
     if (kind === "notes") expect(screen.getByTestId("verdict-notes-sub-01_01")).toHaveValue(draft);
     else expect(screen.getByTestId("verdict-reason-sub-01_01")).toBeInTheDocument();
     expect(screen.getByTestId("next-button")).toBeDisabled();
@@ -124,10 +136,58 @@ it.each(["notes", "Fail"])(
 
 it("retains pending Fail resolution across Back/Next and reconciles changed original ratings", async () => {
   const user = userEvent.setup();
-  const { snapshot, first } = await renderReview(true);
+  const { snapshot, first, second } = await renderReview(true);
+  expect(screen.getByTestId("next-button")).toBeDisabled();
+  expect(screen.getByTestId(`reviewer-completion-${first.id}`)).toHaveTextContent("3/3");
+  expect(screen.getByTestId(`reviewer-completion-${second.id}`)).toHaveTextContent("2/3");
+  snapshot.document.uiState.manifest.activeReviewerId = second.id;
+  vi.mocked(invoke).mockResolvedValueOnce({ ...structuredClone(snapshot), acceptedRevision: 1 });
+  await user.click(screen.getByTestId(`reviewer-tab-${second.id}`));
+  snapshot.document.uiState.manifest.runVerdicts![second.id]["sub-01_01"]["2"] = {
+    status: "pass",
+    setAt: 1,
+  };
+  const edit = vi.spyOn(useProjectStore.getState(), "setManifestVerdict");
+  await user.click(
+    within(screen.getByTestId("verdict-control-sub-01_01/run/2")).getByRole("radio", {
+      name: "Fail",
+    }),
+  );
+  expect(screen.getByTestId("verdict-reason-sub-01_01/run/2")).toBeInTheDocument();
+  expect(screen.queryByTestId("verdict-reason-sub-01_01/run/1")).not.toBeInTheDocument();
+  vi.mocked(invoke).mockResolvedValueOnce({ ...structuredClone(snapshot), acceptedRevision: 2 });
+  await user.click(
+    within(screen.getByTestId("verdict-control-sub-01_01/run/2")).getByRole("radio", {
+      name: "Pass",
+    }),
+  );
+  expect(edit).toHaveBeenCalledWith("sub-01_01", "pass", {}, second.id, "2");
+  await user.click(screen.getByTestId("next-button"));
+  expect(screen.getByTestId("resolution-next-button")).toBeDisabled();
+  await user.click(screen.getByTestId("view-images-sub-01_01/run/2"));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("get_subject_session_qc", {
+      projectRoot: "/project",
+      subjectSession: "sub-01_01",
+      module: "asl",
+      run: "2",
+    }),
+  );
+  await user.click(screen.getByTestId("report-viewer-modal-close"));
+  snapshot.document.uiState.manifest.resolvedRunVerdicts = {
+    "sub-01_01": { "2": { status: "pass", setAt: 1 } },
+  };
+  vi.mocked(invoke).mockResolvedValueOnce({ ...structuredClone(snapshot), acceptedRevision: 3 });
+  await user.click(
+    within(screen.getByTestId("final-verdict-sub-01_01/run/2")).getByRole("radio", {
+      name: "Pass",
+    }),
+  );
   expect(screen.getByTestId("resolution-next-button")).toBeEnabled();
   await user.click(
-    within(screen.getByTestId("final-verdict-sub-01_01")).getByRole("radio", { name: "Fail" }),
+    within(screen.getByTestId("final-verdict-sub-01_01/run/2")).getByRole("radio", {
+      name: "Fail",
+    }),
   );
   await expect(useProjectStore.getState().flushEdits()).rejects.toThrow(
     "Complete pending Fail resolutions",
@@ -138,14 +198,14 @@ it("retains pending Fail resolution across Back/Next and reconciles changed orig
     "Complete pending Fail resolutions",
   );
   await user.click(screen.getByTestId("next-button"));
-  expect(screen.getByTestId("final-reason-sub-01_01")).toBeInTheDocument();
+  expect(screen.getByTestId("final-reason-sub-01_01/run/2")).toBeInTheDocument();
   expect(screen.getByTestId("resolution-next-button")).toBeDisabled();
   const changed = structuredClone(snapshot);
-  changed.document.uiState.manifest.verdicts[first.id]["sub-01_01"].setAt = 2;
-  changed.document.uiState.manifest.resolvedVerdicts = {};
+  changed.document.uiState.manifest.runVerdicts![first.id]["sub-01_01"]["2"].setAt = 2;
+  changed.document.uiState.manifest.resolvedRunVerdicts = {};
   act(() => useProjectStore.setState({ project: projectView(changed) }));
   await waitFor(() =>
     expect(useProjectStore.getState().draftErrors["manifest:resolution"]).toBeUndefined(),
   );
-  expect(screen.queryByTestId("final-reason-sub-01_01")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("final-reason-sub-01_01/run/2")).not.toBeInTheDocument();
 });

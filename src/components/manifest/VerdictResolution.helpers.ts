@@ -1,11 +1,17 @@
-import type { ManifestVerdict } from "../../schemas/project";
-import type { ManifestDisagreement } from "../../stores/manifestStore";
+import type { ManifestUiState } from "../../schemas/project";
+import { resolvedVerdict, type ManifestDisagreement } from "../../stores/manifestStore";
 
 export function areDisagreementsResolved(
   disagreements: ManifestDisagreement[],
-  resolvedVerdicts: Record<string, ManifestVerdict> | undefined,
+  resolvedVerdicts: ManifestUiState["resolvedVerdicts"] | undefined,
+  resolvedRunVerdicts?: ManifestUiState["resolvedRunVerdicts"],
 ) {
   return disagreements.every((disagreement) =>
-    Boolean(resolvedVerdicts?.[disagreement.subjectSession]),
+    Boolean(
+      resolvedVerdict(
+        { resolvedVerdicts: resolvedVerdicts ?? {}, resolvedRunVerdicts },
+        disagreement,
+      ),
+    ),
   );
 }

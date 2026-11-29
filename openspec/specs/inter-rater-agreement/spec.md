@@ -15,7 +15,7 @@ Manifest payload construction SHALL derive uncached agreement from eligible, com
 - **WHEN** the payload builder evaluates available subject-sessions and QC state
 - **THEN** calculation ownership, eligibility, and excluded verdict sources SHALL follow these rules:
 
-The manifest preview payload builder SHALL derive agreement from current registered reviewers' original verdicts, metadata-group assignments, available SubjectSessions, and QC eligibility. It SHALL use the statistical functions in `src/lib/interRaterAgreement.ts`, without a separate manifest-store calculation action or cached agreement result. Preview and exports SHALL consume the derived payload.
+The manifest preview payload builder SHALL derive agreement from current registered reviewers' original verdicts, metadata-group assignments, available SubjectSessions, and QC eligibility. It SHALL use the statistical functions in `src/lib/interRaterAgreement.ts`, without a separate manifest-store calculation action or cached agreement result. Preview, Markdown and HTML SHALL consume the derived visit agreement payload.
 
 Only available SubjectSessions rated by every registered reviewer SHALL contribute to overall and per-group statistics and disagreement counts. After successful QC loading, No Info SubjectSessions SHALL be excluded even if stored verdicts remain. A failed QC load SHALL NOT itself exclude SubjectSessions. Resolved verdicts and verdict slices belonging to unregistered reviewers SHALL NOT affect initial agreement.
 
@@ -239,7 +239,7 @@ When in multi-reviewer mode, the manifest Preview step SHALL display an "Inter-R
 
 1. **Overall statistics table** with rows: Number of Reviewers, Overall Initial Agreement Rate formatted as `"N% (agreed/total)"`, Kappa (κ) with 95% CI in bracket notation (e.g., `"κ = 0.82 [0.71, 0.90]"`), Number of Subject-Sessions (n), Subject-Sessions Requiring Resolution (count of disagreements).
 2. **Per-group statistics table** with one row per MetadataGroup, each showing: Group Label, n (subject-sessions), Initial Agreement Rate formatted as `"N% (agreed/total)"`, Kappa with CI (or "N/A" if `kappa` is `null`).
-3. **Kappa guidance** beneath the summary: `Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject-session counts.` The same guidance SHALL appear in Markdown and HTML exports, but not CSV output.
+3. **Kappa guidance** beneath the summary: `Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject-session counts.` The same guidance SHALL appear in Markdown and HTML exports but SHALL NOT appear in the ratings table.
 
 Preview and Markdown/HTML exports SHALL label overall n, per-group n, and counts requiring resolution as subject-sessions (participant visits: GUI/BIDS Sessions, ExploreASL Visits), not unique participants. Repeated visits SHALL remain separate rated units; this labeling SHALL NOT change eligibility, resolution, Kappa, confidence intervals, agreement rates, or persisted schema.
 
@@ -250,7 +250,7 @@ Preview and Markdown/HTML exports SHALL label overall n, per-group n, and counts
 
 The section SHALL NOT be rendered in single-reviewer mode.
 
-The separate QC Summary Initial Agreement Rate SHALL remain percentage-only. Markdown/HTML agreement exports SHALL include agreed/total counts for the overall rate but SHALL retain percentage-only per-group rates; CSV SHALL retain numeric agreement ratios.
+The separate QC Summary Initial Agreement Rate SHALL remain percentage-only. Markdown/HTML agreement exports SHALL include agreed/total counts for the overall rate but SHALL retain percentage-only per-group rates.
 
 #### Scenario: Agreement section rendered in multi-reviewer mode
 
@@ -275,7 +275,7 @@ The separate QC Summary Initial Agreement Rate SHALL remain percentage-only. Mar
 #### Scenario: Per-group preview rate includes counts without changing exports
 
 - **WHEN** a group's single eligible SubjectSession has unanimous reviewer verdicts
-- **THEN** its Inter-Rater Agreement preview row SHALL show `"100% (1/1)"` and Kappa `"N/A"`, its QC Summary and Markdown/HTML per-group rates SHALL show `"100%"`, and its CSV agreement ratio SHALL be `1`
+- **THEN** its Inter-Rater Agreement preview row SHALL show `"100% (1/1)"` and Kappa `"N/A"`, and its QC Summary and Markdown/HTML per-group rates SHALL show `"100%"`.
 
 ### Requirement: Pure TypeScript Implementation
 

@@ -11,7 +11,7 @@ import type { SubjectInfo, SubjectModuleStatus } from "../../schemas/processingS
 import type { ManifestVerdict } from "../../schemas/project";
 import type { MetadataGroup, SubjectRow } from "../../schemas/importSchemas";
 import { useProjectStore } from "../../stores/projectStore";
-import { useManifestStore } from "../../stores/manifestStore";
+import { deriveReviewUnits, useManifestStore } from "../../stores/manifestStore";
 import { useProcessingStore } from "../../stores/processingStore";
 import { projectFixture } from "../../test/projectFixtures";
 import { projectView } from "../../schemas/project";
@@ -151,6 +151,8 @@ function buildProjectState() {
 // ---------------------------------------------------------------------------
 
 function TableHarness({ reviewerId }: { reviewerId?: string }) {
+  const qcData = useManifestStore((s) => s.qcData);
+  const qcLoaded = useManifestStore((s) => s.qcLoaded);
   const draftState = useState<QcSelectionDrafts>(() => ({
     pendingFails: new Map(),
     notes: new Map(),
@@ -159,6 +161,7 @@ function TableHarness({ reviewerId }: { reviewerId?: string }) {
     <>
       <QcSelectionTable
         availableSubjects={mockAvailableSubjects}
+        units={deriveReviewUnits(mockAvailableSubjects, qcData, qcLoaded)}
         statusesReady
         reviewerId={reviewerId}
         draftState={draftState}
@@ -258,7 +261,7 @@ describe("QcSelectionTable", () => {
     mockActiveReviewerId = reviewer1.id;
   }
 
-  it("uses only the supplied reviewer verdict slice in multi-reviewer mode", () => {
+  it("uses only the supplied reviewer verdict slice in multi-reviewer mode", async () => {
     setupMultiReviewerVerdicts();
     mockActiveReviewerId = reviewer2.id;
     mockNestedVerdicts = {
@@ -273,6 +276,52 @@ describe("QcSelectionTable", () => {
     ).toBeTruthy();
     expect(screen.getByTestId("qc-filter-count-neutral")).toHaveTextContent("2");
     expect(screen.getByTestId("qc-filter-count-pass")).toHaveTextContent("0");
+    cleanup();
+    mockAvailableSubjects = ["01", "02"].map((session) => ({
+      ...subject1,
+      subjectSession: `sub-01_${session}`,
+      session,
+      aslRuns: ["1", "2"],
+      sourceFiles: ["1", "2"].map((aslRun) => ({
+        relativeFilename: `ses-${session}/run-${aslRun}_asl.nii`,
+        aslRun,
+      })),
+    }));
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "read_pair_evidence") throw new Error("Evidence unavailable");
+      return [];
+    });
+    renderTable({ reviewerId: reviewer1.id });
+    act(() =>
+      useProjectStore.setState(({ project }) => ({
+        project: { ...project!, allowedPhases: ["manifest"] },
+      })),
+    );
+    fireEvent.change(screen.getByTestId("qc-search"), { target: { value: "01" } });
+    fireEvent.change(screen.getByTestId("qc-visit-filter"), { target: { value: "02" } });
+    const user = userEvent.setup();
+    const visitAction = screen.getByTestId("compare-visits-sub-01_02");
+    await user.click(within(screen.getByTestId("verdict-control-sub-01_02")).getByText("Fail"));
+    await user.click(visitAction);
+    let dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByLabelText("Reference visit")).toHaveValue("sub-01_02");
+    expect(dialog.getByLabelText("Reference ASL run")).toHaveValue("");
+    expect(dialog.getByTestId("pair-fixed-reviewer")).toHaveTextContent("Reviewer 1");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(visitAction).toHaveFocus());
+    const runAction = screen.getByTestId("compare-visits-sub-01_02/run/2");
+    await user.click(runAction);
+    dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByLabelText("Reference ASL run")).toHaveValue("2");
+    expect(dialog.getByLabelText("Compared visit")).toHaveValue("");
+    await user.click(dialog.getByRole("button", { name: "Close comparison" }));
+    await waitFor(() => expect(runAction).toHaveFocus());
+    expect(screen.getByTestId("qc-search")).toHaveValue("01");
+    expect(screen.getByTestId("qc-visit-filter")).toHaveValue("02");
+    expect(screen.getByTestId("verdict-reason-sub-01_02")).toBeInTheDocument();
+    expect(useProjectStore.getState().project!.uiState.manifest.activeReviewerId).toBe(
+      reviewer2.id,
+    );
   });
 
   it("does not read a verdict slice for an unregistered reviewer", () => {
@@ -387,6 +436,7 @@ describe("QcSelectionTable", () => {
   it("bulk marks complete rows only for its reviewer and skips No Info", async () => {
     const user = userEvent.setup();
     setupMultiReviewerVerdicts();
+    mockAvailableSubjects = [{ ...subject1, aslRuns: ["1", "2"] }, subject2];
     mockActiveReviewerId = reviewer2.id;
     mockNestedVerdicts = {
       [reviewer1.id]: {},
@@ -401,7 +451,10 @@ describe("QcSelectionTable", () => {
 
     useManifestStore.setState({ qcLoaded: true, qcData: { "sub-01_01": emptyQc } });
     renderTable({ reviewerId: reviewer1.id });
+    const submit = vi.spyOn(useProjectStore.getState(), "setManifestVerdict");
     await user.click(screen.getByTestId("bulk-mark-pass"));
+    expect(submit).toHaveBeenCalledExactlyOnceWith("sub-01_01", "pass", {}, reviewer1.id);
+    submit.mockRestore();
 
     expect(useProjectStore.getState().project?.uiState.manifest?.verdicts).toEqual({
       [reviewer1.id]: { "sub-01_01": { status: "pass", setAt: 0 } },
@@ -479,6 +532,7 @@ describe("QcSelectionTable", () => {
       "pass",
       { reason: undefined, notes: "🧠".repeat(500) },
       reviewer1.id,
+      undefined,
     );
     submit.mockRestore();
   });

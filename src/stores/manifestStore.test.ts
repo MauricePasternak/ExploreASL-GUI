@@ -2,7 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { readTextFile } from "@tauri-apps/plugin-fs";
 import { exists } from "@tauri-apps/plugin-fs";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { deriveDisagreements, reviewerMode, useManifestStore } from "./manifestStore";
+import {
+  deriveDisagreements,
+  deriveReviewUnits,
+  reviewerMode,
+  useManifestStore,
+} from "./manifestStore";
 import {
   activateProjectLease,
   invalidateProjectLease,
@@ -185,9 +190,22 @@ describe("useManifestStore multi-reviewer derived state", () => {
       },
     });
 
-    expect(deriveDisagreements(mockGetState().project.uiState.manifest)).toEqual([
+    const units = deriveReviewUnits(
+      ["01", "02", "03", "04"].map((subject) => ({
+        subjectSession: `sub-${subject}_01`,
+        subject,
+        session: "01",
+        hasStructural: true,
+        hasASL: subject === "01",
+        aslRuns: ["1", "2", "2"],
+      })),
+      null,
+      false,
+    );
+    expect(units).toHaveLength(6);
+    expect(deriveDisagreements(mockGetState().project.uiState.manifest, units)).toEqual([
       {
-        subjectSession: "sub-01_01",
+        ...units[0],
         verdictsByReviewer: {
           "reviewer-a": pass,
           "reviewer-b": coverageFail,
@@ -195,7 +213,7 @@ describe("useManifestStore multi-reviewer derived state", () => {
         },
       },
       {
-        subjectSession: "sub-03_01",
+        ...units[4],
         verdictsByReviewer: {
           "reviewer-a": pass,
           "reviewer-b": coverageFail,
@@ -203,6 +221,10 @@ describe("useManifestStore multi-reviewer derived state", () => {
         },
       },
     ]);
+    units[0].qcState = "no_info";
+    expect(deriveDisagreements(mockGetState().project.uiState.manifest, units.slice(0, 4))).toEqual(
+      [],
+    );
   });
 
   it("computes indexed single-reviewer staleness from prior-module mtimes only", () => {
@@ -232,6 +254,7 @@ describe("useManifestStore multi-reviewer derived state", () => {
         "reviewer-b": { "sub-01_01": { status: "pass", setAt: 20 } },
         "reviewer-c": {},
       },
+      runVerdicts: { "reviewer-b": { "sub-01_01": { "2": { status: "pass", setAt: 10 } } } },
     });
     useManifestStore.setState({ priorModulesMtimes: { "sub-01_01": 20 } });
 
@@ -239,7 +262,7 @@ describe("useManifestStore multi-reviewer derived state", () => {
 
     expect(useManifestStore.getState().staleVerdicts).toEqual({
       "reviewer-a": new Set(["sub-01_01"]),
-      "reviewer-b": new Set(),
+      "reviewer-b": new Set(["sub-01_01/run/2"]),
       "reviewer-c": new Set(),
     });
   });

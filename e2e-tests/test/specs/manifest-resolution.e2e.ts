@@ -36,7 +36,8 @@ describe("Manifest verdict resolution", () => {
     );
 
     const disagreementRows = await $$('[data-testid="verdict-resolution-table"] tbody tr');
-    expect(disagreementRows).toHaveLength(2);
+    expect(disagreementRows).toHaveLength(3);
+    await waitForTextContent("[data-testid='resolution-state-sub-02_01/run/2']", "Pending");
     await waitForTextContent("[data-testid='resolution-state-sub-01_01']", "Resolved");
     await waitForTextContent("[data-testid='resolution-state-sub-02_01']", "Pending");
 
@@ -51,6 +52,9 @@ describe("Manifest verdict resolution", () => {
       "All disagreements resolved",
     );
     await waitForTextContent("[data-testid='resolution-state-sub-02_01']", "Resolved");
+    await waitForTextContent("[data-testid='resolution-state-sub-02_01/run/2']", "Resolved");
     await expect($("[data-testid='resolution-next-button']")).toBeEnabled();
+    await $("[data-testid='resolution-next-button']").click();
+    await expect($("[data-testid='manifest-preview']")).toBeDisplayed();
   });
 });

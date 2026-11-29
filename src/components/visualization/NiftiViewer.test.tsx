@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { Niivue, NVImage } from "@niivue/niivue";
 import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useVisualizationStore } from "../../stores/visualizationStore";
 import NiftiViewer from "./NiftiViewer";
+import { visitPairDelta } from "../../lib/visitPairDelta";
 import {
   activateProjectLease,
   invalidateProjectLease,
@@ -56,6 +58,49 @@ function renderComponent() {
 }
 
 describe("NiftiViewer", () => {
+  it("subtracts calibrated scalars only on paired run coverage without changing sources", async () => {
+    const voxels = Float32Array.from([10, 10, 0, -10, 1, NaN, 1, 2]);
+    const bytes = NVImage.createNiftiArray([2, 2, 2], [1, 1, 1], undefined, 16, voxels);
+    // NiiVue's declaration omits its runtime defaults after the filename.
+    const a = await NVImage.new(
+      ...([bytes.buffer, "reference.nii"] as unknown as Parameters<typeof NVImage.new>),
+    );
+    const b = a.clone();
+    b.img = Float32Array.from([0, 0, 0, 20, 1, 3, Infinity, 2]);
+    Object.assign(a.hdr!, { scl_slope: 2, scl_inter: 0, xyzt_units: 2 });
+    Object.assign(b.hdr!, { scl_slope: 1, scl_inter: 0, xyzt_units: 2 });
+    const ma = a.clone(),
+      mb = a.clone();
+    ma.img = Float32Array.from([0, 1, 1, 1, 1, 1, 1, 1]);
+    mb.img = Float32Array.from([1, 1, 1, 1, 0, 1, 1, NaN]);
+    const before = [a, b, ma, mb].map((v) => Array.from(v.img!));
+    const { difference, color } = visitPairDelta(a, b, ma, mb);
+    expect(Array.from(difference.img!)).toEqual([NaN, -20, 0, 40, NaN, NaN, NaN, NaN]);
+    expect([difference.hdr!.scl_slope, difference.hdr!.scl_inter]).toEqual([1, 0]);
+    expect(color.hdr!.datatypeCode).toBe(2304);
+    expect(Array.from(color.img!).filter((_, i) => i % 4 === 3)).toEqual([
+      0, 255, 0, 255, 0, 0, 0, 0,
+    ]);
+    expect([a, b, ma, mb].map((v) => Array.from(v.img!))).toEqual(before);
+  });
+
+  it("accepts singleton scalar frames but rejects a translated same-shape grid", async () => {
+    const voxels = new Float32Array(8).fill(1);
+    const bytes = NVImage.createNiftiArray([2, 2, 2], [1, 1, 1], undefined, 16, voxels);
+    const a = await NVImage.new(
+      ...([bytes.buffer, "scalar.nii"] as unknown as Parameters<typeof NVImage.new>),
+    );
+    a.hdr!.xyzt_units = 2;
+    a.hdr!.dims[0] = 4;
+    a.hdr!.dims[4] = 1;
+    const b = a.clone();
+    expect(() => visitPairDelta(a, b, a, b)).not.toThrow();
+    b.hdr!.affine = b.hdr!.affine.map((row, i) =>
+      row.map((v, j) => v + (i === 0 && j === 3 ? 1 : 0)),
+    );
+    expect(() => visitPairDelta(a, b, a, b)).toThrow(/grid/);
+  });
+
   beforeEach(() => {
     resetProjectLifecycleForTests();
     useVisualizationStore.setState({
@@ -89,14 +134,26 @@ describe("NiftiViewer", () => {
     expect(await screen.findByTestId("viewer-error")).toHaveTextContent("WebGL2 not available");
   });
 
-  it("renders canvas when webgl available", () => {
+  it("renders canvas when webgl available", async () => {
+    const loseContext = vi.fn();
     HTMLCanvasElement.prototype.getContext = vi.fn((type: string) => {
-      if (type === "webgl2") return {} as WebGL2RenderingContext;
+      if (type === "webgl2")
+        return { getExtension: () => ({ loseContext }) } as unknown as WebGL2RenderingContext;
       return originalGetContext.call(document.createElement("canvas"), type);
     }) as typeof originalGetContext;
-    renderComponent();
+    const view = render(
+      <StrictMode>
+        <MantineProvider env="test">
+          <NiftiViewer pane="primary" modality="qCBF" scan={null} />
+        </MantineProvider>
+      </StrictMode>,
+    );
+    await act(async () => {});
+    expect(loseContext).not.toHaveBeenCalled();
     expect(screen.getByTestId("niivue-canvas")).toBeInTheDocument();
     expect(screen.getByTestId("primary-hover")).toHaveTextContent("—");
+    view.unmount();
+    expect(loseContext).toHaveBeenCalledOnce();
   });
 
   it.each([1738, 60])(

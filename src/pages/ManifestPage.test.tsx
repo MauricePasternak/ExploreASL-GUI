@@ -17,24 +17,8 @@ let mockQcLoaded = false;
 let renderedReviewerIds: (string | undefined)[] = [];
 let mockAvailableSubjects: { subjectSession: string }[] = [];
 
-vi.mock("../stores/manifestStore", () => ({
-  deriveDisagreements: (manifest: any) => {
-    const reviewers = manifest?.reviewers ?? [];
-    if (reviewers.length <= 1) return [];
-    const verdicts = manifest?.verdicts ?? {};
-    const subjectSessions = new Set<string>(
-      reviewers.flatMap((reviewer: any) => Object.keys(verdicts[reviewer.id] ?? {})),
-    );
-    return Array.from(subjectSessions).flatMap((subjectSession) => {
-      const verdictsByReviewer = Object.fromEntries(
-        reviewers.map((reviewer: any) => [reviewer.id, verdicts[reviewer.id]?.[subjectSession]]),
-      );
-      const statuses = Object.values(verdictsByReviewer).map((verdict: any) => verdict?.status);
-      return statuses.every(Boolean) && new Set(statuses).size > 1
-        ? [{ subjectSession, verdictsByReviewer }]
-        : [];
-    });
-  },
+vi.mock("../stores/manifestStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../stores/manifestStore")>()),
   useManifestStore: Object.assign(
     vi.fn((selector?: any) => {
       const state = {
@@ -147,6 +131,7 @@ describe("ManifestPage", () => {
   });
 
   it("renders Preview at step 1 rather than a nonexistent Resolution step when unanimous", async () => {
+    mockQcLoaded = true;
     mockStep = 1;
     await renderPage();
     expect(screen.getByTestId("manifest-preview")).toBeInTheDocument();
@@ -154,6 +139,7 @@ describe("ManifestPage", () => {
   });
 
   it("normalizes a stale third-step state to Preview and returns to QC when Resolution disappears", async () => {
+    mockQcLoaded = true;
     const user = userEvent.setup();
     mockStep = 2;
     await renderPage();
@@ -246,6 +232,8 @@ describe("ManifestPage", () => {
   });
 
   it("returns Preview to Resolution when a current disagreement is introduced", async () => {
+    mockAvailableSubjects = [{ subjectSession: "sub-01_01" }];
+    mockQcLoaded = true;
     const reviewerOne = "11111111-1111-4111-8111-111111111111";
     const reviewerTwo = "22222222-2222-4222-8222-222222222222";
     mockStep = 2;
@@ -323,6 +311,8 @@ describe("ManifestPage", () => {
   });
 
   it("blocks preview until every current disagreement is resolved", async () => {
+    mockAvailableSubjects = [{ subjectSession: "sub-01_01" }];
+    mockQcLoaded = true;
     const user = userEvent.setup();
     const reviewerOne = "11111111-1111-4111-8111-111111111111";
     const reviewerTwo = "22222222-2222-4222-8222-222222222222";
@@ -354,6 +344,8 @@ describe("ManifestPage", () => {
   });
 
   it("does not let stale resolutions satisfy a newly introduced disagreement", async () => {
+    mockAvailableSubjects = [{ subjectSession: "sub-new_01" }];
+    mockQcLoaded = true;
     const reviewerOne = "11111111-1111-4111-8111-111111111111";
     const reviewerTwo = "22222222-2222-4222-8222-222222222222";
     mockStep = 1;

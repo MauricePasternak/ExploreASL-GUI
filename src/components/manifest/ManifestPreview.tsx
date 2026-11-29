@@ -2,7 +2,12 @@ import { Accordion, Box, Button, Code, Group, Stack, Table, Text, Title } from "
 import { Fragment } from "react";
 import { useProjectStore } from "../../stores/projectStore";
 import type { SubjectInfo } from "../../schemas/processingSchemas";
-import { useManifestStore } from "../../stores/manifestStore";
+import {
+  deriveReviewUnits,
+  originalVerdict,
+  resolvedVerdict,
+  useManifestStore,
+} from "../../stores/manifestStore";
 import { useGlobalStore } from "../../stores/globalStore";
 import {
   aggregateFailReasons,
@@ -18,7 +23,7 @@ import {
   sanitiseDataParForExport,
 } from "../../lib/manifestExport";
 import type { ManifestPayload } from "../../lib/manifestExport";
-import { generateVerdictsCsv } from "../../lib/manifestCsvExport";
+import { generateRatingsTable, selectFinalVerdict } from "../../lib/manifestCsvExport";
 import { cohensKappa, fleissKappa, type KappaResult } from "../../lib/interRaterAgreement";
 import AgreementSummary from "./AgreementSummary";
 import PathEntryButton from "../common/PathEntryButton";
@@ -32,11 +37,16 @@ import "./Manifest.css";
 
 const ARRAY_PARAM_UNIQUE_THRESHOLD = 5;
 const EXPORT_FORMATS = [
-  { format: "md", label: "Markdown", id: "markdown", filename: "manifest.md" },
-  { format: "html", label: "HTML", id: "html", filename: "manifest.html" },
-  { format: "csv", label: "CSV", id: "csv", filename: "manifest_export.csv" },
+  { format: "md", label: "Markdown", id: "markdown", filename: "manifest.md", extensions: ["md"] },
+  { format: "html", label: "HTML", id: "html", filename: "manifest.html", extensions: ["html"] },
+  {
+    format: "ratings",
+    label: "ratings…",
+    id: "ratings",
+    filename: "manifest_export.csv",
+    extensions: ["csv", "tsv"],
+  },
 ] as const;
-type NestedVerdicts = Record<string, Record<string, ManifestVerdict>>;
 type Reviewer = { id: string; label: string; createdAt: string };
 
 function normaliseSubjectSession(subjectSession: string): string {
@@ -49,26 +59,9 @@ function isMultiReviewerMode(
   return (reviewers?.length ?? 0) >= 2;
 }
 
-function resolveFinalVerdict(
-  subjectSession: string,
-  reviewers: readonly Reviewer[] | undefined,
-  verdicts: NestedVerdicts,
-  resolvedVerdicts: Record<string, ManifestVerdict> | undefined,
-): ManifestVerdict | undefined {
-  const resolved = resolvedVerdicts?.[subjectSession];
-  if (resolved) return resolved;
-  if (!reviewers?.length) return undefined;
-  const reviewerVerdicts = verdicts;
-  const entries = reviewers.map((reviewer) => reviewerVerdicts[reviewer.id]?.[subjectSession]);
-  if (entries.some((verdict) => verdict === undefined)) return undefined;
-  return entries.every((verdict) => verdict?.status === entries[0]?.status)
-    ? entries[0]
-    : undefined;
-}
-
 function agreementFor(
   reviewers: readonly Reviewer[],
-  verdicts: NestedVerdicts,
+  verdicts: Record<string, Record<string, ManifestVerdict>>,
   groupLabels: readonly string[],
   groupForSubjectSession: ReadonlyMap<string, string>,
   eligibleSubjectSessions: ReadonlySet<string>,
@@ -123,17 +116,12 @@ function agreementFor(
     const statuses = reviewers.map((reviewer) => statusesByReviewer[reviewer.id][subjectSession]);
     return !statuses.every((status) => status === statuses[0]);
   }).length;
-  return { overall: calculate(completeSet), perGroup, disagreementCount };
-}
-
-function hasVerdictEntries(
-  reviewers: readonly Reviewer[] | undefined,
-  verdicts: NestedVerdicts | undefined,
-): boolean {
-  if (!verdicts) return false;
-  return Boolean(
-    reviewers?.some((reviewer) => Object.keys(verdicts[reviewer.id] ?? {}).length > 0),
-  );
+  return {
+    numberOfReviewers: reviewers.length,
+    overall: calculate(completeSet),
+    perGroup,
+    numberOfDisagreements: disagreementCount,
+  };
 }
 
 /**
@@ -178,8 +166,7 @@ function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayl
 
   const reviewers = project?.uiState?.manifest?.reviewers as Reviewer[] | undefined;
   const multiReviewers = isMultiReviewerMode(reviewers) ? reviewers : undefined;
-  const verdicts = project?.uiState?.manifest?.verdicts ?? {};
-  const resolvedVerdicts = project?.uiState?.manifest?.resolvedVerdicts;
+  const manifest = project?.uiState?.manifest;
   const lastRun = project?.uiState?.processing?.population?.lastRun;
   const versions = {
     exploreASL:
@@ -267,10 +254,10 @@ function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayl
   const agreement = multiReviewers
     ? agreementFor(
         multiReviewers,
-        verdicts as NestedVerdicts,
+        manifest?.verdicts ?? {},
         [
           ...metadataGroups.map((group) => group.label),
-          ...(ungroupedMembers.length > 0 ? ["Ungrouped"] : []),
+          ...(ungroupedMembers.length ? ["Ungrouped"] : []),
         ],
         groupForSubjectSession,
         new Set(
@@ -304,7 +291,10 @@ function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayl
       motionExclusionPct?: number | null;
     }> = [];
     for (const s of members) {
-      const v = resolveFinalVerdict(s.subjectSession, reviewers, verdicts, resolvedVerdicts);
+      const v = selectFinalVerdict(
+        (reviewers ?? []).map((reviewer) => originalVerdict(manifest, reviewer.id, s)),
+        resolvedVerdict(manifest, s),
+      );
       if (!v) continue;
 
       const isNoInfo = qcLoaded && qcData != null && !(s.subjectSession in qcData);
@@ -385,15 +375,7 @@ function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayl
     methodsParagraphs,
     methodsReferences,
     dataPar: dataPar ?? {},
-    agreement:
-      agreement && multiReviewers
-        ? {
-            numberOfReviewers: multiReviewers.length,
-            overall: agreement.overall,
-            numberOfDisagreements: agreement.disagreementCount,
-            perGroup: agreement.perGroup,
-          }
-        : undefined,
+    agreement,
   };
 }
 
@@ -406,8 +388,21 @@ export default function ManifestPreview({
   const project = useProjectStore((s) => s.project);
   const reviewers = project?.uiState?.manifest?.reviewers as Reviewer[] | undefined;
   const rawVerdicts = project?.uiState?.manifest?.verdicts;
-  const exportDisabled = !hasVerdictEntries(reviewers, rawVerdicts);
+  const exportDisabled = !reviewers?.some(
+    ({ id }) => Object.keys(rawVerdicts?.[id] ?? {}).length > 0,
+  );
   const qcData = useManifestStore((s) => s.qcData);
+  const qcLoaded = useManifestStore((s) => s.qcLoaded);
+  const units = deriveReviewUnits(availableSubjects, qcData, qcLoaded);
+  const hasRunRatings = reviewers?.some(({ id }) =>
+    Object.values(project?.uiState.manifest?.runVerdicts?.[id] ?? {}).some(
+      (runs) => Object.keys(runs).length > 0,
+    ),
+  );
+  const ratingsDisabled =
+    !reviewers?.length ||
+    !units.length ||
+    (exportDisabled && !hasRunRatings && units.some((unit) => unit.qcState !== "no_info"));
   const participantCount = new Set(
     availableSubjects.map((subject) => subject.subject.replace(/^sub-/, "")),
   ).size;
@@ -417,31 +412,19 @@ export default function ManifestPreview({
   const dataParJson = JSON.stringify(sanitisedDataPar, null, 2);
   const hasDataPar = Object.keys(sanitisedDataPar).length > 0;
 
-  async function exportToPath(path: string, format: "md" | "html" | "csv") {
-    if (exportDisabled) return;
+  async function exportToPath(path: string, format: "md" | "html" | "ratings") {
+    if (format === "ratings" ? ratingsDisabled : exportDisabled) return;
     const content =
       format === "md"
         ? renderMarkdown(payload)
         : format === "html"
           ? renderHtml(payload)
-          : generateVerdictsCsv({
-              reviewers: reviewers ?? [],
-              subjectSessions: availableSubjects.map((subject) => subject.subjectSession),
-              verdicts: rawVerdicts ?? {},
-              resolvedVerdicts: project?.uiState?.manifest?.resolvedVerdicts,
-              qcMetrics: qcData ?? undefined,
-              agreement: payload.agreement
-                ? {
-                    numberOfReviewers: payload.agreement.numberOfReviewers,
-                    overall: payload.agreement.overall,
-                    numberOfDisagreements: payload.agreement.numberOfDisagreements,
-                    perGroup: payload.agreement.perGroup.map(({ label, result }) => ({
-                      group: label,
-                      result,
-                    })),
-                  }
-                : undefined,
-            });
+          : generateRatingsTable(
+              project?.uiState.manifest,
+              availableSubjects,
+              units,
+              path.toLowerCase().endsWith(".tsv") ? "\t" : ",",
+            );
     await writeTextFile(path, content);
   }
 
@@ -452,7 +435,7 @@ export default function ManifestPreview({
           Preview & Export · {payload.agreement ? 5 : 4} sections
         </Text>
         <Group gap="xs" data-testid="manifest-export-actions">
-          {EXPORT_FORMATS.map(({ format, label, id, filename }) => {
+          {EXPORT_FORMATS.map(({ format, label, id, filename, extensions }) => {
             const defaultPath = project?.projectMeta.rootPath
               ? `${project.projectMeta.rootPath}/${filename}`
               : "";
@@ -464,11 +447,16 @@ export default function ManifestPreview({
                   onClick={async () => {
                     const path = await save({
                       defaultPath: defaultPath || filename,
-                      filters: [{ name: label, extensions: [format] }],
+                      filters: [
+                        {
+                          name: format === "ratings" ? "CSV / TSV" : label,
+                          extensions: [...extensions],
+                        },
+                      ],
                     });
                     if (path) await exportToPath(path, format);
                   }}
-                  disabled={exportDisabled}
+                  disabled={format === "ratings" ? ratingsDisabled : exportDisabled}
                   data-testid={`export-${id}-btn`}
                 >
                   Export {label}
@@ -477,9 +465,9 @@ export default function ManifestPreview({
                   title={`Save ${label} manifest`}
                   testId={`export-${id}-path`}
                   defaultPath={defaultPath}
-                  extensions={[format]}
+                  extensions={extensions}
                   save
-                  disabled={exportDisabled}
+                  disabled={format === "ratings" ? ratingsDisabled : exportDisabled}
                   onSelect={(path) => exportToPath(path, format)}
                 />
               </Fragment>

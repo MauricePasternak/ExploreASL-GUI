@@ -4,16 +4,16 @@ import { IconPlus, IconX } from "@tabler/icons-react";
 
 import { MAX_REVIEWERS } from "../../schemas/manifestSchemas";
 import { useProjectStore } from "../../stores/projectStore";
+import { reviewerCompletion, type ReviewUnit } from "../../stores/manifestStore";
 
 export interface ReviewerTabsProps {
-  /** Subject-sessions eligible for review; excludes No Info rows. */
-  eligibleSubjectSessions: Iterable<string>;
+  eligibleUnits: Pick<ReviewUnit, "subjectSession" | "run">[];
   inventoryCount: number;
   children: (reviewerId?: string) => ReactNode;
 }
 
 export default function ReviewerTabs({
-  eligibleSubjectSessions,
+  eligibleUnits,
   inventoryCount,
   children,
 }: ReviewerTabsProps) {
@@ -27,31 +27,29 @@ export default function ReviewerTabs({
   const multiReviewer = reviewers.length > 1;
   const activeReviewerId = manifest?.activeReviewerId;
   const slices = useMemo(() => manifest?.verdicts ?? {}, [manifest?.verdicts]);
-  const eligibleSessions = useMemo(
-    () => Array.from(new Set(eligibleSubjectSessions)),
-    [eligibleSubjectSessions],
-  );
   const pendingReviewer = reviewers.find((reviewer) => reviewer.id === pendingRemovalId);
 
   const completion = useCallback(
     (reviewerId: string) => {
-      const reviewerVerdicts = slices[reviewerId] ?? {};
-      return eligibleSessions.reduce(
-        (resolved, subjectSession) => resolved + Number(subjectSession in reviewerVerdicts),
-        0,
-      );
+      return reviewerCompletion(manifest, reviewerId, eligibleUnits);
     },
-    [eligibleSessions, slices],
+    [eligibleUnits, manifest],
   );
   const requestRemoval = useCallback(
     (reviewerId: string) => {
-      if (Object.keys(slices[reviewerId] ?? {}).length === 0) {
+      if (
+        Object.keys(slices[reviewerId] ?? {}).length === 0 &&
+        !Object.values(manifest?.runVerdicts?.[reviewerId] ?? {}).some(
+          (runs) => Object.keys(runs).length,
+        ) &&
+        !manifest?.pairReviews?.[reviewerId]?.length
+      ) {
         removeReviewer(reviewerId);
         return;
       }
       setPendingRemovalId(reviewerId);
     },
-    [removeReviewer, slices],
+    [removeReviewer, slices, manifest?.runVerdicts, manifest?.pairReviews],
   );
 
   const confirmRemoval = useCallback(() => {
@@ -82,9 +80,9 @@ export default function ReviewerTabs({
           QC work list
         </Text>
         <Text size="xs" c="dimmed" data-testid="qc-cohort-summary">
-          {inventoryCount.toLocaleString()} inventory entries ·{" "}
-          {eligibleSessions.length.toLocaleString()} eligible ·{" "}
-          {(inventoryCount - eligibleSessions.length).toLocaleString()} No Info
+          {inventoryCount.toLocaleString()} visit/run units ·{" "}
+          {eligibleUnits.length.toLocaleString()} eligible ·{" "}
+          {(inventoryCount - eligibleUnits.length).toLocaleString()} No Info
         </Text>
       </Box>
       {addControl}
@@ -97,8 +95,7 @@ export default function ReviewerTabs({
         {heading}
         {activeReviewerId && (
           <Text size="sm" fw={600} mb="sm" data-testid="single-reviewer-completion">
-            {reviewers[0]?.label} · {completion(activeReviewerId)}/{eligibleSessions.length}{" "}
-            complete
+            {reviewers[0]?.label} · {completion(activeReviewerId)}/{eligibleUnits.length} complete
           </Text>
         )}
         {children(activeReviewerId)}
@@ -133,7 +130,7 @@ export default function ReviewerTabs({
                       variant="light"
                       data-testid={`reviewer-completion-${reviewer.id}`}
                     >
-                      {completion(reviewer.id)}/{eligibleSessions.length}
+                      {completion(reviewer.id)}/{eligibleUnits.length}
                     </Badge>
                   </Group>
                 </Tabs.Tab>
@@ -168,8 +165,8 @@ export default function ReviewerTabs({
         centered
       >
         <Text size="sm">
-          Removing {pendingReviewer?.label ?? "this reviewer"} will permanently delete their
-          verdicts.
+          Removing {pendingReviewer?.label ?? "this reviewer"} will permanently delete their visit
+          ratings, run ratings and visit-pair judgments.
         </Text>
         <Group justify="flex-end" mt="md">
           <Button

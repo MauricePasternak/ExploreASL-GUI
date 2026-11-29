@@ -44,6 +44,11 @@ it("scans once per entry and checks QC and staleness against the fresh 1,000-sub
   manifest.verdicts[manifest.reviewers[0].id] = Object.fromEntries(
     original.map(({ subjectSession }) => [subjectSession, { status: "pass", setAt: 1 }]),
   );
+  manifest.runVerdicts = {
+    [manifest.reviewers[0].id]: Object.fromEntries(
+      original.map(({ subjectSession }) => [subjectSession, { "1": { status: "pass", setAt: 1 } }]),
+    ),
+  };
   activateProjectLease("project-1", "/project");
   useProjectStore.setState({ project: projectView(snapshot), loaded: true, draftErrors: {} });
 

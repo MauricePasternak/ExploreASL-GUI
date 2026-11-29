@@ -34,22 +34,22 @@ The manifest preview SHALL render all sections inside a Mantine `Accordion` with
 
 ### Requirement: Final Verdict Computation
 
-Preview/export SHALL use SubjectSession resolution when present, otherwise unanimous reviewer status, otherwise unresolved disagreement. Unresolved disagreements SHALL block Preview & Export. A sole reviewer SHALL supply its final verdict from its indexed slice without a separate flat-map path. QC counts and metric aggregation SHALL use these final verdicts exclusively; output formats and methods content SHALL remain unchanged.
+For an eligible, completely rated participant visit, Preview, Markdown and HTML SHALL use its valid recorded resolution, otherwise the unanimous original status or the sole reviewer's indexed original. A split without a valid resolution SHALL have no final verdict. QC counts and metric aggregation SHALL use final **visit** verdicts only. Visit agreement and κ SHALL still use original visit ratings. Run decisions SHALL NOT change visit reporting, Software Manifest or Methods.
 
 #### Scenario: Resolved verdict takes precedence
 
-- **WHEN** reviewers disagree and a resolution exists
-- **THEN** its status SHALL supply the final verdict
+- **WHEN** reviewers disagree on a visit and it has a valid resolution
+- **THEN** its resolution SHALL supply the final visit verdict, without changing the initial agreement.
 
 #### Scenario: Unanimous verdict used without resolution
 
-- **WHEN** every reviewer agrees and no resolution exists
-- **THEN** that unanimous status SHALL supply the final verdict
+- **WHEN** every registered reviewer passes a visit without a resolution, but an ASL run in it is adjudicated Fail
+- **THEN** the final visit verdict SHALL be Pass in Preview and the document reports. The run's Fail SHALL apply only to that run in the ratings table.
 
 #### Scenario: Single-reviewer mode uses sole verdict
 
-- **WHEN** the sole reviewer's indexed slice contains Pass
-- **THEN** the final verdict SHALL be Pass
+- **WHEN** the sole reviewer's indexed visit slice contains Pass
+- **THEN** the final visit verdict SHALL be Pass without a separate flat-map lookup.
 
 ### Requirement: Manifest Section 1 Study Parameters
 
@@ -461,33 +461,24 @@ A spec-level reservation SHALL note that a "Export PDF" button is a future expan
 - **WHEN** a single-reviewer project exports Markdown or HTML
 - **THEN** output SHALL omit Inter-Rater Agreement
 
-### Requirement: CSV Export
+### Requirement: Ratings export in the preview toolbar
 
-Manifest preview SHALL offer native UTF-8 CSV export using the authoritative CSV capability's mode-specific columns and escaping, disabled when no verdict exists.
+**Manifest → Preview & Export** SHALL offer **Export ratings…** directly after **Export Markdown** and **Export HTML**, with the existing **Enter path…** alternative. This single tabular action SHALL open the native save dialog directly; both save paths SHALL use `manifest-csv-export` as the sole authority for the ratings table. Preview access SHALL still require completed eligible visit and run reviews, finished drafts and resolution of all current disagreements.
 
-#### Scenario: A user exports the manifest as CSV
+#### Scenario: One or more reviewers use the same ratings action
 
-- **WHEN** CSV export is displayed or selected for the current reviewer mode
-- **THEN** button placement, output schema, and disabled state SHALL follow these rules:
+- **WHEN** a researcher with one or several reviewers clicks **Export ratings…** in a ready Preview
+- **THEN** the save dialog SHALL open with no intermediate choice of table or format. The confirmed filename SHALL select CSV or TSV for the same table.
 
-The preview SHALL expose an "Export CSV" button after "Export Markdown" and "Export HTML". Clicking it SHALL open a Tauri save dialog and write UTF-8 CSV. The `manifest-csv-export` capability is authoritative for exact content, mode-specific columns, QC metric names, agreement statistics, escaping, and `\n` line endings.
+#### Scenario: Unrated No Info inventory remains exportable
 
-Multi-reviewer columns SHALL be `SubjectSession`; registry-ordered `Reviewer_N_Verdict`, `Reviewer_N_Reason`, and `Reviewer_N_Notes` triplets; `Final_Verdict`; `Resolution_Notes`; `Coverage_Pct`; `SpatialCoV`; `Motion_mm`; and `Motion_Exclusion_Pct`. Single-reviewer columns SHALL be `SubjectSession`, `Verdict`, `Reason`, `Notes`, `Coverage_Pct`, `SpatialCoV`, `Motion_mm`, and `Motion_Exclusion_Pct`. Single-reviewer CSV SHALL contain no final/resolution/per-reviewer columns or agreement section. The button SHALL be disabled when no verdict exists.
+- **WHEN** Preview is ready and all current targets are No Info with no stored ratings
+- **THEN** the ratings action and its manual path SHALL allow those inventory rows to be saved. Markdown and HTML SHALL retain their existing no-verdict disabled state.
 
-#### Scenario: Multi-reviewer CSV uses numbered reviewer columns
+#### Scenario: No inventory or eligible review still unrated
 
-- **WHEN** a two-reviewer project exports CSV
-- **THEN** output SHALL contain two registry-ordered reviewer triplets, final and resolution fields, and exact QC metric columns
-
-#### Scenario: CSV export disabled with no verdicts
-
-- **WHEN** no reviewer has any stored verdict entry
-- **THEN** Export CSV SHALL be disabled
-
-#### Scenario: Single-reviewer CSV uses simplified columns
-
-- **WHEN** a single-reviewer project exports CSV
-- **THEN** its header SHALL be `SubjectSession,Verdict,Reason,Notes,Coverage_Pct,SpatialCoV,Motion_mm,Motion_Exclusion_Pct` and no agreement section SHALL appear
+- **WHEN** there is no current visit, no registered reviewer, or no registered reviewer has a stored verdict while an eligible target needs a rating
+- **THEN** both ratings save paths SHALL be disabled.
 
 ### Requirement: ManifestPreview uses summarizeAslContext for ASLContext display
 

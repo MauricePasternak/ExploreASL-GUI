@@ -7,7 +7,12 @@ import QcSelectionTable, { type QcSelectionDrafts } from "../components/manifest
 import ReviewerTabs from "../components/manifest/ReviewerTabs";
 import VerdictResolution, { type ResolutionDrafts } from "../components/manifest/VerdictResolution";
 import { areDisagreementsResolved } from "../components/manifest/VerdictResolution.helpers";
-import { deriveDisagreements, useManifestStore } from "../stores/manifestStore";
+import {
+  deriveDisagreements,
+  deriveReviewUnits,
+  reviewerCompletion,
+  useManifestStore,
+} from "../stores/manifestStore";
 import { useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
 import type { Reviewer } from "../schemas/project";
@@ -38,7 +43,7 @@ function ManifestPageContent() {
   const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
   const manifest = useProjectStore((s) => s.project?.uiState?.manifest);
   const verdicts = useProjectStore((s) => s.project?.uiState?.manifest?.verdicts);
-  const resolvedVerdicts = useProjectStore((s) => s.project?.uiState?.manifest?.resolvedVerdicts);
+  const runVerdicts = manifest?.runVerdicts;
   const reviewers = useProjectStore(
     (s) => s.project?.uiState?.manifest?.reviewers ?? EMPTY_REVIEWERS,
   );
@@ -53,27 +58,24 @@ function ManifestPageContent() {
   const [rosterError, setRosterError] = useState(false);
   const [evidenceReady, setEvidenceReady] = useState(false);
   const [statusesReady, setStatusesReady] = useState(false);
-  const eligibleSubjectSessions = useMemo(
-    () =>
-      availableSubjects
-        .filter(({ subjectSession }) => !qcLoaded || !qcData || subjectSession in qcData)
-        .map(({ subjectSession }) => subjectSession),
+  const units = useMemo(
+    () => deriveReviewUnits(availableSubjects, qcData, qcLoaded),
     [availableSubjects, qcData, qcLoaded],
   );
+  const eligibleUnits = useMemo(() => units.filter((unit) => unit.qcState !== "no_info"), [units]);
   const allReviewersReady =
     reviewers.length > 0 &&
-    reviewers.every((reviewer) =>
-      eligibleSubjectSessions.every((subjectSession) =>
-        Boolean(verdicts?.[reviewer.id]?.[subjectSession]),
-      ),
+    reviewers.every(
+      (reviewer) =>
+        reviewerCompletion(manifest, reviewer.id, eligibleUnits) === eligibleUnits.length,
     );
-  const disagreements = useMemo(() => deriveDisagreements(manifest), [manifest]);
+  const disagreements = useMemo(() => deriveDisagreements(manifest, units), [manifest, units]);
   // Drafts belong to original ratings; reviewer labels and saved resolution mtimes are irrelevant.
   const disagreementSources = useMemo(
     () =>
       new Map(
-        disagreements.map(({ subjectSession, verdictsByReviewer }) => [
-          subjectSession,
+        disagreements.map(({ key, verdictsByReviewer }) => [
+          key,
           JSON.stringify(
             Object.entries(verdictsByReviewer)
               .sort(([left], [right]) => left.localeCompare(right))
@@ -124,12 +126,16 @@ function ManifestPageContent() {
     evidenceReady && qcLoaded && allReviewersReady && !hasQcReviewDrafts && !hasQcDrafts;
   const hasResolutionStep = multiReviewer && disagreements.length > 0;
   const resolutionsReady =
-    areDisagreementsResolved(disagreements, resolvedVerdicts) &&
+    areDisagreementsResolved(
+      disagreements,
+      manifest?.resolvedVerdicts,
+      manifest?.resolvedRunVerdicts,
+    ) &&
     !hasReviewDrafts &&
     !Object.keys(resolutionDraftState[0].pendingFails).length &&
     !Object.keys(resolutionDraftState[0].notes).length;
   const previewStep = hasResolutionStep ? 2 : 1;
-  const activeStep = !allReviewersReady
+  const activeStep = !qcNextReady
     ? 0
     : hasResolutionStep && step === 2 && !resolutionsReady
       ? 1
@@ -196,10 +202,12 @@ function ManifestPageContent() {
         if (!isCurrent()) return;
         const current = useProjectStore.getState().project?.uiState?.manifest;
         const data = useManifestStore.getState().qcData;
-        const eligible = ids.filter((id) => !data || id in data);
+        const eligible = deriveReviewUnits(subjects, data, true).filter(
+          (unit) => unit.qcState !== "no_info",
+        );
         if (
-          current?.reviewers.some((reviewer) =>
-            eligible.some((id) => !current.verdicts?.[reviewer.id]?.[id]),
+          current?.reviewers.some(
+            (reviewer) => reviewerCompletion(current, reviewer.id, eligible) !== eligible.length,
           )
         ) {
           setStep(0);
@@ -218,7 +226,7 @@ function ManifestPageContent() {
 
   useEffect(() => {
     computeStaleVerdicts();
-  }, [computeStaleVerdicts, verdicts]);
+  }, [computeStaleVerdicts, verdicts, runVerdicts]);
 
   const handleStepClick = (s: number) => {
     if (s > 0 && !qcNextReady) return;
@@ -290,13 +298,11 @@ function ManifestPageContent() {
         </Group>
       ) : activeStep === 0 ? (
         <Stack gap="md">
-          <ReviewerTabs
-            eligibleSubjectSessions={eligibleSubjectSessions}
-            inventoryCount={availableSubjects.length}
-          >
+          <ReviewerTabs eligibleUnits={eligibleUnits} inventoryCount={units.length}>
             {(reviewerId) => (
               <QcSelectionTable
                 availableSubjects={availableSubjects}
+                units={units}
                 statusesReady={statusesReady}
                 reviewerId={reviewerId}
                 draftState={qcDraftState}
@@ -316,7 +322,7 @@ function ManifestPageContent() {
               {reviewers
                 .map(
                   ({ id, label }) =>
-                    `${label}: ${eligibleSubjectSessions.filter((subjectSession) => verdicts?.[id]?.[subjectSession]).length}/${eligibleSubjectSessions.length}`,
+                    `${label}: ${reviewerCompletion(manifest, id, eligibleUnits)}/${eligibleUnits.length}`,
                 )
                 .join(" · ")}{" "}
               ·{" "}

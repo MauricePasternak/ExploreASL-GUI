@@ -11,6 +11,7 @@ import { useProjectStore } from "../../stores/projectStore";
 import { resetProjectStores } from "../../stores/projectStoreHydration";
 import { projectFixture } from "../../test/projectFixtures";
 import { projectView } from "../../schemas/project";
+import { useProcessingStore } from "../../stores/processingStore";
 
 vi.mock("@nivo/scatterplot", () => ({
   ResponsiveScatterPlotCanvas: () => <div data-testid="scatter-canvas" />,
@@ -31,7 +32,7 @@ vi.mock("@niivue/niivue", async (importOriginal) => {
       this.volumes[0].cal_max = 80;
     });
     addVolume(image: NVImage) {
-      this.volumes = [image];
+      this.volumes.push(image);
     }
     frac2mm = vi.fn(() => [12, 24, 36, 1] as [number, number, number, number]);
     mm2frac = vi.fn(() => [0.2, 0.3, 0.4] as [number, number, number]);
@@ -82,6 +83,7 @@ describe("VisualizeStep", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    useProcessingStore.setState({ availableSubjects: [] });
     HTMLCanvasElement.prototype.getContext = originalGetContext;
   });
 
@@ -230,11 +232,255 @@ describe("VisualizeStep", () => {
         expect.objectContaining({ url: "niivue://localhost/qCBF/sub-014_02/ASL_2.nii.gz" }),
       ),
     );
+    const inventory = ["01", "02"].map((session) => ({
+      subjectSession: `sub-014_${session}`,
+      subject: "014",
+      session,
+      hasStructural: true,
+      hasASL: true,
+      aslRuns: session === "01" ? ["1"] : ["1", "2", "3"],
+      sourceFiles: (session === "01" ? ["1"] : ["1", "2", "3"]).map((aslRun) => ({
+        relativeFilename: `sub-014/ses-${session}/perf/run-${aslRun}_asl.nii`,
+        aslRun,
+      })),
+    }));
+    const fields = { value: null, sources: [], unavailableReason: "Not recorded" };
+    vi.mocked(invoke).mockImplementation(async (command, args: any) => {
+      if (command !== "read_pair_evidence") return [];
+      const sides = [args.reference, args.compared].map((endpoint, i) => ({
+        endpoint,
+        acquired: !!endpoint.run,
+        completion: { structural: null, asl: null },
+        map:
+          endpoint.subjectSession === "sub-014_02" && endpoint.run === "1"
+            ? fields
+            : { ...fields, value: "map.nii" },
+        mask: fields,
+        meanGmCbf: { ...fields, value: i ? 40.5 : 54 },
+        postLabelingDelay: { ...fields, value: i ? 1.5 : 1.8 },
+        m0Type: fields,
+        softwareVersions: fields,
+        motion: fields,
+        coverage: fields,
+      }));
+      return {
+        reference: sides[0],
+        compared: sides[1],
+        measurement: {
+          ...fields,
+          value: {
+            relativePath: "Population/Stats/mean.tsv",
+            column: "Total_GM_B",
+            units: "mL/100 g/min",
+          },
+        },
+        reviewFreshness: {},
+      };
+    });
+    act(() => useProcessingStore.setState({ availableSubjects: inventory }));
+    const scalar = await NVImage.new(
+      ...([
+        NVImage.createNiftiArray(
+          [32, 32, 48],
+          [1, 1, 1],
+          [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          16,
+          new Float32Array(32 * 32 * 48).fill(20),
+        ).buffer,
+        "scalar.nii",
+      ] as unknown as Parameters<typeof NVImage.new>),
+    );
+    scalar.hdr!.xyzt_units = 2;
+    let finishAnatomy!: (image: NVImage) => void;
+    vi.mocked(NVImage.loadFromUrl).mockImplementation(async (options) => {
+      const image = scalar.clone();
+      const url = String(options?.url);
+      if (url.includes("/rT1/"))
+        return new Promise<NVImage>((resolve) => {
+          finishAnatomy = resolve;
+        });
+      image.img!.fill(url.includes("BrainMaskProcessing") ? 1 : url.includes("_02/") ? 40 : 20);
+      return image;
+    });
+    const manifest = useProjectStore.getState().project!.uiState.manifest;
+    const firstReviewer = manifest.reviewers[0];
+    const secondReviewer = {
+      ...firstReviewer,
+      id: "22222222-2222-4222-8222-222222222222",
+      label: "Reviewer 2",
+    };
+    act(() =>
+      useProjectStore.setState(({ project }) => ({
+        project: {
+          ...project!,
+          allowedPhases: ["manifest"],
+          uiState: {
+            ...project!.uiState,
+            manifest: {
+              ...manifest,
+              reviewers: [firstReviewer, secondReviewer],
+              activeReviewerId: secondReviewer.id,
+            },
+          },
+        },
+      })),
+    );
+    const savePair = vi
+      .spyOn(useProjectStore.getState(), "savePairReview")
+      .mockRejectedValueOnce(new Error("Review rejected; refresh and retry"))
+      .mockImplementation(async (reviewerId, review) => {
+        useProjectStore.setState(({ project }) => ({
+          project: {
+            ...project!,
+            uiState: {
+              ...project!.uiState,
+              manifest: {
+                ...project!.uiState.manifest,
+                pairReviews: {
+                  [reviewerId]: [
+                    {
+                      ...review,
+                      referenceCompletion: { structural: null, asl: null },
+                      comparedCompletion: { structural: null, asl: null },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }));
+      });
+    const launcher = screen.getByRole("button", { name: "Compare visits…" });
+    await user.click(launcher);
+    const dialog = within(screen.getByRole("dialog", { name: "Manifest · Compare visits" }));
+    expect(dialog.getByLabelText("Reference visit")).toHaveValue("sub-014_01");
+    expect(dialog.getByLabelText("Compared ASL run")).toHaveValue("2");
+    expect(await dialog.findByTestId("pair-mean-change")).toHaveTextContent("−13.5 (−25%)");
+    expect(dialog.getByTestId("pair-evidence")).toHaveTextContent("300 ms shorter");
+    expect(dialog.getByLabelText("Record decision as")).toHaveValue("");
+    expect(dialog.queryByLabelText("Reason for this pair")).not.toBeInTheDocument();
+    await user.selectOptions(dialog.getByLabelText("Record decision as"), firstReviewer.id);
+    await user.selectOptions(dialog.getByLabelText("Pair decision"), "interpretable");
+    fireEvent.change(dialog.getByLabelText("Reason for this pair"), {
+      target: { value: "Compared visit has a shorter delay" },
+    });
+    await user.click(dialog.getByTestId("swap-visits"));
+    expect(savePair).not.toHaveBeenCalled();
+    expect(dialog.getByTestId("pair-note-direction")).toHaveTextContent(
+      "sub-014_01 · ASL_1 → sub-014_02 · ASL_2",
+    );
+    await user.click(dialog.getByRole("button", { name: `Save as ${firstReviewer.label}` }));
+    expect(await dialog.findByTestId("pair-save-error")).toHaveTextContent("Review rejected");
+    expect(dialog.getByLabelText("Reason for this pair")).toHaveValue(
+      "Compared visit has a shorter delay",
+    );
+    expect(dialog.queryByTestId("pair-save-success")).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: `Save as ${firstReviewer.label}` }));
+    await dialog.findByTestId("pair-save-success");
+    expect(savePair).toHaveBeenLastCalledWith(
+      firstReviewer.id,
+      expect.objectContaining({
+        reference: { subjectSession: "sub-014_01", run: "1" },
+        compared: { subjectSession: "sub-014_02", run: "2" },
+        reason: "Compared visit has a shorter delay",
+      }),
+      false,
+    );
+    await user.selectOptions(dialog.getByLabelText("Record decision as"), secondReviewer.id);
+    expect(dialog.getByLabelText("Reason for this pair")).toHaveValue("");
+    expect(dialog.queryByTestId("pair-save-success")).not.toBeInTheDocument();
+    await user.selectOptions(dialog.getByLabelText("Record decision as"), firstReviewer.id);
+    expect(dialog.getByLabelText("Reason for this pair")).toHaveValue(
+      "Compared visit has a shorter delay",
+    );
+    expect(dialog.getByTestId("pair-note-direction")).toHaveTextContent(
+      "sub-014_01 · ASL_1 → sub-014_02 · ASL_2",
+    );
+    expect(useProjectStore.getState().project!.uiState.manifest.activeReviewerId).toBe(
+      secondReviewer.id,
+    );
+    await user.click(dialog.getByTestId("swap-visits"));
+    await user.click(dialog.getByText("Source runs and measurement"));
+    expect(dialog.getByTestId("pair-sources")).toHaveTextContent("Total_GM_B");
+    expect(
+      vi
+        .mocked(NVImage.loadFromUrl)
+        .mock.calls.some(([o]) => String(o?.url).includes("BrainMaskProcessing")),
+    ).toBe(false);
+    await user.click(dialog.getByLabelText("Show ΔCBF map"));
+    await waitFor(() => expect(dialog.getByTestId("delta-sample")).toHaveTextContent("Δ +20"));
+    const installDelta = vi.spyOn(Niivue.prototype, "addVolume");
+    await user.click(dialog.getByTestId("swap-visits"));
+    await waitFor(() => expect(dialog.getByTestId("delta-sample")).toHaveTextContent("Δ −20"));
+    const deltaViewer = (installDelta.mock.contexts as Niivue[]).find(
+      (v) => v.volumes.length === 2,
+    )!;
+    const deltaCanvas = dialog.getByTestId("delta-canvas");
+    expect(deltaViewer.otherNV).toHaveLength(2);
+    const [source] = deltaViewer.otherNV!;
+    expect(deltaViewer.opts.isSliceMM).toBe(true);
+    expect(source.opts.isSliceMM).toBe(true);
+    deltaViewer.gl = { canvas: deltaCanvas } as WebGL2RenderingContext;
+    (deltaCanvas as HTMLCanvasElement).tabIndex = 0;
+    deltaCanvas.focus();
+    for (const viewer of deltaViewer.otherNV!)
+      vi.spyOn(viewer, "createOnLocationChange").mockImplementation(() =>
+        viewer.onLocationChange(undefined),
+      );
+    act(() => {
+      deltaViewer.scene.pan2Dxyzmm = [2, 3, 4, 1.5];
+      deltaViewer.sync();
+    });
+    expect(Array.from(source.scene.pan2Dxyzmm)).toEqual([2, 3, 4, 1.5]);
+    const loseContext = vi.fn();
+    vi.spyOn(deltaCanvas as HTMLCanvasElement, "getContext").mockReturnValue({
+      getExtension: () => ({ loseContext }),
+    } as unknown as WebGL2RenderingContext);
+    fireEvent(deltaCanvas, new Event("webglcontextlost", { cancelable: true }));
+    await act(async () => {
+      finishAnatomy(scalar);
+    });
+    await waitFor(() => expect(dialog.queryByTestId("delta-sample")).not.toBeInTheDocument());
+    expect(dialog.getByTestId("delta-unavailable")).toHaveTextContent("context");
+    expect(deltaViewer.cleanup).toHaveBeenCalled();
+    expect(loseContext).toHaveBeenCalled();
+    expect(source.otherNV).not.toContain(deltaViewer);
+    await user.click(dialog.getByLabelText("Show ΔCBF map"));
+    await user.click(dialog.getByTestId("swap-visits"));
+    let finishMask!: (image: NVImage) => void;
+    vi.mocked(NVImage.loadFromUrl).mockImplementationOnce(
+      () =>
+        new Promise<NVImage>((resolve) => {
+          finishMask = resolve;
+        }),
+    );
+    await user.click(dialog.getByLabelText("Show ΔCBF map"));
+    await waitFor(() => expect(finishMask).toBeTypeOf("function"));
+    await user.click(dialog.getByLabelText("Show ΔCBF map"));
+    await act(async () => {
+      finishMask(scalar);
+    });
+    expect(dialog.queryByTestId("delta-canvas")).not.toBeInTheDocument();
+    await user.selectOptions(dialog.getByLabelText("Compared ASL run"), "1");
+    await waitFor(() =>
+      expect(dialog.getByTestId("pane-compared")).toHaveTextContent("CBF map unavailable"),
+    );
+    expect(dialog.getByTestId("pair-mean-change")).toHaveTextContent("−13.5");
+    await user.selectOptions(dialog.getByLabelText("Compared visit"), "");
+    expect(dialog.getByLabelText("Compared ASL run")).toHaveValue("");
+    expect(dialog.getByTestId("pane-reference")).toHaveTextContent("ASL_1");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(launcher).toHaveFocus());
+    expect(useVisualizationStore.getState().selectedPointId).toBe("sub-014_02_ASL_2");
+    expect(useVisualizationStore.getState().pinnedScan?.id).toBe(pin.id);
+    expect(count).toBeInTheDocument();
   });
 
   it("reuses the selected qCBF image when returning to Visualization until the project resets", async () => {
     const rows = [{ participant_id: "sub-01", run: "ASL_1", age: "20", Total_GM_B: "3" }];
-    vi.mocked(invoke).mockResolvedValueOnce(rows).mockResolvedValueOnce(rows);
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "read_data_columns" ? rows : [],
+    );
     const install = vi.spyOn(Niivue.prototype, "addVolume");
     const first = renderComponent();
     await waitFor(() => expect(useVisualizationStore.getState().chartData).toHaveLength(1));
@@ -250,7 +496,34 @@ describe("VisualizeStep", () => {
     expect(install.mock.calls[1][0]).toBe(image);
     expect(image.cal_max).toBe(80);
     expect(NVImage.loadFromUrl).toHaveBeenCalledOnce();
-
+    act(() =>
+      useProcessingStore.getState().setAvailableSubjects([
+        {
+          subjectSession: "sub-01",
+          subject: "01",
+          session: "1",
+          hasASL: true,
+          hasStructural: true,
+          aslRuns: ["1"],
+          sourceFiles: [{ relativeFilename: "sub-01/perf/asl.nii", aslRun: "1" }],
+        },
+      ]),
+    );
+    vi.mocked(invoke).mockRejectedValue(new Error("Evidence unavailable"));
+    fireEvent.click(screen.getByTestId("chart-compare-visits"));
+    const dialog = within(screen.getByRole("dialog"));
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(3));
+    const local = install.mock.calls[2][0];
+    expect(local).not.toBe(image);
+    const viewer = install.mock.contexts[2] as Niivue;
+    act(() => {
+      local.cal_max = 65;
+      viewer.onIntensityChange(local);
+    });
+    await waitFor(() => expect(dialog.getByTestId("primary-cbf-window")).toHaveTextContent("65"));
+    expect(image.cal_max).toBe(80);
+    expect(useVisualizationStore.getState().selectedVolume?.image).toBe(image);
+    fireEvent.click(dialog.getByTestId("back-from-pair-review"));
     second.unmount();
     resetProjectStores();
     expect(useVisualizationStore.getState()).toMatchObject({

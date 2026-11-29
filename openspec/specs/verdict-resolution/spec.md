@@ -8,57 +8,51 @@ Defines the conditional Verdict Resolution step that appears when multiple revie
 
 ### Requirement: Disagreement Computation
 
-Disagreements SHALL compare completely rated reviewer statuses per subject-session, excluding Neutral and differences only in reasons or notes, and expose original verdicts indexed by reviewer.
+For each eligible current visit or ASL run rated by all registered reviewers, the manifest SHALL compare original Pass/Fail statuses. A mix of Pass and Fail SHALL yield one disagreement identifying the visit, optional run and each reviewer's original verdict. Neutral, No Info, absent units and unregistered reviewers SHALL NOT generate disagreements.
 
 #### Scenario: Reviewer verdicts are compared before resolution
 
-- **WHEN** manifest computes the current disagreement list
-- **THEN** status comparison, eligibility, and returned entries SHALL follow these rules:
-
-The manifest store SHALL compute disagreements by comparing all reviewers' verdicts for each subjectSession. A disagreement SHALL exist for a given subjectSession when any two reviewers' verdicts differ on `status` (i.e., one reviewer has `"pass"` and another has `"fail"`). SubjectSessions where all reviewers agree on `status` SHALL NOT be considered disagreements, regardless of differences in `reason` or `notes`.
-
-SubjectSessions where any reviewer has no verdict (Neutral) SHALL NOT be included in disagreement computation — the multi-reviewer Next gate ensures all reviewers have completed verdicts before this step is reachable.
-
-The computed disagreements SHALL be exposed as an array of objects: `{ subjectSession: string, verdictsByReviewer: Record<reviewerId, ManifestVerdict> }`.
+- **WHEN** reviewers agree on a visit, fail run 1 with different reasons, and split Pass/Fail on run 2
+- **THEN** only run 2 SHALL need resolution; the row SHALL show the original ratings, reasons and notes for run 2 and its ASL report SHALL open for run 2.
 
 #### Scenario: Pass vs Fail is a disagreement
 
-- **WHEN** Reviewer A has `status: "pass"` and Reviewer B has `status: "fail"` for `"sub-01_01"`
-- **THEN** `"sub-01_01"` SHALL appear in the disagreements array with both reviewers' full verdict objects
+- **WHEN** two registered reviewers pass and fail the same unit respectively
+- **THEN** that unit SHALL appear once with both original verdicts.
 
 #### Scenario: Same status with different reasons is NOT a disagreement
 
-- **WHEN** Reviewer A has `{ status: "fail", reason: "motion" }` and Reviewer B has `{ status: "fail", reason: "coverage" }` for `"sub-02_01"`
-- **THEN** `"sub-02_01"` SHALL NOT appear in the disagreements array
+- **WHEN** two reviewers fail a unit for different reasons
+- **THEN** their distinct reasons SHALL survive without requiring resolution.
 
 #### Scenario: Three reviewers with mixed verdicts
 
-- **WHEN** Reviewer A has `"pass"`, Reviewer B has `"pass"`, and Reviewer C has `"fail"` for `"sub-03_01"`
-- **THEN** `"sub-03_01"` SHALL appear in the disagreements array because Reviewer C disagrees with Reviewers A and B
+- **WHEN** one of three complete original visit verdicts differs from the other two
+- **THEN** exactly one visit disagreement SHALL appear regardless of the number of runs in the visit.
 
 #### Scenario: Unanimous agreement excluded
 
-- **WHEN** all reviewers have `status: "pass"` for `"sub-04_01"`
-- **THEN** `"sub-04_01"` SHALL NOT appear in the disagreements array
+- **WHEN** all original statuses agree on the unit
+- **THEN** that unit SHALL NOT appear in the disagreement list.
 
 ### Requirement: Conditional Resolution Step
 
-The Verdict Resolution step SHALL appear in the manifest stepper ONLY when `disagreements.length > 0`. When all reviewers unanimously agree on all subjectSessions, the stepper SHALL skip directly from QC Selection to Preview & Export (2-step flow). When disagreements exist, the stepper SHALL show 3 steps: QC Selection → Verdict Resolution → Preview & Export.
+The stepper SHALL show Verdict Resolution between QC Selection and Preview & Export exactly when there is at least one disagreement on an eligible visit or run; its label SHALL show the combined count of disagreeing units. It SHALL reevaluate after changes to originals or eligibility. All-unanimous reviews and single-reviewer projects SHALL skip the step.
 
 #### Scenario: Resolution step shown when disagreements exist
 
-- **WHEN** disagreement computation yields 7 subjectSessions with conflicting verdicts
-- **THEN** the manifest stepper SHALL render 3 steps, with "Verdict Resolution" as the second step, and the step label SHALL indicate the disagreement count (e.g., "Verdict Resolution (7)")
+- **WHEN** reviewers disagree on one visit and two ASL runs
+- **THEN** the stepper SHALL show **Verdict Resolution (3)**.
 
 #### Scenario: Resolution step skipped when unanimous
 
-- **WHEN** all reviewers agree on all subjectSessions (zero disagreements)
-- **THEN** the manifest stepper SHALL render 2 steps: "QC Selection" and "Preview & Export"; no "Verdict Resolution" step SHALL be visible
+- **WHEN** all eligible units are completely rated and unanimous
+- **THEN** QC Selection SHALL lead directly to Preview & Export.
 
 #### Scenario: Resolution step appears after re-evaluation
 
-- **WHEN** the user navigates back to QC Selection from Preview & Export, changes a verdict that introduces a disagreement, and clicks Next
-- **THEN** the stepper SHALL re-evaluate disagreements, detect the new disagreement, and display the "Verdict Resolution" step
+- **WHEN** all visit verdicts are unanimous but an accepted change introduces a run disagreement
+- **THEN** the resolution step SHALL appear with that run and preview SHALL require its adjudication; restoring unanimity SHALL remove that requirement.
 
 ### Requirement: Resolution DataTable
 
@@ -69,10 +63,10 @@ Verdict Resolution SHALL list every disagreement with reviewer statuses, final v
 - **WHEN** the resolution table renders at normal or constrained width
 - **THEN** columns, controls, widths, wrapping, and scrolling SHALL follow these rules:
 
-The Verdict Resolution step SHALL render a `DataTable` displaying all subjectSessions with disagreements. The table SHALL contain the following columns:
+The Verdict Resolution step SHALL render a `DataTable` with one row per disagreeing visit or ASL run. The table SHALL contain the following columns:
 
-1. **Subject** — the subject identifier extracted from the subjectSession string.
-2. **Session** — the session identifier extracted from the subjectSession string.
+1. **Subject** — the subject identifier from the inventory and the row's visit or numbered ASL run label.
+2. **Session** — the visit identifier from the inventory (ExploreASL Visit).
 3. **Reviewer N columns** — one column per reviewer, each displaying that reviewer's verdict `status` with a visual indicator (✅ Pass / ❌ Fail) and, when status is `"fail"`, the `reason` displayed beneath.
 4. **Final Verdict** — a `SegmentedControl` with `Pass` / `Fail` options plus a reason `Select` (shown when Fail is selected) and an optional notes `TextInput` for resolution rationale.
 5. **Actions** — quick-access action buttons (see Resolution Quick-Access Actions requirement).
@@ -81,8 +75,8 @@ The table SHALL prioritize width according to column content. Subject SHALL use 
 
 #### Scenario: Table renders all disagreements
 
-- **WHEN** 7 disagreements exist across 50 subjectSessions
-- **THEN** the Resolution DataTable SHALL render exactly 7 rows, one per disagreeing subjectSession
+- **WHEN** 7 disagreements exist across the current visits and ASL runs
+- **THEN** the Resolution DataTable SHALL render exactly 7 rows, one per disagreeing unit
 
 #### Scenario: Reviewer columns show individual verdicts
 
@@ -136,27 +130,27 @@ Each row in the Resolution DataTable SHALL provide three quick-access action but
 
 ### Requirement: Resolved Verdict Storage
 
-Current manifest configuration SHALL store resolutions in `resolvedVerdicts`, a SubjectSession-keyed map of standard verdicts. No resolver identity SHALL be recorded. No resolutions SHALL use an empty map. Reducing the reviewer registry to one SHALL clear this map. Replacing a resolution SHALL replace only the selected SubjectSession entry; validation, prior-module timestamp capture, invalidation after changed reviewer verdicts, and shared autosave SHALL use the same review contract.
+The visit resolution map SHALL retain its existing keys and values. Run resolutions SHALL be stored separately by visit and canonical run with the same validated verdict representation, native evidence timestamp and autosave. No resolver identity SHALL be recorded. Replacing an adjudication SHALL affect only that unit. Any accepted change to the unit's original rating SHALL invalidate that unit's prior resolution. Reducing the reviewer registry to one SHALL clear both resolution maps.
 
 #### Scenario: Setting a resolved verdict persists correctly
 
-- **WHEN** a valid Fail resolution includes reason and notes
-- **THEN** its SubjectSession entry SHALL contain those values and the current prior-module mtime
+- **WHEN** a resolver explicitly fails a run and enters its reason and notes
+- **THEN** only that unit's adjudication SHALL acquire those values and the parent visit's evidence reference.
 
 #### Scenario: Resolved verdict overwrites previous resolution
 
-- **WHEN** an existing resolution changes
-- **THEN** only its SubjectSession entry SHALL contain the later verdict
+- **WHEN** a resolver changes a final verdict for one unit
+- **THEN** the previous adjudication of that unit alone SHALL be replaced.
 
 #### Scenario: Resolved verdicts cleared on revert to single-reviewer
 
-- **WHEN** reviewer removal leaves one reviewer
-- **THEN** the resolution map SHALL become empty
+- **WHEN** reviewer removal leaves one registered reviewer
+- **THEN** all run and visit adjudications SHALL be cleared.
 
 #### Scenario: Resolved verdict survives save and reload
 
-- **WHEN** a resolution autosaves and the project reopens
-- **THEN** its values SHALL remain unchanged
+- **WHEN** a run conflict is resolved as Fail with reason and notes and the project reopens
+- **THEN** the run adjudication SHALL retain those values without overwriting originals or another unit's adjudication.
 
 ### Requirement: Resolution Gate For Preview
 
@@ -167,16 +161,16 @@ Preview advancement SHALL require stored resolutions for every current disagreem
 - **WHEN** a disagreement is resolved or a review draft remains incomplete
 - **THEN** Next readiness, tooltip, and resolution status SHALL follow these rules:
 
-The stepper's "Next" button on the Verdict Resolution step (proceeding to Preview & Export) SHALL be disabled whenever any disagreement subjectSession lacks a corresponding entry in `resolvedVerdicts` or a review draft is incomplete. The gate SHALL be re-evaluated on every resolution change. The button tooltip SHALL read "Resolve every current reviewer disagreement before previewing the manifest". A separate status above the table SHALL show the number of disagreements without stored resolutions, or "All disagreements resolved" when none remain.
+The stepper's "Next" button on the Verdict Resolution step (proceeding to Preview & Export) SHALL be disabled whenever a disagreeing visit or run lacks its own stored resolution or a review draft is incomplete. The gate SHALL be re-evaluated on every resolution change. The button tooltip SHALL read "Resolve every current reviewer disagreement before previewing the manifest". A separate status above the table SHALL show the number of disagreements without stored resolutions, or "All disagreements resolved" when none remain.
 
 #### Scenario: Next disabled with unresolved disagreements
 
-- **WHEN** 7 disagreements exist and only 5 have entries in `resolvedVerdicts`
+- **WHEN** 7 disagreements exist and only 5 have stored resolutions
 - **THEN** the "Next" button SHALL be disabled with tooltip "Resolve every current reviewer disagreement before previewing the manifest", and the status above the table SHALL read "2 disagreements remaining"
 
 #### Scenario: Next enabled when all disagreements resolved
 
-- **WHEN** all 7 disagreements have corresponding entries in `resolvedVerdicts`
+- **WHEN** all 7 disagreements have stored resolutions
 - **THEN** the "Next" button SHALL be enabled and the status above the table SHALL read "All disagreements resolved"
 
 #### Scenario: Changing a verdict in QC Selection re-evaluates gate
@@ -186,12 +180,12 @@ The stepper's "Next" button on the Verdict Resolution step (proceeding to Previe
 
 ### Requirement: Bulk Resolution Actions
 
-The Verdict Resolution step SHALL provide a bulk resolution button labeled "Resolve all as <reviewer label>" for each reviewer in the registry. Clicking a bulk resolution button SHALL set `resolvedVerdicts[subjectSession]` to match the specified reviewer's verdict for every unresolved disagreement. Already-resolved disagreements SHALL NOT be overwritten by the bulk action.
+The Verdict Resolution step SHALL provide a bulk resolution button labeled "Resolve all as <reviewer label>" for each reviewer in the registry. Clicking a bulk resolution button SHALL copy the specified reviewer's verdict to each unresolved visit or run disagreement without a pending draft. Already-resolved disagreements SHALL NOT be overwritten by the bulk action.
 
 #### Scenario: Bulk resolve as Reviewer 1
 
 - **WHEN** 7 disagreements exist (all unresolved) and the user clicks "Resolve all as Reviewer 1"
-- **THEN** all 7 `resolvedVerdicts` entries SHALL match Reviewer 1's verdicts (`status`, `reason`, `notes` copied from Reviewer 1's verdict; `setAt` set to current prior-module mtime)
+- **THEN** all 7 stored resolutions SHALL match Reviewer 1's verdicts (`status`, `reason`, `notes` copied from Reviewer 1's verdict; `setAt` set to current prior-module mtime)
 
 #### Scenario: Bulk resolve skips already-resolved items
 
@@ -202,3 +196,12 @@ The Verdict Resolution step SHALL provide a bulk resolution button labeled "Reso
 
 - **WHEN** all disagreements are unresolved and the user clicks "Resolve all as Reviewer 1"
 - **THEN** the "Next" button SHALL become enabled immediately after the bulk action completes
+
+### Requirement: Resolution controls operate on the identified unit
+
+The resolution list SHALL label each conflict as a visit or numbered ASL run and use inventory identities for subject and session. The existing controls, draft behavior, reason validation, quick actions, remaining count and Next gate SHALL operate on the complete unit identity. Bulk resolution SHALL copy originals into each unresolved unit independently, skipping accepted resolutions and explicit pending drafts. Visit evidence shown for a run SHALL be identified as visit-level.
+
+#### Scenario: A sibling decision does not resolve a run
+
+- **WHEN** visit and run 2 both have conflicts, but only the visit has a stored resolution
+- **THEN** exactly one disagreement SHALL remain pending and preview SHALL remain blocked until run 2 is resolved without unfinished drafts; bulk resolution SHALL preserve the visit decision.

@@ -38,7 +38,7 @@ Multi-reviewer QC tabs SHALL display the active reviewer's indexed verdict and s
 
 In multi-reviewer mode, the QC Selection step SHALL render a tabbed interface where each reviewer's table displays only that reviewer's verdicts. Other reviewers' completion counts remain visible in tab badges, and their verdicts are accessible by switching tabs; this is not an access-control or strict blinding mechanism.
 
-Each `Tabs.Panel` SHALL render its own `QcSelectionTable` instance, subscribed exclusively to the active reviewer's verdict slice from `verdicts[activeReviewerId]` and, for stale indicators, `staleVerdicts[activeReviewerId]`. Switching tabs SHALL update `activeReviewerId` and cause the table to re-render with the newly selected reviewer's verdicts and staleness slice.
+Each reviewer tab SHALL display only its own visit and run verdicts and staleness indicators. Switching tabs SHALL update `activeReviewerId` and display the newly selected reviewer's verdicts and staleness.
 
 #### Scenario: Reviewer sees only their own verdicts
 
@@ -52,27 +52,27 @@ Each `Tabs.Panel` SHALL render its own `QcSelectionTable` instance, subscribed e
 
 #### Scenario: Bulk action scoped to active reviewer
 
-- **WHEN** the "Mark all complete→Pass" bulk action is invoked while "Reviewer 2"'s tab is active
+- **WHEN** the visit-only bulk Pass action is invoked while "Reviewer 2"'s tab is active
 - **THEN** Pass verdicts SHALL be written to `verdicts["reviewer-2-id"]` only; `verdicts["reviewer-1-id"]` SHALL remain unchanged
 
 ### Requirement: Per-Reviewer Completion Badges
 
-In multi-reviewer mode, each reviewer tab SHALL display a completion badge showing the count of non-Neutral verdicts versus the total eligible subjectSessions (excluding No Info rows). The badge format SHALL be `"N/Total"` without spaces, where N is the count of subjectSessions with a verdict (`Pass` or `Fail`) and Total is the count of subjectSessions that are NOT `No Info`.
+With multiple reviewers, each tab SHALL display `N/Total` without spaces, where `N` counts that reviewer's accepted visit and ASL run verdicts in the current eligible roster and `Total` counts those eligible units. No Info units SHALL be excluded from both. The badge SHALL update immediately on rating changes, as specified in `manifest-qc-selection`.
 
 #### Scenario: Badge shows correct counts
 
-- **WHEN** "Reviewer 1" has set 42 verdicts out of 50 eligible subjectSessions (2 are No Info)
-- **THEN** "Reviewer 1"'s tab badge SHALL display `"42/50"`
+- **WHEN** reviewer A rates the visit and one of its two eligible runs while reviewer B rates only the visit
+- **THEN** their badges SHALL read `2/3` and `1/3` respectively, regardless of how many images map to each run.
 
 #### Scenario: Badge updates on verdict change
 
-- **WHEN** "Reviewer 1" sets a Neutral subjectSession to Pass
-- **THEN** the badge SHALL increment from `"42/50"` to `"43/50"` without requiring a page reload
+- **WHEN** reviewer A rates the remaining run
+- **THEN** only A's badge SHALL change to `3/3`.
 
 #### Scenario: No Info rows excluded from badge total
 
-- **WHEN** a project has 52 subjectSessions, 2 of which are No Info, and "Reviewer 1" has set all 50 eligible verdicts
-- **THEN** "Reviewer 1"'s tab badge SHALL display `"50/50"`, not `"50/52"`
+- **WHEN** another inventoried visit with two runs is No Info
+- **THEN** neither badge SHALL count any of those three units.
 
 ### Requirement: Multi-Reviewer Next Gate
 
@@ -95,7 +95,7 @@ In multi-reviewer mode, the stepper's "Next" button (proceeding from QC Selectio
 
 ### Requirement: Uniform reviewer verdict representation
 
-Verdicts SHALL use a reviewer-ID-indexed map of SubjectSession verdict maps for one to five reviewers. Reviewer IDs SHALL belong to the current registry. Empty maps SHALL be valid. Reviewer-count changes SHALL never wrap or unwrap verdicts; UI mode alone SHALL depend on whether count exceeds one.
+Visit verdicts SHALL use a reviewer-ID-indexed map of SubjectSession verdict maps for one to five reviewers. Run verdicts SHALL use a separate reviewer-indexed map as specified in `manifest-verdicts`. Reviewer IDs SHALL belong to the current registry. Empty maps SHALL be valid. Reviewer-count changes SHALL never wrap or unwrap verdicts; UI mode alone SHALL depend on whether count exceeds one.
 
 #### Scenario: Multi-reviewer verdicts stored under reviewer IDs
 

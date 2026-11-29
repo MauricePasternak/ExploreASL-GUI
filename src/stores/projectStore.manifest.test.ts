@@ -21,10 +21,20 @@ describe("projectStore reviewer manifest clients", () => {
       "fail",
       { reason: "motion", notes: "blur" },
       "reviewer",
+      "2",
     );
-    await state.removeManifestVerdict("sub-01_01", "reviewer");
-    await state.setResolvedVerdict("sub-01_01", "pass");
-    await state.removeResolvedVerdict("sub-01_01");
+    await state.removeManifestVerdict("sub-01_01", "reviewer", "2");
+    await state.setResolvedVerdict("sub-01_01", "pass", undefined, "2");
+    await state.removeResolvedVerdict("sub-01_01", "2");
+    const review = {
+      reference: { subjectSession: "sub-01_01", run: "1" },
+      compared: { subjectSession: "sub-01_02", run: "2" },
+      choice: "interpretable" as const,
+      reason: "Comparable",
+      referenceCompletion: { structural: null, asl: null },
+      comparedCompletion: { structural: null, asl: null },
+    };
+    await state.savePairReview("reviewer", review, true);
     expect(submit.mock.calls.map(([edit]) => edit)).toEqual([
       { kind: "addReviewer" },
       { kind: "removeReviewer", id: "reviewer" },
@@ -40,11 +50,24 @@ describe("projectStore reviewer manifest clients", () => {
         kind: "verdict",
         subjectSession: "sub-01_01",
         reviewerId: "reviewer",
+        run: "2",
         value: { status: "fail", reason: "motion", notes: "blur", setAt: 0 },
       },
-      { kind: "verdict", subjectSession: "sub-01_01", reviewerId: "reviewer", value: null },
-      { kind: "resolution", subjectSession: "sub-01_01", value: { status: "pass", setAt: 0 } },
-      { kind: "resolution", subjectSession: "sub-01_01", value: null },
+      {
+        kind: "verdict",
+        subjectSession: "sub-01_01",
+        reviewerId: "reviewer",
+        run: "2",
+        value: null,
+      },
+      {
+        kind: "resolution",
+        subjectSession: "sub-01_01",
+        run: "2",
+        value: { status: "pass", setAt: 0 },
+      },
+      { kind: "resolution", subjectSession: "sub-01_01", run: "2", value: null },
+      { kind: "pairReview", reviewerId: "reviewer", review, reaffirm: true },
     ]);
     expect(useProjectStore.getState().project).toBe(before);
   });

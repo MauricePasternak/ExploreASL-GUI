@@ -18,6 +18,10 @@ import {
   type CompanionMode,
 } from "../../stores/visualizationStore";
 import { useProjectStore } from "../../stores/projectStore";
+import { useProcessingStore } from "../../stores/processingStore";
+import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
+import { resolvePairScan } from "../../lib/visitPairReview";
+import VisitPairReviewDialog, { type PairReviewEntry } from "../manifest/VisitPairReviewDialog";
 import { filterChartPoints, formatScanLabel } from "../../lib/tsvUtils";
 import { comboboxTestIds } from "../common/comboboxTestIds";
 import NiftiViewer, { type CbfWindow } from "./NiftiViewer";
@@ -44,8 +48,27 @@ export default function ScanComparisonPanel() {
   const shared = useVisualizationStore((s) => s.shareCbfWindow);
   const inspection = useVisualizationStore((s) => s.inspection);
   const project = useProjectStore((s) => s.project);
+  const inventory = useProcessingStore((s) => s.availableSubjects);
+  const [pairEntry, setPairEntry] = useState<PairReviewEntry | null>(null);
+  useEffect(() => {
+    let active = true;
+    const lease = captureProjectLease();
+    void Promise.resolve().then(async () => {
+      const current = () => active && (!lease || isCurrentProjectLease(lease));
+      if (!current()) return;
+      try {
+        await useProcessingStore.getState().scanAvailableSubjects(current);
+      } catch {
+        // An unresolved inventory cannot enable a new comparison.
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [project?.activationGeneration]);
   const { axisAssignment, qcbfSource, columnTypes, domainFilters } = visualizationSettings(project);
   const primary = points.find((p) => p.id === selectedId) ?? null;
+  const selectedEndpoint = resolvePairScan(inventory, primary);
   const yType = axisAssignment.y
     ? (columnTypes[axisAssignment.y] ??
       inspection?.columns.find((column) => column.name === axisAssignment.y)?.inferredType)
@@ -219,6 +242,34 @@ export default function ScanComparisonPanel() {
           >
             Unpin
           </Button>
+          <Button
+            data-testid="chart-compare-visits"
+            size="xs"
+            variant="light"
+            disabled={!selectedEndpoint}
+            onClick={() => {
+              if (!selectedEndpoint || !project) return;
+              const pinnedEndpoint = resolvePairScan(inventory, pinned);
+              const selectedVisit = inventory.find(
+                (visit) => visit.subjectSession === selectedEndpoint.subjectSession,
+              );
+              const pinnedVisit = inventory.find(
+                (visit) => visit.subjectSession === pinnedEndpoint?.subjectSession,
+              );
+              const validPin =
+                pinnedEndpoint &&
+                pinnedVisit?.subject === selectedVisit?.subject &&
+                pinnedVisit?.session !== selectedVisit?.session;
+              setPairEntry({
+                origin: "Visualization",
+                generation: project.activationGeneration,
+                reference: validPin ? pinnedEndpoint : selectedEndpoint,
+                ...(validPin ? { compared: selectedEndpoint } : {}),
+              });
+            }}
+          >
+            Compare visits…
+          </Button>
         </Group>
         <Group data-testid="comparison-link-controls" gap="sm" pb={6}>
           <Checkbox
@@ -311,6 +362,11 @@ export default function ScanComparisonPanel() {
         coordinates; 3D rotation stays independent. Structural uses grayscale and its own intensity
         window.
       </Text>
+      <VisitPairReviewDialog
+        entry={pairEntry}
+        inventory={inventory}
+        onClose={() => setPairEntry(null)}
+      />
     </Stack>
   );
 }

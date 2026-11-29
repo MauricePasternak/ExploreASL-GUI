@@ -6,12 +6,89 @@ import { useProjectStore } from "./projectStore";
 import { exists, readTextFile } from "@tauri-apps/plugin-fs";
 import { commands } from "../lib/ipc";
 import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
+import type { SubjectInfo } from "../schemas/processingSchemas";
 
 type FlatManifestVerdicts = Record<string, ManifestVerdict>;
 type NestedManifestVerdicts = Record<string, FlatManifestVerdicts>;
 
-export interface ManifestDisagreement {
+export interface ReviewUnit {
+  key: string;
   subjectSession: string;
+  subject: string;
+  session: string;
+  run?: string;
+  qcState: "available" | "no_info" | "unavailable";
+}
+
+// Slash cannot occur in a native visit path component. Visit keys remain unchanged.
+export function reviewUnitKey(subjectSession: string, run?: string): string {
+  return run === undefined ? subjectSession : `${subjectSession}/run/${run}`;
+}
+
+export function deriveReviewUnits(
+  subjects: SubjectInfo[],
+  qcData: Record<string, SubjectQcOutputs> | null,
+  qcLoaded: boolean,
+): ReviewUnit[] {
+  return [...subjects]
+    .sort((a, b) => a.subjectSession.localeCompare(b.subjectSession, undefined, { numeric: true }))
+    .flatMap((info) => {
+      const qcState =
+        !qcLoaded || !qcData
+          ? "unavailable"
+          : info.subjectSession in qcData
+            ? "available"
+            : "no_info";
+      const runs = info.hasASL
+        ? [...new Set(info.aslRuns)].sort((a, b) => Number(a) - Number(b))
+        : [];
+      return [undefined, ...runs].map((run): ReviewUnit => ({
+        key: reviewUnitKey(info.subjectSession, run),
+        subjectSession: info.subjectSession,
+        subject: info.subject,
+        session: info.session,
+        run,
+        qcState,
+      }));
+    });
+}
+
+export function originalVerdict(
+  manifest: ManifestUiState | undefined,
+  reviewerId: string | undefined,
+  unit: Pick<ReviewUnit, "subjectSession" | "run">,
+): ManifestVerdict | undefined {
+  if (!manifest?.reviewers.some(({ id }) => id === reviewerId) || !reviewerId) return undefined;
+  return unit.run === undefined
+    ? manifest.verdicts?.[reviewerId]?.[unit.subjectSession]
+    : manifest.runVerdicts?.[reviewerId]?.[unit.subjectSession]?.[unit.run];
+}
+
+export function resolvedVerdict(
+  manifest: Pick<ManifestUiState, "resolvedVerdicts" | "resolvedRunVerdicts"> | undefined,
+  unit: Pick<ReviewUnit, "subjectSession" | "run">,
+): ManifestVerdict | undefined {
+  return unit.run === undefined
+    ? manifest?.resolvedVerdicts?.[unit.subjectSession]
+    : manifest?.resolvedRunVerdicts?.[unit.subjectSession]?.[unit.run];
+}
+
+export function reviewerCompletion(
+  manifest: ManifestUiState | undefined,
+  reviewerId: string,
+  eligibleUnits: Pick<ReviewUnit, "subjectSession" | "run">[],
+): number {
+  return eligibleUnits.filter((unit) => originalVerdict(manifest, reviewerId, unit)).length;
+}
+
+export function evidenceChanged(
+  verdict: ManifestVerdict | undefined,
+  current: number | null | undefined,
+): boolean | undefined {
+  return !verdict?.setAt || current == null ? undefined : verdict.setAt !== current;
+}
+
+export interface ManifestDisagreement extends ReviewUnit {
   verdictsByReviewer: Record<string, ManifestVerdict>;
 }
 
@@ -65,44 +142,23 @@ function registeredReviewerVerdicts(manifest: ManifestUiState | undefined): Nest
   }, {});
 }
 
-function completeSubjectSessions(verdictsByReviewer: NestedManifestVerdicts): string[] {
-  const reviewerVerdicts = Object.values(verdictsByReviewer);
-  if (reviewerVerdicts.length === 0) return [];
-
-  return Array.from(new Set(reviewerVerdicts.flatMap(Object.keys)))
-    .filter((subjectSession) =>
-      reviewerVerdicts.every((verdicts) => verdicts[subjectSession] !== undefined),
-    )
-    .sort();
-}
-
-function completeVerdictsForSubject(
-  verdictsByReviewer: NestedManifestVerdicts,
-  subjectSession: string,
-): Record<string, ManifestVerdict> | null {
-  const fullVerdicts: Record<string, ManifestVerdict> = {};
-  for (const [reviewerId, verdicts] of Object.entries(verdictsByReviewer)) {
-    const verdict = verdicts[subjectSession];
-    if (!verdict) return null;
-    fullVerdicts[reviewerId] = verdict;
-  }
-  return fullVerdicts;
-}
-
-export function deriveDisagreements(manifest: ManifestUiState | undefined): ManifestDisagreement[] {
+export function deriveDisagreements(
+  manifest: ManifestUiState | undefined,
+  units: ReviewUnit[],
+): ManifestDisagreement[] {
   if (reviewerMode(manifest) === "single") return [];
-
-  const verdictsByReviewer = registeredReviewerVerdicts(manifest);
-  return completeSubjectSessions(verdictsByReviewer).reduce<ManifestDisagreement[]>(
-    (rows, subjectSession) => {
-      const fullVerdicts = completeVerdictsForSubject(verdictsByReviewer, subjectSession);
-      if (!fullVerdicts) return rows;
-      const statuses = new Set(Object.values(fullVerdicts).map(({ status }) => status));
-      if (statuses.size > 1) rows.push({ subjectSession, verdictsByReviewer: fullVerdicts });
-      return rows;
-    },
-    [],
-  );
+  return units.reduce<ManifestDisagreement[]>((rows, unit) => {
+    if (unit.qcState === "no_info") return rows;
+    const fullVerdicts: Record<string, ManifestVerdict> = {};
+    for (const reviewer of manifest?.reviewers ?? []) {
+      const verdict = originalVerdict(manifest, reviewer.id, unit);
+      if (!verdict) return rows;
+      fullVerdicts[reviewer.id] = verdict;
+    }
+    if (new Set(Object.values(fullVerdicts).map(({ status }) => status)).size > 1)
+      rows.push({ ...unit, verdictsByReviewer: fullVerdicts });
+    return rows;
+  }, []);
 }
 
 function emptyStaleVerdicts(manifest: ManifestUiState | undefined): StaleVerdicts {
@@ -138,7 +194,10 @@ export const useManifestStore = create<ManifestState>((set, get) => ({
     const currentManifest = () => useProjectStore.getState().project?.uiState?.manifest;
 
     const manifest = project?.uiState?.manifest;
-    const verdicts = Object.values(registeredReviewerVerdicts(manifest)).flatMap(Object.keys);
+    const verdicts = (manifest?.reviewers ?? []).flatMap(({ id }) => [
+      ...Object.keys(manifest?.verdicts?.[id] ?? {}),
+      ...Object.keys(manifest?.runVerdicts?.[id] ?? {}),
+    ]);
 
     if (!isCurrentProject()) return;
 
@@ -178,10 +237,14 @@ export const useManifestStore = create<ManifestState>((set, get) => ({
       Object.entries(registeredReviewerVerdicts(manifest)).map(([reviewerId, verdicts]) => {
         const stale = new Set<string>();
         for (const [subjectSession, verdict] of Object.entries(verdicts)) {
-          if (verdict.setAt === 0) continue;
-          const current = priorModulesMtimes[subjectSession];
-          if (current !== undefined && current !== null && verdict.setAt !== current) {
+          if (evidenceChanged(verdict, priorModulesMtimes[subjectSession])) {
             stale.add(subjectSession);
+          }
+        }
+        for (const [visit, runs] of Object.entries(manifest?.runVerdicts?.[reviewerId] ?? {})) {
+          for (const [run, verdict] of Object.entries(runs)) {
+            if (evidenceChanged(verdict, priorModulesMtimes[visit]))
+              stale.add(reviewUnitKey(visit, run));
           }
         }
         return [reviewerId, stale];

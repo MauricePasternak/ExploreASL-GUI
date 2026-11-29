@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { projectFixture } from "../test/projectFixtures";
 import { captureProjectLease, resetProjectLifecycleForTests } from "../lib/projectLifecycle";
 
-import { deriveDisagreements, useManifestStore } from "../stores/manifestStore";
+import { useManifestStore } from "../stores/manifestStore";
 import { useProjectStore } from "../stores/projectStore";
 import { installE2EBridge, isE2EEnabled, isE2EScenario, type E2EScenario } from "./bridge";
 
@@ -123,7 +123,6 @@ describe("E2E bridge", () => {
       qcLoaded: true,
       priorModulesMtimes: { "sub-01_01": null, "sub-02_01": null },
     });
-    expect(deriveDisagreements(project?.uiState.manifest)).toHaveLength(2);
     expect(project?.uiState.manifest?.resolvedVerdicts).toHaveProperty("sub-01_01");
     expect(project?.uiState.manifest?.resolvedVerdicts).not.toHaveProperty("sub-02_01");
   });

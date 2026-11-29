@@ -1,0 +1,86 @@
+.visit-pair-modal .mantine-Modal-content {
+  min-width: 0;
+  height: calc(100dvh - 2 * var(--modal-y-offset));
+}
+
+.pair-selectors {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pair-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.pair-workspace,
+.pair-selectors {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pair-workspace > *,
+.pair-selectors > * {
+  min-width: 0;
+}
+
+.pair-source-panes {
+  container: pair-sources / inline-size;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pair-with-delta {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pair-source-pane,
+.pair-source-placeholder {
+  min-width: 0;
+}
+
+.pair-source-placeholder {
+  min-height: 360px;
+}
+
+.pair-source-pane .dataviz-viewer {
+  grid-template-rows: auto minmax(300px, 1fr) auto;
+}
+
+.pair-source-pane .dataviz-image {
+  min-height: 300px;
+}
+
+.pair-evidence table {
+  table-layout: fixed;
+}
+
+.pair-evidence th,
+.pair-evidence td {
+  overflow-wrap: anywhere;
+}
+
+.pair-workspace summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+@media (max-width: 1000px) {
+  .pair-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .pair-selectors {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pair-source-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

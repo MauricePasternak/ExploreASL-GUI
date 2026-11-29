@@ -1,12 +1,20 @@
 import { comboboxTestIds } from "../common/comboboxTestIds";
 import { segmentedControlTestIds } from "../common/segmentedControlTestIds";
-import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import {
   Badge,
   Box,
   Button,
   Group,
   NativeSelect,
+  Paper,
   SegmentedControl,
   Select,
   Stack,
@@ -16,13 +24,24 @@ import {
 import { DataTable, type DataTableColumn } from "mantine-datatable";
 import "./Manifest.css";
 
-import { useManifestStore } from "../../stores/manifestStore";
+import { originalVerdict, useManifestStore, type ReviewUnit } from "../../stores/manifestStore";
+import {
+  acquiredRuns,
+  acquiredVisits,
+  endpointLabel,
+  PAIR_CHOICES,
+  pairIdentity,
+} from "../../lib/visitPairReview";
+import { commands, unwrap } from "../../lib/ipc";
+import type { PairReviewFreshness } from "../../generated/bindings";
+import VisitPairReviewDialog, { type PairReviewEntry } from "./VisitPairReviewDialog";
 import { useProjectStore } from "../../stores/projectStore";
 import { useProcessingStore } from "../../stores/processingStore";
 import type { MetadataGroup, SubjectRow } from "../../schemas/importSchemas";
 import { FAIL_REASON_LABELS } from "../../schemas/manifestSchemas";
 import {
   MANIFEST_FAIL_REASONS,
+  canAccessPhase,
   type ManifestVerdict,
   type ManifestFailReason,
 } from "../../schemas/project";
@@ -46,10 +65,7 @@ import type { SubjectInfo } from "../../schemas/processingSchemas";
 type DisplayVerdict = "neutral" | "pass" | "fail" | "no-info";
 type FilterValue = "all" | "neutral" | "pass" | "fail" | "no-info" | "stale";
 
-interface QcRow {
-  subjectSession: string;
-  subject: string;
-  session: string;
+interface QcRow extends ReviewUnit {
   groupLabel: string;
   structuralStatus: ModuleDisplayStatus;
   aslStatus: ModuleDisplayStatus;
@@ -63,6 +79,7 @@ interface QcRow {
 
 interface QcSelectionTableProps {
   availableSubjects: SubjectInfo[];
+  units: ReviewUnit[];
   statusesReady: boolean;
   reviewerId?: string;
   draftState: [QcSelectionDrafts, Dispatch<SetStateAction<QcSelectionDrafts>>];
@@ -77,19 +94,11 @@ export interface QcSelectionDrafts {
   notes: Map<string, Map<string, string>>;
 }
 
-const EMPTY_VERDICTS: FlatManifestVerdicts = {};
 const EMPTY_STALE_VERDICTS = new Set<string>();
 const EMPTY_PENDING_FAILS: PendingFails = new Map();
 
 function isManifestFailReason(value: string): value is ManifestFailReason {
   return MANIFEST_FAIL_REASONS.some((reason) => reason === value);
-}
-
-function verdictSlice(
-  value: Record<string, FlatManifestVerdicts> | undefined,
-  reviewerId: string | undefined,
-): FlatManifestVerdicts {
-  return reviewerId ? (value?.[reviewerId] ?? EMPTY_VERDICTS) : EMPTY_VERDICTS;
 }
 
 function staleVerdictSlice(
@@ -114,6 +123,7 @@ const FILTER_OPTIONS: { label: string; value: FilterValue }[] = [
 
 export default function QcSelectionTable({
   availableSubjects,
+  units,
   statusesReady,
   reviewerId,
   draftState,
@@ -128,15 +138,31 @@ export default function QcSelectionTable({
     ? selectedReviewerId
     : undefined;
   const verdictScopeKey = scopedReviewerId ?? "unselected";
-  const verdicts = useProjectStore((s) =>
-    verdictSlice(s.project?.uiState?.manifest?.verdicts, scopedReviewerId),
-  );
+  const manifest = useProjectStore((s) => s.project?.uiState?.manifest);
   const staleVerdicts = useManifestStore((s) =>
     staleVerdictSlice(s.staleVerdicts, scopedReviewerId),
   );
   const qcData = useManifestStore((s) => s.qcData);
-  const qcLoaded = useManifestStore((s) => s.qcLoaded);
+  const unitsByKey = useMemo(() => new Map(units.map((unit) => [unit.key, unit])), [units]);
+  const verdicts = useMemo<FlatManifestVerdicts>(
+    () =>
+      Object.fromEntries(
+        units.flatMap((unit) => {
+          const verdict = originalVerdict(manifest, scopedReviewerId, unit);
+          return verdict ? [[unit.key, verdict]] : [];
+        }),
+      ),
+    [manifest, scopedReviewerId, units],
+  );
   const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
+  const project = useProjectStore((s) => s.project);
+  const [pairEntry, setPairEntry] = useState<PairReviewEntry | null>(null);
+  const comparisonVisits = useMemo(() => acquiredVisits(availableSubjects), [availableSubjects]);
+  const canCompare =
+    !!project &&
+    canAccessPhase(project, "manifest") &&
+    !!scopedReviewerId &&
+    !["preparing", "running", "finalizing", "cancelling"].includes(processingPhase);
 
   const {
     structuralLogInfo,
@@ -148,18 +174,6 @@ export default function QcSelectionTable({
     reportModal,
   } = useSubjectViewers(projectRoot, processingPhase);
   const { module: modalModule, subjectSession: modalSubjectSession } = logModal;
-
-  const noInfoSubjects = useMemo(() => {
-    const set = new Set<string>();
-    if (qcLoaded && qcData) {
-      for (const info of availableSubjects) {
-        if (!(info.subjectSession in qcData)) {
-          set.add(info.subjectSession);
-        }
-      }
-    }
-    return set;
-  }, [availableSubjects, qcData, qcLoaded]);
 
   const [filter, setFilter] = useState<FilterValue>("all");
   const [page, setPage] = useState(1);
@@ -244,12 +258,13 @@ export default function QcSelectionTable({
 
   const handleVerdictChange = useCallback(
     (subjectSession: string, value: string) => {
+      const unit = unitsByKey.get(subjectSession)!;
       if (value === "pass") {
         updateNotesDraft(subjectSession, undefined);
         updatePendingFails((pendingFailsForScope) => pendingFailsForScope.delete(subjectSession));
         useProjectStore
           .getState()
-          .setManifestVerdict(subjectSession, "pass", {}, scopedReviewerId)
+          .setManifestVerdict(unit.subjectSession, "pass", {}, scopedReviewerId, unit.run)
           .catch(() => undefined);
       } else if (value === "fail") {
         updatePendingFails((pendingFailsForScope) =>
@@ -260,11 +275,11 @@ export default function QcSelectionTable({
         updatePendingFails((pendingFailsForScope) => pendingFailsForScope.delete(subjectSession));
         useProjectStore
           .getState()
-          .removeManifestVerdict(subjectSession, scopedReviewerId)
+          .removeManifestVerdict(unit.subjectSession, scopedReviewerId, unit.run)
           .catch(() => undefined);
       }
     },
-    [scopedReviewerId, updatePendingFails, updateNotesDraft],
+    [scopedReviewerId, updatePendingFails, updateNotesDraft, unitsByKey],
   );
 
   const handleReasonChange = useCallback(
@@ -277,13 +292,15 @@ export default function QcSelectionTable({
       );
       if (Array.from(notes ?? "").length > 500) return;
       const lease = captureProjectLease();
+      const unit = unitsByKey.get(subjectSession)!;
       useProjectStore
         .getState()
         .setManifestVerdict(
-          subjectSession,
+          unit.subjectSession,
           "fail",
           { reason, ...(notes !== undefined ? { notes } : {}) },
           scopedReviewerId,
+          unit.run,
         )
         .then(() => {
           if (!isCurrentProjectLease(lease)) return;
@@ -294,7 +311,7 @@ export default function QcSelectionTable({
         })
         .catch(() => undefined);
     },
-    [scopedReviewerId, updatePendingFails, notesDrafts, verdicts, updateNotesDraft],
+    [scopedReviewerId, updatePendingFails, notesDrafts, verdicts, updateNotesDraft, unitsByKey],
   );
 
   const handleNotesBlur = useCallback(
@@ -308,38 +325,35 @@ export default function QcSelectionTable({
       }
       if (!current) return;
       const lease = captureProjectLease();
+      const unit = unitsByKey.get(subjectSession)!;
       useProjectStore
         .getState()
         .setManifestVerdict(
-          subjectSession,
+          unit.subjectSession,
           current.status,
           { reason: current.reason, notes: notes || undefined },
           scopedReviewerId,
+          unit.run,
         )
         .then(() => {
           if (isCurrentProjectLease(lease)) updateNotesDraft(subjectSession, undefined, notes);
         })
         .catch(() => undefined);
     },
-    [verdicts, scopedReviewerId, pendingFails, handleReasonChange, updateNotesDraft],
+    [verdicts, scopedReviewerId, pendingFails, handleReasonChange, updateNotesDraft, unitsByKey],
   );
 
-  const sortedSubjects = useMemo(
-    () =>
-      [...availableSubjects].sort((a, b) =>
-        a.subjectSession.localeCompare(b.subjectSession, undefined, { numeric: true }),
-      ),
-    [availableSubjects],
-  );
   const rows: QcRow[] = useMemo(() => {
-    return sortedSubjects.map((info) => {
+    const inventory = new Map(availableSubjects.map((info) => [info.subjectSession, info]));
+    return units.map((unit) => {
+      const info = inventory.get(unit.subjectSession)!;
       const structuralStatus = resolveModuleDisplay(info, "structural", statusIndex);
       const aslStatus = resolveModuleDisplay(info, "asl", statusIndex);
       const cleanSs = info.subjectSession.replace(/^sub-/, "");
       const groupId = rowGroupMap.get(cleanSs);
       const groupLabel = groupId ? (groupMap.get(groupId)?.label ?? "Ungrouped") : "Ungrouped";
-      const verdict = verdicts[info.subjectSession];
-      const noInfo = noInfoSubjects.has(info.subjectSession);
+      const verdict = verdicts[unit.key];
+      const noInfo = unit.qcState === "no_info";
 
       let displayedVerdict: DisplayVerdict = "neutral";
       if (noInfo) {
@@ -349,9 +363,7 @@ export default function QcSelectionTable({
       }
 
       return {
-        subjectSession: info.subjectSession,
-        subject: info.subject,
-        session: info.session,
+        ...unit,
         groupLabel,
         structuralStatus,
         aslStatus,
@@ -363,14 +375,13 @@ export default function QcSelectionTable({
         aslRuns: info.aslRuns || [],
       };
     });
-  }, [sortedSubjects, statusIndex, rowGroupMap, groupMap, verdicts, noInfoSubjects]);
+  }, [availableSubjects, units, statusIndex, rowGroupMap, groupMap, verdicts]);
 
   const handleViewReport = useCallback(
-    (subjectSession: string, module: "structural" | "asl") => {
-      const row = rows.find((r) => r.subjectSession === subjectSession);
-      openReport(subjectSession, module, row?.aslRuns || []);
+    (row: QcRow, module: "structural" | "asl") => {
+      openReport(row.subjectSession, module, row.run && module === "asl" ? [row.run] : row.aslRuns);
     },
-    [rows, openReport],
+    [openReport],
   );
 
   const modalRunErrorMap = useMemo(() => {
@@ -401,8 +412,8 @@ export default function QcSelectionTable({
       stale: 0,
     };
     for (const row of rows) {
-      if (!row.noInfo && staleVerdicts.has(row.subjectSession)) counts.stale++;
-      if (pendingFails.has(row.subjectSession)) {
+      if (!row.noInfo && staleVerdicts.has(row.key)) counts.stale++;
+      if (pendingFails.has(row.key)) {
         counts.fail++;
       } else {
         counts[row.displayedVerdict]++;
@@ -418,8 +429,8 @@ export default function QcSelectionTable({
         return false;
       if (visit && row.session !== visit) return false;
       if (filter === "all") return true;
-      if (filter === "stale") return !row.noInfo && staleVerdicts.has(row.subjectSession);
-      if (pendingFails.has(row.subjectSession)) return filter === "fail";
+      if (filter === "stale") return !row.noInfo && staleVerdicts.has(row.key);
+      if (pendingFails.has(row.key)) return filter === "fail";
       return row.displayedVerdict === filter;
     });
   }, [rows, filter, pendingFails, query, visit, staleVerdicts]);
@@ -442,7 +453,12 @@ export default function QcSelectionTable({
         existingReports.has(`${row.subjectSession}:${module}`) ||
         (module === "asl" && existingReports.has(`${row.subjectSession}:m0`));
       return (
-        <Stack gap={4} align="start" data-testid={`qc-${module}-evidence-${row.subjectSession}`}>
+        <Stack gap={4} align="start" data-testid={`qc-${module}-evidence-${row.key}`}>
+          {row.run && (
+            <Text size="xs" c="dimmed" data-testid={`qc-visit-evidence-${row.key}-${module}`}>
+              Visit evidence
+            </Text>
+          )}
           <Group gap={4} wrap="nowrap">
             <StatusIcon status={status} processingPhase={processingPhase} />
             <Text size="xs" tt="capitalize">
@@ -472,7 +488,7 @@ export default function QcSelectionTable({
                   size="compact-xs"
                   color="blue"
                   variant="subtle"
-                  onClick={() => handleViewReport(row.subjectSession, module)}
+                  onClick={() => handleViewReport(row, module)}
                   aria-label={`View ${status === "outdated" ? "outdated " : ""}${module} report for ${row.subjectSession}`}
                   data-testid={`view-${module}-report`}
                 >
@@ -511,10 +527,44 @@ export default function QcSelectionTable({
             <Text size="xs" c="dimmed">
               Session {row.session}
             </Text>
+            <Text size="xs" data-testid={`qc-unit-${row.key}`}>
+              {row.run ? `ASL run ${row.run}` : "Visit"}
+            </Text>
+            {comparisonVisits.some(
+              (visit) =>
+                visit.subjectSession === row.subjectSession &&
+                (!row.run || acquiredRuns(visit).includes(row.run)),
+            ) && (
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                disabled={!canCompare}
+                data-testid={`compare-visits-${row.key}`}
+                data-pair-review-launcher
+                onClick={() => {
+                  if (!canCompare || !project) return;
+                  const visit = comparisonVisits.find(
+                    (visit) => visit.subjectSession === row.subjectSession,
+                  )!;
+                  const runs = acquiredRuns(visit);
+                  setPairEntry({
+                    origin: "Manifest",
+                    generation: project.activationGeneration,
+                    reference: {
+                      subjectSession: row.subjectSession,
+                      run: row.run ?? (runs.length === 1 ? runs[0] : ""),
+                    },
+                    reviewerId: scopedReviewerId,
+                  });
+                }}
+              >
+                Compare visits…
+              </Button>
+            )}
             <QcMetricsPopover
-              subjectSession={row.subjectSession}
+              subjectSession={row.key}
               metrics={qcData?.[row.subjectSession]}
-              dropdownTestId={`qc-metrics-${row.subjectSession}`}
+              dropdownTestId={`qc-metrics-${row.key}`}
             />
           </Stack>
         ),
@@ -540,7 +590,7 @@ export default function QcSelectionTable({
           if (row.noInfo) {
             return (
               <Stack gap={4} align="start">
-                <Badge color="gray" data-testid={`no-info-badge-${row.subjectSession}`}>
+                <Badge color="gray" data-testid={`no-info-badge-${row.key}`}>
                   No Info
                 </Badge>
                 <Text size="xs" c="dimmed">
@@ -550,16 +600,16 @@ export default function QcSelectionTable({
             );
           }
 
-          const isPendingFail = pendingFails.has(row.subjectSession);
-          const reasonValue = pendingFails.get(row.subjectSession);
+          const isPendingFail = pendingFails.has(row.key);
+          const reasonValue = pendingFails.get(row.key);
           const effectiveVerdict = isPendingFail ? "fail" : row.displayedVerdict;
           const segValue = effectiveVerdict === "no-info" ? "neutral" : effectiveVerdict;
 
           return (
-            <Box className="manifest-decision" data-testid={`qc-decision-${row.subjectSession}`}>
+            <Box className="manifest-decision" data-testid={`qc-decision-${row.key}`}>
               <SegmentedControl
                 size="xs"
-                aria-label={`Verdict for ${row.subjectSession}`}
+                aria-label={`Verdict for ${row.key}`}
                 data={[
                   { value: "neutral", label: "Neutral" },
                   { value: "pass", label: "Pass" },
@@ -567,8 +617,8 @@ export default function QcSelectionTable({
                 ]}
                 value={segValue}
                 disabled={row.noInfo}
-                onChange={(v) => handleVerdictChange(row.subjectSession, v)}
-                {...segmentedControlTestIds(`verdict-control-${row.subjectSession}`)}
+                onChange={(v) => handleVerdictChange(row.key, v)}
+                {...segmentedControlTestIds(`verdict-control-${row.key}`)}
               />
               {effectiveVerdict === "fail" && (
                 <Select
@@ -578,7 +628,7 @@ export default function QcSelectionTable({
                     label: l,
                   }))}
                   value={(isPendingFail ? reasonValue : row.reason) ?? null}
-                  onChange={(v) => handleReasonChange(row.subjectSession, v)}
+                  onChange={(v) => handleReasonChange(row.key, v)}
                   label="Fail reason"
                   placeholder="Choose required reason"
                   error={
@@ -586,8 +636,8 @@ export default function QcSelectionTable({
                       ? "Reason required · previous accepted verdict unchanged"
                       : undefined
                   }
-                  aria-label={`Failure reason for ${row.subjectSession}`}
-                  {...comboboxTestIds(`verdict-reason-${row.subjectSession}`)}
+                  aria-label={`Failure reason for ${row.key}`}
+                  {...comboboxTestIds(`verdict-reason-${row.key}`)}
                 />
               )}
               {effectiveVerdict !== "neutral" && (
@@ -595,26 +645,33 @@ export default function QcSelectionTable({
                   size="xs"
                   className="manifest-notes"
                   label="Notes (optional)"
-                  aria-label={`Notes for ${row.subjectSession}`}
-                  value={notesDrafts?.get(row.subjectSession) ?? row.notes ?? ""}
-                  onChange={(event) =>
-                    updateNotesDraft(row.subjectSession, event.currentTarget.value)
-                  }
-                  onBlur={(e) => handleNotesBlur(row.subjectSession, e.currentTarget.value)}
+                  aria-label={`Notes for ${row.key}`}
+                  value={notesDrafts?.get(row.key) ?? row.notes ?? ""}
+                  onChange={(event) => updateNotesDraft(row.key, event.currentTarget.value)}
+                  onBlur={(e) => {
+                    if (
+                      !pairEntry &&
+                      !(
+                        e.relatedTarget instanceof Element &&
+                        e.relatedTarget.closest("[data-pair-review-launcher]")
+                      )
+                    )
+                      handleNotesBlur(row.key, e.currentTarget.value);
+                  }}
                   error={
-                    Array.from(notesDrafts?.get(row.subjectSession) ?? row.notes ?? "").length > 500
+                    Array.from(notesDrafts?.get(row.key) ?? row.notes ?? "").length > 500
                       ? "Maximum 500 Unicode characters"
                       : undefined
                   }
-                  data-testid={`verdict-notes-${row.subjectSession}`}
+                  data-testid={`verdict-notes-${row.key}`}
                 />
               )}
-              {staleVerdicts.has(row.subjectSession) && (
+              {staleVerdicts.has(row.key) && (
                 <Badge
                   size="xs"
                   color="orange"
                   style={{ flexShrink: 0 }}
-                  data-testid={`stale-badge-${row.subjectSession}`}
+                  data-testid={`stale-badge-${row.key}`}
                 >
                   Stale
                 </Badge>
@@ -634,13 +691,23 @@ export default function QcSelectionTable({
       notesDrafts,
       updateNotesDraft,
       qcData,
+      comparisonVisits,
+      canCompare,
+      project,
+      scopedReviewerId,
+      pairEntry,
     ],
   );
 
   const handleBulkMarkPass = useCallback(() => {
     const lease = captureProjectLease();
     for (const row of rows) {
-      if (row.structuralStatus === "complete" && row.aslStatus === "complete" && !row.noInfo) {
+      if (
+        row.run === undefined &&
+        row.structuralStatus === "complete" &&
+        row.aslStatus === "complete" &&
+        !row.noInfo
+      ) {
         const previousNotesDraft = notesDrafts?.get(row.subjectSession);
         const hadPendingFail = pendingFails.has(row.subjectSession);
         const previousPendingFail = pendingFails.get(row.subjectSession);
@@ -665,6 +732,7 @@ export default function QcSelectionTable({
 
   return (
     <Stack gap="sm" data-testid="qc-selection-table">
+      <SavedVisitComparisons reviewerId={scopedReviewerId} onOpen={setPairEntry} />
       <Box className="manifest-review-tools" data-testid="qc-review-tools">
         <SegmentedControl
           size="xs"
@@ -721,13 +789,14 @@ export default function QcSelectionTable({
             disabled={!statusesReady}
             data-testid="bulk-mark-pass"
           >
-            Mark all complete→Pass
+            Mark complete visits→Pass
           </Button>
         </Group>
       </Box>
       <Text size="xs" c="dimmed" data-testid="qc-bulk-scope">
-        Bulk Pass covers all eligible entries with both modules Complete, across pages and filters;
-        only this reviewer's decisions change.
+        Bulk Pass covers visits only with both modules Complete, across pages and filters; only this
+        reviewer's visit decisions change. ASL runs require independent review. Metrics and logs are
+        visit evidence.
       </Text>
 
       <Box className="manifest-table-frame" data-testid="qc-table-frame">
@@ -735,7 +804,7 @@ export default function QcSelectionTable({
           classNames={{ root: "manifest-editor", table: "manifest-qc-table" }}
           records={paginatedRows}
           columns={columns}
-          idAccessor="subjectSession"
+          idAccessor="key"
           highlightOnHover
           borderRadius="sm"
           withTableBorder
@@ -772,6 +841,111 @@ export default function QcSelectionTable({
       </Box>
       <LogViewerModal {...logModal} runErrorMap={modalRunErrorMap} />
       <ReportViewerModal {...reportModal} />
+      <VisitPairReviewDialog
+        entry={pairEntry}
+        inventory={availableSubjects}
+        runDrafts={drafts}
+        onClose={() => setPairEntry(null)}
+      />
     </Stack>
+  );
+}
+
+function SavedVisitComparisons({
+  reviewerId,
+  onOpen,
+}: {
+  reviewerId?: string;
+  onOpen: (entry: PairReviewEntry) => void;
+}) {
+  const project = useProjectStore((s) => s.project);
+  const reviews = reviewerId ? project?.uiState.manifest.pairReviews?.[reviewerId] : undefined;
+  const [freshness, setFreshness] = useState<{
+    key: string;
+    values: Record<string, PairReviewFreshness>;
+  } | null>(null);
+  const generation = project?.activationGeneration;
+  const key = JSON.stringify([generation, reviewerId, project?.acceptedRevision]);
+  useEffect(() => {
+    let active = true;
+    const lease = captureProjectLease();
+    if (generation !== undefined && reviewerId && reviews?.length) {
+      void Promise.all(
+        reviews.map(async (review) => {
+          try {
+            const evidence = await unwrap(
+              commands.readPairEvidence(generation, review.reference, review.compared, null),
+            );
+            return [
+              pairIdentity(review.reference, review.compared),
+              evidence.reviewFreshness[reviewerId] ?? "unverifiable",
+            ] as const;
+          } catch {
+            return [pairIdentity(review.reference, review.compared), "unverifiable"] as const;
+          }
+        }),
+      ).then((entries) => {
+        if (active && (!lease || isCurrentProjectLease(lease)))
+          setFreshness({ key, values: Object.fromEntries(entries) });
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [key, generation, reviewerId, reviews]);
+  if (!reviews?.length || generation === undefined) return null;
+  return (
+    <Paper
+      withBorder
+      p="sm"
+      style={{ overflowWrap: "anywhere" }}
+      data-testid="saved-visit-comparisons"
+    >
+      <Text fw={600} data-testid="saved-pairs-heading">
+        Saved visit comparisons
+      </Text>
+      <Stack gap="sm" mt="xs" data-testid="saved-pair-list">
+        {reviews.map((review) => {
+          const identity = pairIdentity(review.reference, review.compared);
+          const state = freshness?.key === key ? freshness.values[identity] : undefined;
+          return (
+            <Group key={identity} align="start" data-testid={`saved-pair-${identity}`}>
+              <Text size="sm" data-testid={`saved-pair-identities-${identity}`}>
+                {endpointLabel(review.reference)} → {endpointLabel(review.compared)}
+              </Text>
+              <Badge data-testid={`saved-pair-choice-${identity}`}>
+                {PAIR_CHOICES[review.choice]}
+              </Badge>
+              <Text size="sm" data-testid={`saved-pair-reason-${identity}`}>
+                {review.reason}
+              </Text>
+              {state !== "current" && (
+                <Text size="sm" c="orange" data-testid={`saved-pair-freshness-${identity}`}>
+                  {state === "stale" ? "Stale" : "Freshness unavailable"}
+                </Text>
+              )}
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                data-pair-review-launcher
+                data-testid={`open-saved-pair-${identity}`}
+                onClick={() =>
+                  onOpen({
+                    origin: "Manifest",
+                    generation,
+                    reviewerId,
+                    historical: true,
+                    reference: review.reference,
+                    compared: review.compared,
+                  })
+                }
+              >
+                Open comparison
+              </Button>
+            </Group>
+          );
+        })}
+      </Stack>
+    </Paper>
   );
 }
