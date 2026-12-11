@@ -543,7 +543,7 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         ProjectEdit::Resolution {
             subject_session: "sub-01_01".into(),
             run: None,
-            value: Some(value),
+            value: Some(value.clone()),
         },
     )
     .unwrap();
@@ -552,6 +552,15 @@ fn canonical_project_bytes_survive_create_open_save_and_reopen() {
         mtime
     );
     let edit = |edit| config::edit_for_state(&state, generation, edit).unwrap();
+    assert_eq!(
+        edit(ProjectEdit::Verdict {
+            subject_session: "sub-01_01".into(),
+            run: None,
+            reviewer_id: None,
+            value: Some(value),
+        }),
+        resolved
+    );
     let prior = serde_json::to_value(&resolved.document.ui_state.manifest).unwrap();
     assert!(prior.get("runVerdicts").is_none());
     assert!(prior.get("pairReviews").is_none());

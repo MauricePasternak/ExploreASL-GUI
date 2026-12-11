@@ -2,7 +2,7 @@
 use super::{
     model::*,
     ownership::{self, ActiveProject},
-    persistence, validation,
+    persistence, validation, verdicts,
 };
 use crate::app::state::AppState;
 use anyhow::{Result, anyhow, bail};
@@ -938,116 +938,26 @@ fn apply_edit(document: &mut ProjectDocument, root: &Path, edit: ProjectEdit) ->
             subject_session,
             reviewer_id,
             run,
-            mut value,
-        } => {
-            validation::validate_review_target(&subject_session, run.as_deref())?;
-            let manifest = &mut document.ui_state.manifest;
-            let id = reviewer_id.unwrap_or_else(|| manifest.active_reviewer_id.clone());
-            if !manifest.reviewers.iter().any(|reviewer| reviewer.id == id) {
-                bail!("Reviewer is not registered");
-            }
-            if let Some(value) = &mut value {
-                value.set_at = crate::manifest::read_prior_modules_mtimes_impl(
-                    root,
-                    std::slice::from_ref(&subject_session),
-                )
-                .get(&subject_session)
-                .copied()
-                .flatten()
-                .unwrap_or(0);
-            }
-            let existing = match &run {
-                Some(run) => manifest
-                    .run_verdicts
-                    .get(&id)
-                    .and_then(|visits| visits.get(&subject_session))
-                    .and_then(|runs| runs.get(run)),
-                None => manifest
-                    .verdicts
-                    .get(&id)
-                    .and_then(|visits| visits.get(&subject_session)),
-            };
-            if existing == value.as_ref() {
-                return Ok(());
-            }
-            let (slice, key) = match &run {
-                Some(run) => (
-                    manifest
-                        .run_verdicts
-                        .entry(id)
-                        .or_default()
-                        .entry(subject_session.clone())
-                        .or_default(),
-                    run,
-                ),
-                None => (manifest.verdicts.entry(id).or_default(), &subject_session),
-            };
-            if let Some(value) = value {
-                slice.insert(key.clone(), value);
-            } else {
-                slice.remove(key);
-            }
-            if let Some(run) = run {
-                if let Some(runs) = manifest.resolved_run_verdicts.get_mut(&subject_session) {
-                    runs.remove(&run);
-                }
-                manifest.run_verdicts.retain(|_, visits| {
-                    visits.retain(|_, runs| !runs.is_empty());
-                    !visits.is_empty()
-                });
-                manifest
-                    .resolved_run_verdicts
-                    .retain(|_, runs| !runs.is_empty());
-            } else {
-                manifest.resolved_verdicts.remove(&subject_session);
-            }
-        }
+            value,
+        } => verdicts::set_verdict(
+            &mut document.ui_state.manifest,
+            root,
+            subject_session,
+            reviewer_id,
+            run,
+            value,
+        )?,
         ProjectEdit::Resolution {
             subject_session,
             run,
-            mut value,
-        } => {
-            validation::validate_review_target(&subject_session, run.as_deref())?;
-            if let Some(value) = &mut value {
-                value.set_at = crate::manifest::read_prior_modules_mtimes_impl(
-                    root,
-                    std::slice::from_ref(&subject_session),
-                )
-                .get(&subject_session)
-                .copied()
-                .flatten()
-                .unwrap_or(0);
-            }
-            let manifest = &mut document.ui_state.manifest;
-            if value.is_none()
-                && run.as_ref().is_some_and(|run| {
-                    !manifest
-                        .resolved_run_verdicts
-                        .get(&subject_session)
-                        .is_some_and(|runs| runs.contains_key(run))
-                })
-            {
-                return Ok(());
-            }
-            let (slice, key) = match &run {
-                Some(run) => (
-                    manifest
-                        .resolved_run_verdicts
-                        .entry(subject_session.clone())
-                        .or_default(),
-                    run,
-                ),
-                None => (&mut manifest.resolved_verdicts, &subject_session),
-            };
-            if let Some(value) = value {
-                slice.insert(key.clone(), value);
-            } else {
-                slice.remove(key);
-            }
-            manifest
-                .resolved_run_verdicts
-                .retain(|_, runs| !runs.is_empty());
-        }
+            value,
+        } => verdicts::set_resolution(
+            &mut document.ui_state.manifest,
+            root,
+            subject_session,
+            run,
+            value,
+        )?,
         ProjectEdit::RelinkDicom {
             path,
             raw_paths,

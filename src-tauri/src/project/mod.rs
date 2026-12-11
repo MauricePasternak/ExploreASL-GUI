@@ -10,6 +10,7 @@ pub(crate) mod persistence;
 pub mod setup;
 pub(crate) mod source_paths;
 pub(crate) mod validation;
+mod verdicts;
 
 #[cfg(test)]
 mod tests;
