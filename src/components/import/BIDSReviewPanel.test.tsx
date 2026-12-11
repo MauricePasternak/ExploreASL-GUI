@@ -341,6 +341,12 @@ describe("BIDSReviewPanel", () => {
 
   it("accepts BIDS review and waits for durable saving before navigation", async () => {
     activateProjectLease("proj-1", "/tmp/test-project");
+    const updatedGroup = { ...MOCK_GROUP, label: "Edited_Label" };
+    const skipped = ["sub-99_1"];
+    const confirmation = {
+      generation: 1,
+      edit: { kind: "confirmBids", groups: [updatedGroup], skipped },
+    };
     const accepted = {
       ...projectFixture("proj-1", "Test Project", "/tmp/test-project"),
       acceptedRevision: 1,
@@ -356,7 +362,7 @@ describe("BIDSReviewPanel", () => {
       metadataGroups: [
         {
           id: "group-1",
-          label: MOCK_GROUP.label,
+          label: updatedGroup.label,
           bidsParams: MOCK_GROUP.bidsParams as NonNullable<
             typeof accepted.document.mappingState.metadataGroups
           >[number]["bidsParams"],
@@ -371,7 +377,7 @@ describe("BIDSReviewPanel", () => {
     accepted.document.uiState.import = {
       mostRecentConfig: null,
       bidsReviewConfirmed: true,
-      skippedSubjects: [],
+      skippedSubjects: skipped,
     };
     const prior = useProjectStore.getState().project;
     let release!: () => void;
@@ -379,7 +385,7 @@ describe("BIDSReviewPanel", () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "scan_bids_sidecars") {
         const { id: fingerprintHash, ...group } = MOCK_GROUP;
-        return { groups: [{ ...group, fingerprintHash }], skipped: [] };
+        return { groups: [{ ...group, fingerprintHash }], skipped };
       }
       if (command === "accept_project_edit") {
         await new Promise<void>((resolve, fail) => {
@@ -390,23 +396,13 @@ describe("BIDSReviewPanel", () => {
       }
       return null;
     });
-    useImportStore.setState({
-      bidsReview: {
-        scanComplete: true,
-        scanError: null,
-        detectedGroups: [MOCK_GROUP],
-        skippedSubjects: [],
-      },
-    });
-
     renderPanel();
+    const labelInput = await screen.findByTestId("bids-group-label-input-group-1");
+    fireEvent.change(labelInput, { target: { value: updatedGroup.label } });
     fireEvent.click(screen.getByTestId("bids-review-confirm-btn"));
 
     await waitFor(() => expect(release).toBeTypeOf("function"));
-    expect(invoke).toHaveBeenCalledWith("accept_project_edit", {
-      generation: 1,
-      edit: { kind: "confirmBids", groups: [MOCK_GROUP], skipped: [] },
-    });
+    expect(invoke).toHaveBeenCalledWith("accept_project_edit", confirmation);
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(useProjectStore.getState().project).toEqual(prior);
     reject(new Error("Project storage unavailable"));
@@ -415,6 +411,8 @@ describe("BIDSReviewPanel", () => {
     );
     expect(useProjectStore.getState().project).toEqual(prior);
     expect(mockNavigate).not.toHaveBeenCalled();
+    expect(labelInput).toHaveValue(updatedGroup.label);
+    expect(useImportStore.getState().bidsReview.detectedGroups[0].label).toBe(MOCK_GROUP.label);
     expect(showErrorNotification).toHaveBeenCalledWith({
       id: "bids-review-confirm:proj-1",
       title: "BIDS review not confirmed",
@@ -425,7 +423,10 @@ describe("BIDSReviewPanel", () => {
     await waitFor(() =>
       expect(
         vi.mocked(invoke).mock.calls.filter(([command]) => command === "accept_project_edit"),
-      ).toHaveLength(2),
+      ).toEqual([
+        ["accept_project_edit", confirmation],
+        ["accept_project_edit", confirmation],
+      ]),
     );
     release();
     await waitFor(() => {
@@ -433,6 +434,25 @@ describe("BIDSReviewPanel", () => {
     });
     expect(useProjectStore.getState().isDirty).toBe(false);
     expect(invoke).not.toHaveBeenCalledWith("save_project", expect.anything());
+  });
+
+  it("does not navigate for a confirmation that outlives its project lease", async () => {
+    activateProjectLease("proj-1", "/tmp/test-project");
+    useImportStore.setState({
+      bidsReview: {
+        scanComplete: true,
+        scanError: null,
+        detectedGroups: [MOCK_GROUP],
+        skippedSubjects: [],
+      },
+    });
+    renderPanel();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("bids-review-confirm-btn"));
+      activateProjectLease("proj-2", "/tmp/other-project");
+      await useProjectStore.getState().flushEdits();
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   describe("participants.tsv banner (D21)", () => {

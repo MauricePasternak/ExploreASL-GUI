@@ -324,12 +324,11 @@ export default function BIDSReviewPanel() {
   async function handleConfirm() {
     if (conflictingMemberships.length > 0 || !validateLabels()) return;
 
-    // Update labels in importStore before confirming
+    const lease = captureProjectLease();
     const updatedGroups = detectedGroups.map((g) => ({
       ...g,
       label: getEffectiveLabel(g),
     }));
-    useImportStore.getState().setDetectedGroups(updatedGroups);
 
     setConfirming(true);
     logAction("bids_review_confirm", {
@@ -337,7 +336,8 @@ export default function BIDSReviewPanel() {
       subjectCount: updatedGroups.reduce((sum, g) => sum + g.subjects.length, 0),
     });
     try {
-      await confirmBidsReview();
+      await confirmBidsReview(updatedGroups, skippedSubjects);
+      if (!isCurrentProjectLease(lease) || !isProjectWorkAccepted()) return;
       logAction("bids_review_confirmed", { groupCount: updatedGroups.length });
       navigate(`/project/${projectId}/parameters`);
     } catch (err) {

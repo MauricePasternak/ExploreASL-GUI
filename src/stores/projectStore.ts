@@ -4,9 +4,10 @@ import type {
   ProjectEdit_Deserialize as ProjectEdit,
   ProjectInspection_Serialize as ProjectInspection,
   ProjectSnapshot_Serialize as ProjectSnapshot,
-  BidsReviewGroup_Serialize as BidsReviewGroup,
+  BidsReviewGroup_Deserialize as BidsReviewGroup,
   RunEndpoint,
 } from "../generated/bindings";
+import type { DerivedMetadataGroup } from "../schemas/importSchemas";
 import type {
   ProjectFile,
   ProjectPhase,
@@ -38,7 +39,6 @@ import {
 import { closeProjectRuntime, transitionProjectRuntime } from "../lib/projectCoordinator";
 import { projectEaslPath } from "../lib/sessionCheckpoint";
 import { useGlobalStore } from "./globalStore";
-import { useImportStore } from "./importStore";
 import { pointSelectionContext, useVisualizationStore } from "./visualizationStore";
 
 type EditFactory = (project: ProjectFile) => ProjectEdit;
@@ -116,7 +116,7 @@ interface ProjectState {
     run?: string,
   ) => Promise<void>;
   removeResolvedVerdict: (subjectSession: string, run?: string) => Promise<void>;
-  confirmBidsReview: () => Promise<void>;
+  confirmBidsReview: (groups: DerivedMetadataGroup[], skippedSubjects: string[]) => Promise<void>;
 }
 
 let submissions: Promise<void> = Promise.resolve();
@@ -423,17 +423,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       ...(run === undefined ? {} : { run }),
       value: null,
     }),
-  confirmBidsReview: async () => {
-    const review = useImportStore.getState().bidsReview;
+  confirmBidsReview: (groups, skippedSubjects) =>
     // Draft metadata may contain null/unknown JSON; native acceptance validates it.
-    await get().submitEdit(() => {
+    get().submitEdit(() => {
       if (Object.keys(get().draftErrors).length)
         throw new Error(Object.values(get().draftErrors)[0]);
       return {
         kind: "confirmBids",
-        groups: review.detectedGroups as unknown as BidsReviewGroup[],
-        skipped: review.skippedSubjects,
+        groups: groups as unknown as BidsReviewGroup[],
+        skipped: skippedSubjects,
       };
-    });
-  },
+    }),
 }));
