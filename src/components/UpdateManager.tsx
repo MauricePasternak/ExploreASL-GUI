@@ -13,6 +13,7 @@ import { claimStartupUpdateCheck } from "../lib/updateStartup";
 import { cancelImportRun } from "../lib/importEvents";
 import { reconcileImportTerminal } from "../lib/importTerminalCoordinator";
 import { showErrorNotification } from "../lib/errorNotifications";
+import { isActiveRunPhase, isImportActive } from "../lib/runActivity";
 
 const UPDATE_AVAILABLE_NOTIFICATION_ID = "application-update-available";
 const UPDATE_PROGRESS_NOTIFICATION_ID = "application-update-progress";
@@ -30,12 +31,9 @@ function checkEnabled(enabled: boolean | undefined) {
 }
 
 function activeWork() {
-  const processingPhase = useProcessingStore.getState().processingPhase;
-  const { importPhase, importRunning } = useImportStore.getState();
   return {
-    processing: ["preparing", "running", "finalizing", "cancelling"].includes(processingPhase),
-    importing:
-      ["preparing", "running", "finalizing", "cancelling"].includes(importPhase) || importRunning,
+    processing: isActiveRunPhase(useProcessingStore.getState().processingPhase),
+    importing: isImportActive(useImportStore.getState()),
   };
 }
 
@@ -342,13 +340,9 @@ export default function UpdateManager({ enabled, renderSettings }: UpdateManager
     };
   }, [updaterEnabled, releaseAvailableUpdate, requestUpdate]);
 
-  const processingPhase = useProcessingStore((state) => state.processingPhase);
-  const importPhase = useImportStore((state) => state.importPhase);
-  const importRunning = useImportStore((state) => state.importRunning);
+  const processing = useProcessingStore((state) => isActiveRunPhase(state.processingPhase));
+  const importing = useImportStore(isImportActive);
   const dirty = useProjectStore((state) => state.isDirty);
-  const processing = ["preparing", "running", "finalizing", "cancelling"].includes(processingPhase);
-  const importing =
-    ["preparing", "running", "finalizing", "cancelling"].includes(importPhase) || importRunning;
   const confirmationAction =
     processing || importing
       ? dirty

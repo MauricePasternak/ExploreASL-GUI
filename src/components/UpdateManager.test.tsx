@@ -377,12 +377,16 @@ describe("UpdateManager", () => {
     expect(relaunch).not.toHaveBeenCalled();
   });
 
-  it.each(["finalizing", "cancelling"] as const)(
-    "requires import %s to finish before updating",
-    async (importPhase) => {
+  it.each([
+    ["finalizing", false],
+    ["cancelling", true],
+    ["idle", true],
+  ] as const)(
+    "blocks the update without cancelling import when phase=%s and importRunning=%s",
+    async (importPhase, importRunning) => {
       const available = update();
       vi.mocked(check).mockResolvedValue(available as never);
-      useImportStore.setState({ importPhase, importRunning: true, activeRunId: "import-run-1" });
+      useImportStore.setState({ importPhase, importRunning, activeRunId: "import-run-1" });
       renderManager();
 
       await waitFor(() => availableNotification());

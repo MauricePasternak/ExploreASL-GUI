@@ -110,7 +110,7 @@ describe("advisory BIDS validation", () => {
     expect(bidsValidationDisabledReason()).toContain("modifying");
     await useImportStore.getState().runBidsValidation();
     expect(validate).not.toHaveBeenCalled();
-    useImportStore.setState({ importPhase: "idle" });
+    useImportStore.setState({ importPhase: "idle", importRunning: true });
     const first = useImportStore.getState().runBidsValidation();
     const duplicate = useImportStore.getState().runBidsValidation();
     expect(validate).not.toHaveBeenCalled();

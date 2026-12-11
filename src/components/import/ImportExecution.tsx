@@ -34,6 +34,7 @@ import {
 } from "../../lib/projectLifecycle";
 import { reconcileImportTerminal } from "../../lib/importTerminalCoordinator";
 import { resolveLogicalSource } from "../../lib/projectPaths";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import { useGlobalStore } from "../../stores/globalStore";
 import {
   acceptedImportSettings,
@@ -59,7 +60,6 @@ const PHASE_META: Record<ImportPhase, { label: string; color: string }> = {
   cancelled: { label: "Cancelled", color: "orange" },
   interrupted: { label: "Interrupted", color: "yellow" },
 };
-const ACTIVE: ImportPhase[] = ["preparing", "running", "finalizing", "cancelling"];
 
 type Discovery =
   | { status: "checking-run" | "loading-history" | "ready" }
@@ -323,7 +323,7 @@ function ImportExecutionContent({ generation }: { generation: number | undefined
     discovery.status === "checking-run" ||
     discovery.status === "run-error" ||
     activeRunId !== null ||
-    ACTIVE.includes(phase);
+    isActiveRunPhase(phase);
   const runAdmissionLocked =
     navigationLocked || terminalRunId !== null || discovery.status !== "ready";
 

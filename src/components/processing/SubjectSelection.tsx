@@ -12,7 +12,12 @@ import { DataTable, type DataTableColumn } from "mantine-datatable";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { LogFileInfo } from "../../lib/logViewer";
-import type { SubjectInfo, SubjectModuleStatus } from "../../schemas/processingSchemas";
+import { isActiveRunPhase } from "../../lib/runActivity";
+import type {
+  ProcessingPhase,
+  SubjectInfo,
+  SubjectModuleStatus,
+} from "../../schemas/processingSchemas";
 import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import LogViewerModal from "./LogViewerModal";
@@ -55,7 +60,7 @@ export function StatusIcon({
   processingPhase,
 }: {
   status: ModuleDisplayStatus;
-  processingPhase: string;
+  processingPhase: ProcessingPhase;
 }) {
   switch (status) {
     case "complete":
@@ -65,7 +70,7 @@ export function StatusIcon({
         </Tooltip>
       );
     case "incomplete":
-      if (["preparing", "running", "finalizing", "cancelling"].includes(processingPhase)) {
+      if (isActiveRunPhase(processingPhase)) {
         return (
           <Tooltip label="In progress">
             <IconLoader
@@ -124,7 +129,7 @@ export function StatusIcon({
 // ---------------------------------------------------------------------------
 
 function buildColumns(
-  processingPhase: string,
+  processingPhase: ProcessingPhase,
   structuralLogInfo: Map<string, LogFileInfo[]>,
   aslLogInfo: Map<string, LogFileInfo[]>,
   existingReports: Set<string>,

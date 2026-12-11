@@ -6,6 +6,7 @@ import { commands, unwrap } from "../lib/ipc";
 import { formatBidsScanValidationError } from "../lib/bids/errorFormatter";
 import { logAction } from "../lib/debug";
 import { inspectSourcePath } from "../lib/projectPaths";
+import { isActiveRunPhase } from "../lib/runActivity";
 import { type ImportSubjectStatus } from "../lib/importStatus";
 import {
   captureProjectLease,
@@ -191,7 +192,7 @@ export function bidsValidationDisabledReason(): string | null {
   if (!isProjectWorkAccepted()) return "Project transition is in progress.";
   if (importState.confirmationRequired)
     return "Import requires confirmation that external work has stopped before validation.";
-  if (["preparing", "running", "finalizing", "cancelling"].includes(importState.importPhase))
+  if (isActiveRunPhase(importState.importPhase))
     return "Import is modifying the dataset. Wait for it to settle before validation.";
   if (processing.availableAction === "confirmStopped")
     return "Processing requires confirmation that external work has stopped before validation.";
@@ -1067,7 +1068,7 @@ export const useImportStore = create<ImportState>((set, get) => ({
 
   reconstructProgressFromLockFiles: (statuses, subjects, staleness) => {
     set((state) => {
-      if (["running", "preparing", "finalizing", "cancelling"].includes(state.importPhase)) {
+      if (isActiveRunPhase(state.importPhase)) {
         return {};
       }
 

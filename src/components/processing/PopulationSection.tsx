@@ -11,7 +11,8 @@ import {
 
 import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
-import type { SubjectModuleStatus } from "../../schemas/processingSchemas";
+import type { ProcessingPhase, SubjectModuleStatus } from "../../schemas/processingSchemas";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import type { LogFileInfo, LogContent } from "../../lib/logViewer";
 import { fetchLogContent } from "../../lib/logViewer";
 import { ATLAS_DISPLAY_LABELS } from "../../lib/dataParFieldMetadata";
@@ -47,7 +48,7 @@ function PopulationStatusIcon({
   processingPhase,
 }: {
   status: PopulationDisplayStatus;
-  processingPhase: string;
+  processingPhase: ProcessingPhase;
 }) {
   switch (status) {
     case "complete":
@@ -61,7 +62,7 @@ function PopulationStatusIcon({
         </Tooltip>
       );
     case "incomplete":
-      if (["preparing", "running", "finalizing", "cancelling"].includes(processingPhase)) {
+      if (isActiveRunPhase(processingPhase)) {
         return (
           <Tooltip label="In progress">
             <IconLoader

@@ -12,6 +12,7 @@ import { getProcessingPreflight } from "../components/processing/ProcessingStatu
 import SubjectSelection from "../components/processing/SubjectSelection";
 import "../components/processing/Processing.css";
 import { useProcessingSync } from "../hooks/useProcessingSync";
+import { isActiveRunPhase } from "../lib/runActivity";
 import { useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useGlobalStore } from "../stores/globalStore";
@@ -33,15 +34,8 @@ function ProcessingPageContent() {
   const previewSubjects = useProcessingStore((s) => s.availableSubjects);
   const reservedRun = snapshot?.runId === activeRunId ? snapshot : null;
   const isPreparing = processingPhase === "preparing";
-  const hasActiveRun = ["preparing", "running", "finalizing", "cancelling"].includes(
-    processingPhase,
-  );
-  const showConfig =
-    processingPhase === "idle" ||
-    processingPhase === "completed" ||
-    processingPhase === "failed" ||
-    processingPhase === "cancelled" ||
-    processingPhase === "interrupted";
+  const hasActiveRun = isActiveRunPhase(processingPhase);
+  const showConfig = !hasActiveRun;
 
   const preflightResult = getProcessingPreflight(
     discovery.subjects ?? [],

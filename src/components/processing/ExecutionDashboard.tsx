@@ -21,6 +21,7 @@ import type {
   SubjectModuleStatus,
 } from "../../schemas/processingSchemas";
 import { useProcessingStore } from "../../stores/processingStore";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import type { ModuleName, StepStatus } from "./ExecutionDashboard.helpers";
 import {
   calcModuleProgress,
@@ -150,10 +151,7 @@ function SubjectRow({
   expanded,
   onToggleExpand,
 }: SubjectRowProps) {
-  const isRunning =
-    status !== "complete" &&
-    locked &&
-    ["preparing", "running", "finalizing", "cancelling"].includes(processingPhase);
+  const isRunning = status !== "complete" && locked && isActiveRunPhase(processingPhase);
 
   const isCollapsible = runsCount !== undefined && runsCount > 1;
 
@@ -238,10 +236,7 @@ function RunSubRow({
   status: SubjectModuleStatus["status"];
   processingPhase: ProcessingPhase;
 }) {
-  const isRunning =
-    status !== "complete" &&
-    locked &&
-    ["preparing", "running", "finalizing", "cancelling"].includes(processingPhase);
+  const isRunning = status !== "complete" && locked && isActiveRunPhase(processingPhase);
 
   return (
     <Box className="processing-progress-row" pl={40} pr="md" py="xs" data-testid="run-sub-row">

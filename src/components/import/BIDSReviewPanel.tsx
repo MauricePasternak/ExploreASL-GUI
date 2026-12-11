@@ -33,6 +33,7 @@ import {
   isProjectWorkAccepted,
 } from "../../lib/projectLifecycle";
 import { resolveLogicalSource } from "../../lib/projectPaths";
+import { isImportActive } from "../../lib/runActivity";
 import type { DerivedMetadataGroup, MetadataGroup, SubjectRow } from "../../schemas/importSchemas";
 import { canAccessPhase } from "../../schemas/project";
 import { useImportStore } from "../../stores/importStore";
@@ -152,11 +153,7 @@ export default function BIDSReviewPanel() {
   const retryBidsScan = useImportStore((s) => s.retryBidsScan);
   const rescanConfirmedBidsProject = useImportStore((s) => s.rescanConfirmedBidsProject);
   const backToLanding = useImportStore((s) => s.backToLanding);
-  const importActive = useImportStore(
-    (s) =>
-      s.importRunning ||
-      ["preparing", "running", "finalizing", "cancelling"].includes(s.importPhase),
-  );
+  const importActive = useImportStore(isImportActive);
 
   // Project store state
   const project = useProjectStore((s) => s.project);
@@ -367,8 +364,7 @@ export default function BIDSReviewPanel() {
       !isCurrentProjectLease(lease) ||
       !isProjectWorkAccepted() ||
       !canAccessPhase(currentProject, "parameters") ||
-      importing.importRunning ||
-      ["preparing", "running", "finalizing", "cancelling"].includes(importing.importPhase)
+      isImportActive(importing)
     ) {
       return;
     }

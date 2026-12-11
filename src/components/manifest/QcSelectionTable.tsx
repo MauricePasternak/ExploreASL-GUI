@@ -33,6 +33,7 @@ import {
   pairIdentity,
 } from "../../lib/visitPairReview";
 import { commands, unwrap } from "../../lib/ipc";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import type { PairReviewFreshness } from "../../generated/bindings";
 import VisitPairReviewDialog, { type PairReviewEntry } from "./VisitPairReviewDialog";
 import { useProjectStore } from "../../stores/projectStore";
@@ -162,7 +163,7 @@ export default function QcSelectionTable({
     !!project &&
     canAccessPhase(project, "manifest") &&
     !!scopedReviewerId &&
-    !["preparing", "running", "finalizing", "cancelling"].includes(processingPhase);
+    !isActiveRunPhase(processingPhase);
 
   const {
     structuralLogInfo,

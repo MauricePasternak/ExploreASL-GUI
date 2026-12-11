@@ -2,6 +2,7 @@ import { Accordion, Alert, Button, Stack, Switch, Text } from "@mantine/core";
 import { IconAdjustments, IconAlertTriangle } from "@tabler/icons-react";
 import { useCallback } from "react";
 import { M0_OPTIONS } from "../../lib/dataParFieldMetadata";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import type { DataParState } from "../../schemas/dataParSchema";
 import { DEFAULT_ADVANCED_VISIBILITY, useDataParStore } from "../../stores/dataParStore";
 import { useProjectStore } from "../../stores/projectStore";
@@ -114,9 +115,7 @@ export default function DataParEditor() {
         </Alert>
       )}
 
-      {(["preparing", "running", "finalizing", "cancelling"] as string[]).includes(
-        processingPhase,
-      ) && (
+      {isActiveRunPhase(processingPhase) && (
         <Alert
           color="yellow"
           icon={<IconAlertTriangle size={16} />}

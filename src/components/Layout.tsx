@@ -40,6 +40,7 @@ import { useImportStore } from "../stores/importStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useVisualizationStore } from "../stores/visualizationStore";
 import { logAction } from "../lib/debug";
+import { isActiveRunPhase, isImportActive } from "../lib/runActivity";
 import { showErrorNotification } from "../lib/errorNotifications";
 import { ProjectStorageError, projectStorageErrorMessage } from "../lib/projectPersistence";
 import ProcessingStatusBar from "./processing/ProcessingStatusBar";
@@ -55,6 +56,13 @@ const PHASE_NAV = [
 
 export interface LayoutOutletContext {
   onOpenSettings: (tab?: "profiles") => void;
+}
+
+function hasActiveWork() {
+  return (
+    isActiveRunPhase(useProcessingStore.getState().processingPhase) ||
+    isImportActive(useImportStore.getState())
+  );
 }
 
 function showCloseError(projectId: string, title: string, error: unknown) {
@@ -143,22 +151,13 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
     };
   }, [project, saveNow]);
 
-  const processingPhase = useProcessingStore((state) => state.processingPhase);
-  const importPhase = useImportStore((state) => state.importPhase);
-  const importRunning = useImportStore((state) => state.importRunning);
+  const isProcessingActive = useProcessingStore((state) => isActiveRunPhase(state.processingPhase));
+  const importActive = useImportStore(isImportActive);
   const dicomSourceAvailability = useImportStore((state) => state.sourceAvailability);
   const externalSourceAvailability = useVisualizationStore(
     (state) => state.externalSourceAvailability,
   );
-  const isProcessRunning =
-    ["preparing", "running", "finalizing", "cancelling"].includes(processingPhase) ||
-    ["preparing", "running", "finalizing", "cancelling"].includes(importPhase) ||
-    importRunning;
-  const isImportActive =
-    ["preparing", "running", "finalizing", "cancelling"].includes(importPhase) || importRunning;
-  const isProcessingActive = ["preparing", "running", "finalizing", "cancelling"].includes(
-    processingPhase,
-  );
+  const isProcessRunning = isProcessingActive || importActive;
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -175,15 +174,7 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
               console.error("Could not acknowledge close request:", error);
             });
           const { project: currentProject } = useProjectStore.getState();
-          const currentProcessingPhase = useProcessingStore.getState().processingPhase;
-          const currentImportPhase = useImportStore.getState().importPhase;
-          const currentImportRunning = useImportStore.getState().importRunning;
-          const activeProcess =
-            ["preparing", "running", "finalizing", "cancelling"].includes(currentProcessingPhase) ||
-            ["preparing", "running", "finalizing", "cancelling"].includes(currentImportPhase) ||
-            currentImportRunning;
-
-          if (activeProcess) {
+          if (hasActiveWork()) {
             setLeaveTarget("exit");
             setLeaveModalOpen(true);
             await handled();
@@ -236,7 +227,7 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
     if (
       !project ||
       !canAccessPhase(project, phase) ||
-      (isImportActive && phase !== "import") ||
+      (importActive && phase !== "import") ||
       (isProcessingActive && (phase === "visualization" || phase === "manifest"))
     ) {
       return;
@@ -276,20 +267,13 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
 
   async function handleReturnHome() {
     const { project: currentProject } = useProjectStore.getState();
-    const currentProcessingPhase = useProcessingStore.getState().processingPhase;
-    const currentImportPhase = useImportStore.getState().importPhase;
-    const currentImportRunning = useImportStore.getState().importRunning;
-    const activeProcess =
-      ["preparing", "running", "finalizing", "cancelling"].includes(currentProcessingPhase) ||
-      ["preparing", "running", "finalizing", "cancelling"].includes(currentImportPhase) ||
-      currentImportRunning;
 
     if (!currentProject) {
       navigate("/");
       return;
     }
 
-    if (activeProcess) {
+    if (hasActiveWork()) {
       setLeaveTarget("home");
       setLeaveModalOpen(true);
       return;
@@ -441,7 +425,7 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
                 const active = project.projectMeta.currentPhase === phase;
                 const disabled =
                   !canAccessPhase(project, phase) ||
-                  (isImportActive && phase !== "import") ||
+                  (importActive && phase !== "import") ||
                   (isProcessingActive && (phase === "visualization" || phase === "manifest"));
 
                 const iconElement = (

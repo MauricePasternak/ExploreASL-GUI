@@ -4,6 +4,7 @@ import { useNavigate, useParams } from "react-router";
 
 import DataParEditor from "../components/parameters/DataParEditor";
 import { resolveRestoredPhase, tryRestoreProjectSession } from "../lib/restoreProjectSession";
+import { isActiveRunPhase } from "../lib/runActivity";
 import { syncSessionCheckpointFromProject } from "../lib/sessionCheckpoint";
 import { canAccessPhase, PROJECT_PHASES, type ProjectPhase } from "../schemas/project";
 import { useProjectStore } from "../stores/projectStore";
@@ -24,10 +25,7 @@ export default function ProjectPage() {
   const activationGeneration = project?.activationGeneration;
   const setPhase = useProjectStore((state) => state.setPhase);
   const saveProject = useProjectStore((state) => state.saveProject);
-  const processingPhase = useProcessingStore((state) => state.processingPhase);
-  const isProcessingActive = ["preparing", "running", "finalizing", "cancelling"].includes(
-    processingPhase,
-  );
+  const isProcessingActive = useProcessingStore((state) => isActiveRunPhase(state.processingPhase));
   const [restoring, setRestoring] = useState(() => !useProjectStore.getState().project);
   const restoreInFlight = useRef(false);
   const hadProjectRef = useRef(Boolean(useProjectStore.getState().project));

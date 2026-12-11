@@ -12,6 +12,7 @@ import type { ProcessingConfig_Serialize as ProcessConfig } from "../generated/b
 import { useGlobalStore } from "./globalStore";
 import { acceptedDataPar } from "./dataParStore";
 import { aslRunsEqual, normalizeAslRunId } from "../lib/aslRun";
+import { isActiveRunPhase as isActiveProcessingPhase } from "../lib/runActivity";
 import { assembleDataPar } from "../lib/assembleDataPar";
 import { hasMissingParameterSwitches, SWITCH_CONFIRMATION_GUIDANCE } from "../lib/dataParDefaults";
 import {
@@ -98,9 +99,7 @@ export function clearProcessingListeners(runId?: string) {
   processingListeners = null;
 }
 
-export function isActiveProcessingPhase(phase: ProcessingPhase): boolean {
-  return ["preparing", "running", "finalizing", "cancelling"].includes(phase);
-}
+export { isActiveProcessingPhase };
 
 function ownsSnapshot(snapshot: ProcessingRunSnapshot): boolean {
   const lease = captureProjectLease();

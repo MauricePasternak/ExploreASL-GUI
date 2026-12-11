@@ -18,6 +18,7 @@ import {
   type ManifestFailReason,
 } from "../../schemas/project";
 import { FAIL_REASON_LABELS } from "../../schemas/manifestSchemas";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import { deriveReviewUnits, originalVerdict, reviewUnitKey } from "../../stores/manifestStore";
 import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
@@ -208,9 +209,7 @@ function DecisionForm({
     !!runDrafts?.pendingFails.get(reviewerId)?.has(runKey) ||
     !!runDrafts?.notes.get(reviewerId)?.has(runKey);
   const guard =
-    !project ||
-    !canAccessPhase(project, "manifest") ||
-    ["preparing", "running", "finalizing", "cancelling"].includes(processingPhase);
+    !project || !canAccessPhase(project, "manifest") || isActiveRunPhase(processingPhase);
   const blocked = guard
     ? "Manifest editing is unavailable while project access or processing guards apply."
     : historicalReadOnly || (pair && !complete)
