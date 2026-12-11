@@ -4,6 +4,7 @@ import { showErrorNotification } from "./errorNotifications";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectView } from "../schemas/project";
 import { useProjectStore } from "../stores/projectStore";
+import { resetProjectStores } from "../stores/projectStoreHydration";
 import { projectFixture } from "../test/projectFixtures";
 import {
   activateProjectLease,
@@ -60,6 +61,7 @@ describe("native project client", () => {
     });
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     expect(invoke).toHaveBeenCalledTimes(1);
+    expect(useProjectStore.getState()).toMatchObject({ isDirty: true, pendingEdits: 2 });
     release();
     await Promise.all([a, b, save]);
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
@@ -80,6 +82,7 @@ describe("native project client", () => {
   });
 
   it("preserves visible unsaved state after native failure and retries latest revision", async () => {
+    const persisted = { ...projectFixture(), acceptedRevision: 1, persistedRevision: 1 };
     useProjectStore.setState({
       project: projectView({ ...projectFixture(), acceptedRevision: 1 }),
       isDirty: true,
@@ -90,7 +93,10 @@ describe("native project client", () => {
         message: "Directory flush failed",
         details: "Directory flush failed",
       })
-      .mockResolvedValueOnce({ ...projectFixture(), acceptedRevision: 1, persistedRevision: 1 });
+      .mockResolvedValueOnce(persisted) // Refresh now sees matching native revisions.
+      .mockResolvedValueOnce(persisted) // The edit is accepted as a no-op.
+      .mockRejectedValueOnce({ message: "Rename rejected", details: "Correct name" })
+      .mockResolvedValueOnce(persisted);
     await expect(useProjectStore.getState().saveProject()).rejects.toMatchObject({
       category: "durability_uncertain",
     });
@@ -114,8 +120,135 @@ describe("native project client", () => {
     expect(logError).toHaveBeenCalledExactlyOnceWith(
       '[PROJECT] save_project failed: {"category":"durability_uncertain","message":"Directory flush failed","details":"Directory flush failed"}',
     );
+    const unsaved = { isDirty: true, saveError: useProjectStore.getState().saveError };
+    await useProjectStore.getState().refreshProject();
+    expect(useProjectStore.getState()).toMatchObject(unsaved);
+    await useProjectStore.getState().renameProject(persisted.document.projectMeta.name);
+    expect(useProjectStore.getState()).toMatchObject(unsaved);
+    const rejected = useProjectStore.getState().renameProject("Rejected");
+    await expect(rejected).rejects.toThrow("Rename rejected");
+    useProjectStore.getState().setDraftError("projectName", "Rename rejected");
+    useProjectStore.getState().discardRejectedEdit(rejected);
+    useProjectStore.getState().setDraftError("projectName", null);
+    expect(useProjectStore.getState()).toMatchObject(unsaved);
     await useProjectStore.getState().saveProject();
     expect(useProjectStore.getState()).toMatchObject({ isDirty: false, saveError: null });
+  });
+
+  it("keeps a newer rejected edit dirty when an earlier save succeeds, until discarded", async () => {
+    const snapshot = projectFixture();
+    let finishSave!: (result: typeof snapshot) => void;
+    vi.mocked(invoke)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSave = resolve;
+          }),
+      )
+      .mockRejectedValueOnce({ message: "Edit rejected", details: "Correct edit" });
+    const saving = useProjectStore.getState().saveProject();
+    await vi.waitFor(() => expect(finishSave).toBeTypeOf("function"));
+    const rejected = useProjectStore.getState().toggleNavbar();
+    await expect(rejected).rejects.toThrow("Edit rejected");
+    finishSave(snapshot);
+    await saving;
+    expect(useProjectStore.getState()).toMatchObject({ isDirty: true, saveError: "Edit rejected" });
+    useProjectStore.getState().discardRejectedEdit(rejected);
+    expect(useProjectStore.getState()).toMatchObject({ isDirty: false, saveError: null });
+  });
+
+  it.each(["revision 1 snapshot", "revision 2 snapshot", "failure"])(
+    "preserves a newer write failure after a late %s",
+    async (reply) => {
+      const first = { ...projectFixture(), acceptedRevision: 1 };
+      const second = { ...first, acceptedRevision: 2 };
+      useProjectStore.getState().acceptSnapshot(first);
+      let release!: () => void;
+      vi.mocked(invoke)
+        .mockImplementationOnce(async () => {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          if (reply === "failure") throw new Error("Revision 1 write failed");
+          return reply === "revision 1 snapshot"
+            ? { ...first, persistedRevision: 1 }
+            : { ...second, persistedRevision: 2 };
+        })
+        .mockResolvedValueOnce(second)
+        .mockRejectedValueOnce(new Error("Revision 2 write failed"))
+        .mockResolvedValueOnce({ ...second, persistedRevision: 2 });
+
+      const olderSave = useProjectStore.getState().saveProject();
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      await useProjectStore.getState().toggleNavbar();
+      await expect(useProjectStore.getState().saveProject()).rejects.toThrow(
+        "Revision 2 write failed",
+      );
+      release();
+      if (reply === "failure") await expect(olderSave).rejects.toThrow("Revision 1 write failed");
+      else await olderSave;
+
+      expect(useProjectStore.getState()).toMatchObject({
+        isDirty: true,
+        saveError: "Revision 2 write failed",
+        project: {
+          acceptedRevision: 2,
+          persistedRevision: reply === "revision 2 snapshot" ? 2 : 0,
+        },
+      });
+      expect(showErrorNotification).toHaveBeenCalledTimes(1);
+      await useProjectStore.getState().saveProject();
+      expect(useProjectStore.getState()).toMatchObject({ isDirty: false, saveError: null });
+    },
+  );
+
+  it("clears a retried write error while a newer accepted edit remains unsaved", async () => {
+    const first = { ...projectFixture(), acceptedRevision: 1 };
+    useProjectStore.getState().acceptSnapshot(first);
+    let release!: () => void;
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(new Error("Revision 1 write failed"))
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { ...first, persistedRevision: 1 };
+      })
+      .mockResolvedValueOnce({ ...first, acceptedRevision: 2 });
+    await expect(useProjectStore.getState().saveProject()).rejects.toThrow(
+      "Revision 1 write failed",
+    );
+    const retry = useProjectStore.getState().saveProject();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    await useProjectStore.getState().toggleNavbar();
+    release();
+    await retry;
+    expect(useProjectStore.getState()).toMatchObject({
+      isDirty: true,
+      saveError: null,
+      project: { acceptedRevision: 2 },
+    });
+  });
+
+  it("keeps a recovered project dirty until Save repairs the primary", async () => {
+    const clean = projectFixture();
+    const recovered = { ...clean, recoveredFromBackup: true };
+    useProjectStore.getState().acceptSnapshot(recovered);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    vi.mocked(invoke).mockResolvedValueOnce(recovered).mockResolvedValueOnce(clean);
+    await useProjectStore.getState().renameProject(clean.document.projectMeta.name);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    await useProjectStore.getState().saveProject();
+    expect(useProjectStore.getState().isDirty).toBe(false);
+  });
+
+  it("drops the prior activation's rejected submission when resetting project state", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce({ message: "Edit rejected" });
+    await expect(useProjectStore.getState().toggleNavbar()).rejects.toThrow("Edit rejected");
+    invalidateProjectLease();
+    resetProjectStores();
+    expect(useProjectStore.getState()).toMatchObject({ isDirty: false, saveError: null });
+    await expect(useProjectStore.getState().flushEdits()).resolves.toBeUndefined();
   });
 
   it("ignores successful old Save completion after reopening the same ID and root", async () => {

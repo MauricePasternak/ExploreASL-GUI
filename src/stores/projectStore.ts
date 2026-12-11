@@ -50,6 +50,8 @@ interface ProjectState {
   isDirty: boolean;
   saving: boolean;
   saveError: string | null;
+  writeError: string | null;
+  editError: string | null;
   pendingEdits: number;
   draftErrors: Record<string, string>;
   recoveredFromBackup: boolean;
@@ -121,6 +123,8 @@ interface ProjectState {
 
 let submissions: Promise<void> = Promise.resolve();
 let autosave: ReturnType<typeof setTimeout> | undefined;
+let latestSave = 0;
+let latestWrite = 0;
 
 function validProfile(): string {
   const global = useGlobalStore.getState();
@@ -143,16 +147,48 @@ function verdict(status: "pass" | "fail", options: VerdictOptions = {}): Manifes
   return { status, ...options, setAt: options.setAt ?? 0 };
 }
 
-export const useProjectStore = create<ProjectState>((set, get) => ({
+const initialProjectState = {
   project: null,
   loaded: false,
   isDirty: false,
   saving: false,
   saveError: null,
+  writeError: null,
+  editError: null,
   pendingEdits: 0,
   draftErrors: {},
   recovery: null,
   recoveredFromBackup: false,
+};
+
+export function resetProjectState(): void {
+  submissions = Promise.resolve();
+  latestSave = 0;
+  latestWrite = 0;
+  useProjectStore.setState(initialProjectState);
+}
+
+function updateProjectStatus(changes: Partial<Omit<ProjectState, "isDirty" | "saveError">>): void {
+  useProjectStore.setState((state) => {
+    const { project, pendingEdits, draftErrors, writeError, editError } = { ...state, ...changes };
+    const saveError = writeError ?? editError;
+    return {
+      ...changes,
+      saveError,
+      isDirty:
+        pendingEdits > 0 ||
+        saveError !== null ||
+        Object.keys(draftErrors).length > 0 ||
+        Boolean(
+          project &&
+          (project.recoveredFromBackup || project.acceptedRevision > project.persistedRevision),
+        ),
+    };
+  });
+}
+
+export const useProjectStore = create<ProjectState>((set, get) => ({
+  ...initialProjectState,
   acceptSnapshot: (snapshot) => {
     const current = get().project;
     if (
@@ -171,15 +207,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       pointSelectionContext(current) !== pointSelectionContext(project)
     )
       visualization.selectPoint(null);
-    set({
+    updateProjectStatus({
       project,
       loaded: true,
       recoveredFromBackup: snapshot.recoveredFromBackup,
-      isDirty:
-        snapshot.recoveredFromBackup ||
-        snapshot.acceptedRevision > snapshot.persistedRevision ||
-        get().pendingEdits > 0 ||
-        Object.keys(get().draftErrors).length > 0,
     });
     if (snapshot.acceptedRevision === snapshot.persistedRevision && !snapshot.recoveredFromBackup)
       useGlobalStore
@@ -194,18 +225,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const errors = { ...get().draftErrors };
     if (error) errors[field] = error;
     else delete errors[field];
-    const project = get().project;
-    set({
-      draftErrors: errors,
-      isDirty:
-        Boolean(get().saveError) ||
-        Object.keys(errors).length > 0 ||
-        get().pendingEdits > 0 ||
-        Boolean(
-          project &&
-          (project.recoveredFromBackup || project.acceptedRevision > project.persistedRevision),
-        ),
-    });
+    updateProjectStatus({ draftErrors: errors });
   },
   cancelAutosave: () => {
     clearTimeout(autosave);
@@ -217,10 +237,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     if (!lease || !project || !isProjectWorkAccepted())
       return Promise.reject(new Error("Project transition is in progress; edit was not admitted."));
     const previous = submissions;
-    set({ pendingEdits: get().pendingEdits + 1, isDirty: true });
     const operation = registerProjectTask(async () => {
       await previous.catch(() => undefined);
       if (!isCurrentProjectLease(lease)) return;
+      let editError = null;
       try {
         const before = get().project!;
         const accepted = await acceptProjectEdit(
@@ -229,7 +249,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         );
         if (!isCurrentProjectLease(lease)) return;
         get().acceptSnapshot(accepted);
-        set({ saveError: null });
         if (
           accepted.acceptedRevision > before.acceptedRevision &&
           accepted.acceptedRevision > accepted.persistedRevision
@@ -244,36 +263,23 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         }
       } catch (error) {
         if (isCurrentProjectLease(lease)) {
-          set({ saveError: failure(error), isDirty: true });
+          editError = failure(error);
           throw error;
         }
       } finally {
-        if (isCurrentProjectLease(lease)) {
-          const pendingEdits = get().pendingEdits - 1;
-          const current = get().project;
-          set({
-            pendingEdits,
-            isDirty:
-              pendingEdits > 0 ||
-              Boolean(get().saveError) ||
-              Object.keys(get().draftErrors).length > 0 ||
-              Boolean(
-                current &&
-                (current.recoveredFromBackup ||
-                  current.acceptedRevision > current.persistedRevision),
-              ),
-          });
-        }
+        if (isCurrentProjectLease(lease))
+          updateProjectStatus({ pendingEdits: get().pendingEdits - 1, editError });
       }
     });
     submissions = operation;
+    updateProjectStatus({ pendingEdits: get().pendingEdits + 1 });
     return operation;
   },
   discardRejectedEdit: (edit) => {
     // Cancelling a rejected form must not acknowledge a newer edit's failure.
     if (submissions !== edit || get().pendingEdits > 0) return;
     submissions = Promise.resolve();
-    set({ saveError: null });
+    updateProjectStatus({ editError: null });
   },
   flushEdits: async () => {
     let pending: Promise<void>;
@@ -290,22 +296,26 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     if (lease && !isProjectWorkAccepted() && !options?.allowClosedAdmission)
       throw new Error("Project transition is in progress; save was not admitted.");
     get().cancelAutosave();
+    const attempt = ++latestSave;
     set({ saving: true });
     let writeStarted = false;
     try {
       await get().flushEdits();
       const project = get().project;
       if (!project || !lease || !isCurrentProjectLease(lease)) return;
+      // A save blocked by drafts never supersedes an in-flight native write.
+      latestWrite = attempt;
       writeStarted = true;
       const saved = await saveNativeProject(project.activationGeneration);
       if (isCurrentProjectLease(lease)) {
         get().acceptSnapshot(saved);
-        set({ saveError: null });
+        if (attempt === latestWrite) updateProjectStatus({ writeError: null });
       }
     } catch (error) {
-      if (lease && isCurrentProjectLease(lease)) {
+      const latestAttempt = writeStarted ? latestWrite : latestSave;
+      if (lease && isCurrentProjectLease(lease) && attempt === latestAttempt) {
         // Draft failures stay field-owned and must not replace an actual save failure.
-        set({ saveError: writeStarted ? failure(error) : get().saveError, isDirty: true });
+        if (writeStarted) updateProjectStatus({ writeError: failure(error) });
         showErrorNotification({
           id: `project-save:${lease.projectId}`,
           title: "Project not saved",
@@ -319,7 +329,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       }
       throw error;
     } finally {
-      if (isCurrentProjectLease(lease)) set({ saving: false });
+      if (isCurrentProjectLease(lease) && attempt === latestSave) set({ saving: false });
     }
   },
   refreshProject: async () => {
