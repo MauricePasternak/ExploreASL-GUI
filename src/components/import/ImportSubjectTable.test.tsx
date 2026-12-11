@@ -1,5 +1,5 @@
 import { TestMantineProvider as MantineProvider } from "../../test/render";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -238,37 +238,42 @@ describe("ImportSubjectTable", () => {
     expect(staleOverlays.length).toBe(1);
   });
 
-  it("opens LogViewerModal on View Logs click", async () => {
+  it("keeps a reopened import log loading when the closed request fails", async () => {
+    const user = userEvent.setup();
+    const filename = "xASL_module_Import_sub-SUB01.log";
+    let rejectClosedRead!: (err: Error) => void;
+    let finishRead!: (content: Record<string, string>) => void;
     useProjectStore.setState({
       project: projectView(projectFixture("project-1", "Brain Study", "/tmp/brain-study")),
       isDirty: false,
       loaded: true,
     });
 
-    vi.mocked(invoke).mockImplementation((cmd: string) => {
-      if (cmd === "list_module_logs") {
-        return Promise.resolve([
-          {
-            filename: "xASL_module_Import_sub-SUB01.log",
-            module: "import",
-            subjectSession: "sub-SUB01",
-            run: null,
-            hasError: false,
-          },
-        ]);
-      }
-      return Promise.resolve([]);
-    });
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([
+        { filename, module: "import", subjectSession: "sub-SUB01", run: null, hasError: false },
+      ])
+      .mockImplementationOnce(() => new Promise((_, reject) => (rejectClosedRead = reject)))
+      .mockImplementationOnce(() => new Promise((resolve) => (finishRead = resolve)));
 
     const rows = [makeProgress("SUB01", "completed")];
     renderWithProviders(rows);
 
     const viewLogsBtn = await screen.findByTestId("view-import-logs-SUB01");
-    expect(viewLogsBtn).toBeInTheDocument();
+    await user.click(viewLogsBtn);
+    expect(invoke).toHaveBeenLastCalledWith("read_module_logs", {
+      projectRoot: "/tmp/brain-study",
+      subjectSession: "sub-SUB01",
+      module: "import",
+    });
+    await user.click(screen.getByTestId("log-viewer-modal-close"));
+    await user.click(viewLogsBtn);
+    await act(async () => rejectClosedRead(new Error("closed request")));
+    expect(screen.getByTestId("log-loading")).toBeInTheDocument();
+    expect(screen.queryByTestId("log-error-alert")).not.toBeInTheDocument();
 
-    await userEvent.click(viewLogsBtn);
-
-    expect(screen.getByTestId("log-viewer-modal")).toBeInTheDocument();
+    await act(async () => finishRead({ [filename]: "current import log" }));
+    expect(screen.getByTestId("log-content-pre")).toHaveTextContent("current import log");
   });
 
   it("renders no log badge when no logs exist", () => {

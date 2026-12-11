@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { Badge, Button, Card, Checkbox, Group, Stack, Text, Tooltip } from "@mantine/core";
 import {
   IconBook,
@@ -13,10 +13,10 @@ import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import type { ProcessingPhase, SubjectModuleStatus } from "../../schemas/processingSchemas";
 import { isActiveRunPhase } from "../../lib/runActivity";
-import type { LogFileInfo, LogContent } from "../../lib/logViewer";
-import { fetchLogContent } from "../../lib/logViewer";
+import type { LogFileInfo } from "../../lib/logViewer";
 import { ATLAS_DISPLAY_LABELS } from "../../lib/dataParFieldMetadata";
 import LogViewerModal from "./LogViewerModal";
+import { useLogViewer } from "./useLogViewer";
 
 function countEligibleSubjects(
   availableSubjects: { subjectSession: string }[],
@@ -174,37 +174,10 @@ export default function PopulationSection({
     () => (logFiles ?? []).filter((file) => file.module === "population"),
     [logFiles],
   );
-  const [modalOpened, setModalOpened] = useState(false);
-  const [modalContent, setModalContent] = useState<LogContent | null>(null);
-  const [modalLoading, setModalLoading] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const { handleViewLog, logModal } = useLogViewer(projectRoot);
 
   const hasLog = logs.length > 0;
   const hasError = logs.some((l) => l.hasError);
-
-  const handleViewLog = useCallback(async () => {
-    console.log("[PopulationSection] Viewing population logs");
-    if (!projectRoot || !hasLog) return;
-    setModalOpened(true);
-    setModalLoading(true);
-    setModalError(null);
-    try {
-      const content = await fetchLogContent(projectRoot, "", "population");
-      setModalContent(content);
-    } catch {
-      setModalError("Failed to load population log content");
-      setModalContent(null);
-    } finally {
-      setModalLoading(false);
-    }
-  }, [projectRoot, hasLog]);
-
-  const handleCloseModal = useCallback(() => {
-    setModalOpened(false);
-    setModalContent(null);
-    setModalLoading(false);
-    setModalError(null);
-  }, []);
 
   const runErrorMap = useMemo(() => {
     const map: Record<string, boolean> = {};
@@ -313,7 +286,7 @@ export default function PopulationSection({
               color={hasError ? "red" : "teal"}
               variant="outline"
               leftSection={<IconBook size={14} />}
-              onClick={handleViewLog}
+              onClick={() => void handleViewLog("", "population")}
               data-testid={hasError ? "population-error-btn" : "population-log-btn"}
             >
               {hasError ? "View Errors" : "View Logs"}
@@ -322,16 +295,7 @@ export default function PopulationSection({
         </Group>
       </Stack>
 
-      <LogViewerModal
-        opened={modalOpened}
-        onClose={handleCloseModal}
-        logContent={modalContent}
-        module="population"
-        subjectSession=""
-        loading={modalLoading}
-        error={modalError}
-        runErrorMap={runErrorMap}
-      />
+      <LogViewerModal {...logModal} runErrorMap={runErrorMap} />
     </Card>
   );
 }

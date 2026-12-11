@@ -1,6 +1,6 @@
 import { comboboxTestIds } from "../common/comboboxTestIds";
 import { segmentedControlTestIds } from "../common/segmentedControlTestIds";
-import { useCallback, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import {
   Badge,
   Box,
@@ -17,7 +17,6 @@ import { DataTable, type DataTableColumn } from "mantine-datatable";
 
 import { FAIL_REASON_LABELS } from "../../schemas/manifestSchemas";
 import type { ManifestFailReason, ManifestVerdict, Reviewer } from "../../schemas/project";
-import { fetchLogContent, type LogContent } from "../../lib/logViewer";
 import {
   resolvedVerdict,
   useManifestStore,
@@ -26,6 +25,7 @@ import {
 } from "../../stores/manifestStore";
 import { useProjectStore } from "../../stores/projectStore";
 import LogViewerModal from "../processing/LogViewerModal";
+import { useLogViewer } from "../processing/useLogViewer";
 import ReportViewerModal from "../processing/ReportViewerModal";
 import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
 import QcMetricsPopover from "./QcMetricsPopover";
@@ -121,11 +121,7 @@ export default function VerdictResolution({ disagreements, draftState }: Verdict
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [reportUnit, setReportUnit] = useState<ReviewUnit | null>(null);
-  const [logSubjectSession, setLogSubjectSession] = useState<string | null>(null);
-  const [logContent, setLogContent] = useState<LogContent | null>(null);
-  const [logLoading, setLogLoading] = useState(false);
-  const [logError, setLogError] = useState<string | null>(null);
-  const logRequestId = useRef(0);
+  const { handleViewLog, logModal } = useLogViewer(projectRoot);
 
   const rows = useMemo<ResolutionRow[]>(
     () =>
@@ -262,28 +258,6 @@ export default function VerdictResolution({ disagreements, draftState }: Verdict
       }
     },
     [disagreements, setResolvedVerdict, pendingFails, drafts.notes],
-  );
-
-  const handleViewLogs = useCallback(
-    async (subjectSession: string) => {
-      if (!projectRoot) return;
-      const requestId = ++logRequestId.current;
-      setLogSubjectSession(subjectSession);
-      setLogContent(null);
-      setLogError(null);
-      setLogLoading(true);
-      try {
-        const content = await fetchLogContent(projectRoot, subjectSession, "asl");
-        if (requestId !== logRequestId.current) return;
-        setLogContent(content);
-      } catch {
-        if (requestId !== logRequestId.current) return;
-        setLogError("Failed to load log content");
-      } finally {
-        if (requestId === logRequestId.current) setLogLoading(false);
-      }
-    },
-    [projectRoot],
   );
 
   const columns = useMemo<DataTableColumn<ResolutionRow>[]>(
@@ -428,7 +402,7 @@ export default function VerdictResolution({ disagreements, draftState }: Verdict
               <Button
                 size="compact-xs"
                 variant="subtle"
-                onClick={() => void handleViewLogs(row.subjectSession)}
+                onClick={() => void handleViewLog(row.subjectSession, "asl")}
                 aria-label={`View logs for ${row.key}`}
                 data-testid={`view-logs-${row.key}`}
               >
@@ -443,7 +417,7 @@ export default function VerdictResolution({ disagreements, draftState }: Verdict
       handleNotesBlur,
       handleReasonChange,
       handleStatusChange,
-      handleViewLogs,
+      handleViewLog,
       pendingFails,
       qcData,
       reviewers,
@@ -579,22 +553,7 @@ export default function VerdictResolution({ disagreements, draftState }: Verdict
         runs={reportUnit?.run ? [reportUnit.run] : undefined}
         module="asl"
       />
-      <LogViewerModal
-        opened={logSubjectSession !== null}
-        onClose={() => {
-          logRequestId.current++;
-          setLogSubjectSession(null);
-          setLogContent(null);
-          setLogLoading(false);
-          setLogError(null);
-        }}
-        logContent={logContent}
-        module="asl"
-        subjectSession={logSubjectSession ?? ""}
-        loading={logLoading}
-        error={logError}
-        runErrorMap={EMPTY_RUN_ERROR_MAP}
-      />
+      <LogViewerModal {...logModal} runErrorMap={EMPTY_RUN_ERROR_MAP} />
     </Stack>
   );
 }

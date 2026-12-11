@@ -25,14 +25,14 @@ import {
 import type { ImportProgress } from "../../schemas/importSchemas";
 import { useImportStore } from "../../stores/importStore";
 import { useProjectStore } from "../../stores/projectStore";
-import type { LogFileInfo, LogContent } from "../../lib/logViewer";
+import type { LogFileInfo } from "../../lib/logViewer";
 import {
   fetchModuleLogs,
-  fetchLogContent,
   importLogSubjectFromSession,
   importLogSubjectKey,
 } from "../../lib/logViewer";
 import LogViewerModal from "../processing/LogViewerModal";
+import { useLogViewer } from "../processing/useLogViewer";
 
 type FilterValue = "all" | "pending" | "completed" | "failed" | "stale";
 
@@ -160,11 +160,8 @@ export default function ImportSubjectTable({
   const importPhase = useImportStore((s) => s.importPhase);
 
   const [logFiles, setLogFiles] = useState<Map<string, LogFileInfo[]>>(new Map());
-  const [modalOpened, setModalOpened] = useState(false);
-  const [modalSubjectSession, setModalSubjectSession] = useState("");
-  const [modalContent, setModalContent] = useState<LogContent | null>(null);
-  const [modalLoading, setModalLoading] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const { handleViewLog, logModal } = useLogViewer(projectRoot);
+  const modalSubjectSession = logModal.subjectSession;
 
   const [filter, setFilter] = useState<FilterValue>("all");
   const [search, setSearch] = useState("");
@@ -197,34 +194,6 @@ export default function ImportSubjectTable({
         setLogFiles(new Map());
       });
   }, [projectRoot, importPhase]);
-
-  const handleViewLog = useCallback(
-    async (subject: string) => {
-      if (!projectRoot) return;
-      const logSubject = importLogSubjectKey(subject);
-      setModalSubjectSession(logSubject);
-      setModalOpened(true);
-      setModalLoading(true);
-      setModalError(null);
-      try {
-        const content = await fetchLogContent(projectRoot, logSubject, "import");
-        setModalContent(content);
-      } catch {
-        setModalError("Failed to load log content");
-        setModalContent(null);
-      } finally {
-        setModalLoading(false);
-      }
-    },
-    [projectRoot],
-  );
-
-  const handleCloseModal = useCallback(() => {
-    setModalOpened(false);
-    setModalContent(null);
-    setModalLoading(false);
-    setModalError(null);
-  }, []);
 
   const importLogInfo = useMemo(() => {
     const map = new Map<string, LogFileInfo[]>();
@@ -322,7 +291,7 @@ export default function ImportSubjectTable({
               size="sm"
               color={hasError ? "red" : "teal"}
               variant="subtle"
-              onClick={() => handleViewLog(row.subject)}
+              onClick={() => void handleViewLog(importLogSubjectKey(row.subject), "import")}
               data-testid={
                 hasError ? `view-import-errors-${row.subject}` : `view-import-logs-${row.subject}`
               }
@@ -473,16 +442,7 @@ export default function ImportSubjectTable({
         />
       </Box>
 
-      <LogViewerModal
-        opened={modalOpened}
-        onClose={handleCloseModal}
-        logContent={modalContent}
-        module="import"
-        subjectSession={modalSubjectSession}
-        loading={modalLoading}
-        error={modalError}
-        runErrorMap={modalRunErrorMap}
-      />
+      <LogViewerModal {...logModal} runErrorMap={modalRunErrorMap} />
     </Stack>
   );
 }

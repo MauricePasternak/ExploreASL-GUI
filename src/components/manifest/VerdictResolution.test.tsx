@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -392,9 +392,29 @@ describe("VerdictResolution", () => {
     resolveSecond!({ "sub-02_ASL_1.log": "current log" });
 
     await screen.findByText("current log");
-    resolveFirst!({ "sub-01_ASL_1.log": "stale log" });
+    await act(async () => resolveFirst!({ "sub-01_ASL_1.log": "stale log" }));
 
-    await waitFor(() => expect(screen.queryByText("stale log")).not.toBeInTheDocument());
+    expect(screen.queryByText("stale log")).not.toBeInTheDocument();
     expect(screen.getByText("current log")).toBeInTheDocument();
+  });
+
+  it("clears the previous log on open and ignores a read from an expired project activation", async () => {
+    const user = userEvent.setup();
+    setState();
+    let finishRead!: (content: Record<string, string>) => void;
+    mockFetchLogContent
+      .mockResolvedValueOnce({ "sub-01_ASL_1.log": "previous subject" })
+      .mockImplementationOnce(() => new Promise((resolve) => (finishRead = resolve)));
+
+    renderResolution();
+    await user.click(screen.getByTestId("view-logs-sub-01_01"));
+    await screen.findByText("previous subject");
+    await user.click(screen.getByTestId("view-logs-sub-02_02"));
+    expect(screen.queryByText("previous subject")).not.toBeInTheDocument();
+    expect(screen.getByTestId("log-loading")).toBeInTheDocument();
+
+    activateProjectLease("project-1", "/project");
+    await act(async () => finishRead({ "sub-02_ASL_1.log": "expired activation" }));
+    expect(screen.queryByText("expired activation")).not.toBeInTheDocument();
   });
 });
