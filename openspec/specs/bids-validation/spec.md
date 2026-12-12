@@ -84,6 +84,12 @@ Both import arms SHALL share not-run, running, completed, and operation-error re
 - **WHEN** a dataset has BIDS errors but otherwise satisfies the existing import confirmation or completion rules
 - **THEN** the report SHALL show the findings while the existing confirmation and navigation actions SHALL remain governed only by their pre-existing requirements
 
+#### Scenario: A report contains both errors and warnings
+
+- **WHEN** validation returns mixed severities
+- **THEN** errors SHALL appear before warnings, preserving validator order within each severity
+- **AND** an "Errors only" filter SHALL restart pagination at the first page without changing totals or repair eligibility
+
 #### Scenario: Validation reports no findings
 
 - **WHEN** a completed report contains no errors or warnings

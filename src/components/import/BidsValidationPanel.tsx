@@ -1,5 +1,16 @@
-import { Alert, Button, Group, Modal, Pagination, Paper, Stack, Text, Title } from "@mantine/core";
-import { useState } from "react";
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Group,
+  Modal,
+  Pagination,
+  Paper,
+  Stack,
+  Text,
+  Title,
+} from "@mantine/core";
+import { useMemo, useState } from "react";
 import {
   commitBidsProjectMutations,
   preflightBidsSetupRepair,
@@ -27,7 +38,9 @@ export default function BidsValidationPanel() {
   useProcessingStore((s) => s.processingPhase);
   useProcessingStore((s) => s.availableAction);
   const disabledReason = bidsValidationDisabledReason();
-  const [page, setPage] = useState(1);
+  const initialView = { requestId: validation.requestId, page: 1, errorsOnly: false };
+  const [view, setView] = useState(initialView);
+  const { page, errorsOnly } = view.requestId === validation.requestId ? view : initialView;
   const [repair, setRepair] = useState<{
     lease: ProjectLease;
     generation: number;
@@ -42,14 +55,22 @@ export default function BidsValidationPanel() {
       ? repair
       : null;
   const report = validation.report;
-  const findings = report?.issues.issues ?? [];
+  const findings = useMemo(() => {
+    if (!report) return [];
+    const issues = report.issues.issues;
+    if (!report.errorCount || !report.warningCount) return issues;
+    const errors = issues.filter((issue) => issue.severity === "error");
+    return errorsOnly
+      ? errors
+      : errors.concat(issues.filter((issue) => issue.severity === "warning"));
+  }, [report, errorsOnly]);
   const pageCount = Math.max(1, Math.ceil(findings.length / 50));
   const currentPage = Math.min(page, pageCount);
   const running = validation.status === "running";
   const canRepair =
     project?.projectMeta.dataSource === "bids" &&
     report?.datasetTarget === "." &&
-    findings.some(
+    report.issues.issues.some(
       (issue) => issue.code === "NOT_INCLUDED" && issue.location === "/project.easl.bak",
     );
   const wrapped = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
@@ -124,10 +145,7 @@ export default function BidsValidationPanel() {
             BIDS validation
           </Title>
           <Button
-            onClick={() => {
-              setPage(1);
-              void runValidation();
-            }}
+            onClick={() => void runValidation()}
             disabled={running || Boolean(disabledReason) || currentRepair !== null}
             aria-describedby={disabledReason ? "bids-validation-disabled" : undefined}
             data-testid="bids-validation-run"
@@ -279,9 +297,22 @@ export default function BidsValidationPanel() {
         )}
         {validation.status === "complete" && report && (
           <>
-            <Text fw={600} data-testid="bids-validation-counts">
-              {report.errorCount} errors · {report.warningCount} warnings
-            </Text>
+            <Group justify="space-between" data-testid="bids-validation-summary">
+              <Text fw={600} data-testid="bids-validation-counts">
+                {report.errorCount} {report.errorCount === 1 ? "error" : "errors"} ·{" "}
+                {report.warningCount} {report.warningCount === 1 ? "warning" : "warnings"}
+              </Text>
+              {report.errorCount > 0 && report.warningCount > 0 && (
+                <Checkbox
+                  label="Errors only"
+                  checked={errorsOnly}
+                  onChange={(event) =>
+                    setView({ ...initialView, errorsOnly: event.currentTarget.checked })
+                  }
+                  data-testid="bids-validation-errors-only"
+                />
+              )}
+            </Group>
             <Text size="xs" c="dimmed" style={wrapped} data-testid="bids-validation-identity">
               bids-validator-rs {report.validatorVersion} · fork revision {report.validatorRevision}
               {"\n"}Schema {report.schemaVersion} · BIDS {report.bidsVersion} · dataset target{" "}
@@ -347,12 +378,14 @@ export default function BidsValidationPanel() {
                 <Group justify="space-between" data-testid="bids-validation-navigation">
                   <Text size="xs" data-testid="bids-validation-range">
                     {(currentPage - 1) * 50 + 1}–{Math.min(currentPage * 50, findings.length)} of{" "}
-                    {findings.length} findings · 50 per page
+                    {findings.length} {findings.length === 1 ? "finding" : "findings"} · 50 per page
                   </Text>
                   <Pagination
                     total={pageCount}
                     value={currentPage}
-                    onChange={setPage}
+                    onChange={(page) =>
+                      setView({ requestId: validation.requestId, page, errorsOnly })
+                    }
                     size="sm"
                     getControlProps={(control) => ({
                       "aria-label": `${control} validation page`,

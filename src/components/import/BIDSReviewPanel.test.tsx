@@ -611,8 +611,8 @@ describe("BIDSReviewPanel", () => {
             status: "complete",
             report: {
               datasetTarget: ".",
-              errorCount: 51,
-              warningCount: 0,
+              errorCount: 1,
+              warningCount: 50,
               validatorVersion: "0.1.0-beta",
               validatorRevision: "revision",
               schemaVersion: "schema",
@@ -624,7 +624,7 @@ describe("BIDSReviewPanel", () => {
                 },
                 issues: Array.from({ length: 51 }, (_, i) => ({
                   code: i === 0 ? "NOT_INCLUDED" : "CHECK",
-                  severity: "error",
+                  severity: i === 50 ? "error" : "warning",
                   location: i === 0 ? "/project.easl.bak" : `/sub-${i}/scan.nii`,
                   issueMessage: `Context ${i}`,
                   subCode: null,
@@ -638,13 +638,22 @@ describe("BIDSReviewPanel", () => {
         })),
       );
       expect(screen.getAllByTestId("bids-validation-finding")).toHaveLength(50);
-      expect(screen.getByTestId("bids-validation-counts")).toHaveTextContent("51 errors");
+      expect(screen.getByTestId("bids-validation-counts")).toHaveTextContent(
+        "1 error · 50 warnings",
+      );
+      expect(screen.getAllByTestId("bids-validation-finding")[0]).toHaveTextContent("Context 50");
       expect(screen.getByTestId("bids-validation-identity")).toHaveTextContent("schema");
       expect(screen.getAllByText("Code explanation <b>plain</b>")).toHaveLength(50);
       fireEvent.click(screen.getByRole("button", { name: "Validation page 2" }));
       expect(screen.getAllByTestId("bids-validation-finding")).toHaveLength(1);
+      expect(screen.getByTestId("bids-validation-finding")).toHaveTextContent("Context 49");
+      fireEvent.click(screen.getByRole("checkbox", { name: "Errors only" }));
+      expect(screen.getByTestId("bids-validation-range")).toHaveTextContent("1–1 of 1 finding");
       expect(screen.getByTestId("bids-validation-finding")).toHaveTextContent("Context 50");
       expect(screen.getByTestId("bids-validation-finding")).toHaveTextContent("/sub-50/scan.nii");
+      expect(screen.getByTestId("bids-ignore-repair-open")).toBeEnabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Errors only" }));
+      expect(screen.getAllByTestId("bids-validation-finding")).toHaveLength(50);
       act(() => useProcessingStore.setState({ processingPhase: "running" }));
       expect(screen.getByTestId("bids-validation-run")).toBeDisabled();
       expect(screen.getByTestId("bids-validation-disabled")).toHaveTextContent("Processing");
