@@ -1,4 +1,5 @@
 import { Accordion, Box, Button, Code, Group, Stack, Table, Text, Title } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { Fragment } from "react";
 import { useProjectStore } from "../../stores/projectStore";
 import type { SubjectInfo } from "../../schemas/processingSchemas";
@@ -9,6 +10,7 @@ import {
   useManifestStore,
 } from "../../stores/manifestStore";
 import { useGlobalStore } from "../../stores/globalStore";
+import { showErrorNotification } from "../../lib/errorNotifications";
 import {
   aggregateFailReasons,
   aggregateMeanSd,
@@ -413,7 +415,6 @@ export default function ManifestPreview({
   const hasDataPar = Object.keys(sanitisedDataPar).length > 0;
 
   async function exportToPath(path: string, format: "md" | "html" | "ratings") {
-    if (format === "ratings" ? ratingsDisabled : exportDisabled) return;
     const content =
       format === "md"
         ? renderMarkdown(payload)
@@ -439,24 +440,50 @@ export default function ManifestPreview({
             const defaultPath = project?.projectMeta.rootPath
               ? `${project.projectMeta.rootPath}/${filename}`
               : "";
+            const disabled = format === "ratings" ? ratingsDisabled : exportDisabled;
+            const name = format === "ratings" ? "Ratings" : `${label} manifest`;
+
+            async function handleExport(enteredPath?: string) {
+              if (disabled) return;
+              let path = enteredPath ?? null;
+              try {
+                path ??= await save({
+                  defaultPath: defaultPath || filename,
+                  filters: [
+                    {
+                      name: format === "ratings" ? "CSV / TSV" : label,
+                      extensions: [...extensions],
+                    },
+                  ],
+                });
+                if (!path) return;
+                await exportToPath(path, format);
+                notifications.show({ color: "teal", message: `${name} saved.` });
+              } catch (error) {
+                const message = path
+                  ? "Could not save the file. Check that the folder is writable and try again."
+                  : "Could not open the save dialog. Try again or use Enter path…";
+                if (enteredPath) {
+                  // PathEntryButton keeps the dialog open and shows the message inline.
+                  console.error("[ManifestPreview] Export failed:", error);
+                  throw Object.assign(new Error(message), { cause: error });
+                }
+                showErrorNotification({
+                  id: `manifest-export:${project?.projectMeta.id}:${format}`,
+                  title: "Export failed",
+                  message,
+                  error,
+                });
+              }
+            }
+
             return (
               <Fragment key={format}>
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={async () => {
-                    const path = await save({
-                      defaultPath: defaultPath || filename,
-                      filters: [
-                        {
-                          name: format === "ratings" ? "CSV / TSV" : label,
-                          extensions: [...extensions],
-                        },
-                      ],
-                    });
-                    if (path) await exportToPath(path, format);
-                  }}
-                  disabled={format === "ratings" ? ratingsDisabled : exportDisabled}
+                  onClick={() => handleExport()}
+                  disabled={disabled}
                   data-testid={`export-${id}-btn`}
                 >
                   Export {label}
@@ -467,8 +494,8 @@ export default function ManifestPreview({
                   defaultPath={defaultPath}
                   extensions={extensions}
                   save
-                  disabled={format === "ratings" ? ratingsDisabled : exportDisabled}
-                  onSelect={(path) => exportToPath(path, format)}
+                  disabled={disabled}
+                  onSelect={handleExport}
                 />
               </Fragment>
             );

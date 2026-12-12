@@ -47,6 +47,8 @@ Check the sections before saving a file:
 
 Previewing does not save a file. Use **Export Markdown** for editable text or **Export HTML** for a standalone page. **Export ratings…** opens the save dialog directly, defaulting to `manifest_export.csv`; choose a `.csv` or `.tsv` filename for the same table with commas or tabs. The existing **Enter path…** alternative accepts an absolute path with either extension, case-insensitively. Cancelling writes nothing. Choose an approved save location.
 
+Wait for the **saved** notification before sharing the file. If the save dialog fails, use **Enter path…**. If the file cannot be written, check the destination folder and try again.
+
 ### Read the ratings table
 
 The export has one header and one row for each current visit, immediately followed by its actual ASL runs. It replaces the old visit-only CSV columns and statistics footer.

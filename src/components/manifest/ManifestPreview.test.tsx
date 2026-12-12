@@ -1,3 +1,4 @@
+import { notifications } from "@mantine/notifications";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TestMantineProvider as MantineProvider } from "../../test/render";
@@ -163,6 +164,7 @@ function renderPreview() {
 
 afterEach(() => {
   cleanup();
+  vi.mocked(notifications.show).mockClear();
   mockMetadataGroups = [];
   mockSubjectRows = [];
   mockAvailableSubjects = [];
@@ -192,6 +194,9 @@ describe("ManifestPreview", () => {
       vi.mocked(save).mockResolvedValue(path);
       renderPreview();
       await userEvent.click(screen.getByTestId(`export-${format}-btn`));
+      expect(notifications.show).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ color: "teal", message: expect.stringMatching(/saved/i) }),
+      );
       const nativeContent = vi.mocked(writeTextFile).mock.lastCall?.[1];
       vi.mocked(writeTextFile).mockClear();
       vi.mocked(save).mockClear();
@@ -201,11 +206,55 @@ describe("ManifestPreview", () => {
       await userEvent.click(screen.getByTestId(`${testId}-confirm`));
       expect(await screen.findByTestId(`${testId}-overwrite-warning`)).toBeInTheDocument();
       expect(writeTextFile).not.toHaveBeenCalled();
+      expect(notifications.show).toHaveBeenCalledTimes(1);
       await userEvent.click(screen.getByTestId(`${testId}-confirm`));
       expect(writeTextFile).toHaveBeenCalledExactlyOnceWith(path, nativeContent);
+      expect(notifications.show).toHaveBeenCalledTimes(2);
+      expect(notifications.show).toHaveBeenLastCalledWith(
+        expect.objectContaining({ color: "teal" }),
+      );
       expect(save).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["dialog", "write"])("reports native export %s failures once", async (stage) => {
+    mockAvailableSubjects = [subj1];
+    mockVerdicts = { SUB_01: { status: "pass", setAt: 1 } };
+    const failure = new Error("Access denied: /private/study");
+    if (stage === "dialog") vi.mocked(save).mockRejectedValueOnce(failure);
+    else {
+      vi.mocked(save).mockResolvedValueOnce("/chosen/manifest.html");
+      vi.mocked(writeTextFile).mockRejectedValueOnce(failure);
+    }
+    renderPreview();
+    await userEvent.click(screen.getByTestId("export-html-btn"));
+    expect(notifications.show).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "Export failed", color: "red", autoClose: false }),
+    );
+  });
+
+  it("keeps the entered path available for retry after an export failure", async () => {
+    mockAvailableSubjects = [subj1];
+    mockVerdicts = { SUB_01: { status: "pass", setAt: 1 } };
+    vi.mocked(exists).mockResolvedValue(false);
+    vi.mocked(writeTextFile).mockRejectedValueOnce("Access denied: /private/study");
+    renderPreview();
+    await userEvent.click(screen.getByTestId("export-ratings-path"));
+    const input = screen.getByTestId("export-ratings-path-input");
+    fireEvent.change(input, { target: { value: "/chosen/ratings.tsv" } });
+    const confirm = screen.getByTestId("export-ratings-path-confirm");
+    await userEvent.click(confirm);
+    const alert = await screen.findByTestId("export-ratings-path-error");
+    expect(alert).toHaveTextContent(/could not save/i);
+    expect(alert).not.toHaveTextContent("/private/study");
+    expect(input).toHaveValue("/chosen/ratings.tsv");
+    expect(notifications.show).not.toHaveBeenCalled();
+    await userEvent.click(confirm);
+    expect(screen.queryByTestId("export-ratings-path-input")).not.toBeInTheDocument();
+    expect(notifications.show).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ color: "teal" }),
+    );
+  });
 
   // 13.1 — renders 4 sections
   // 13.4 — conditional rows: PCASL shows LabelingDuration, PASL omits
@@ -1001,6 +1050,7 @@ describe("ManifestPreview", () => {
       filters: [{ name: "CSV / TSV", extensions: ["csv", "tsv"] }],
     });
     expect(writeTextFile).toHaveBeenCalledTimes(writesBeforeCancel);
+    expect(notifications.show).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByTestId("export-ratings-btn"));
     expect(writeTextFile).toHaveBeenLastCalledWith(
