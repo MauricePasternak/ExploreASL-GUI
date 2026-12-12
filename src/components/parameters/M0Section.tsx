@@ -1,4 +1,4 @@
-import { Group, NumberInput, SimpleGrid, Stack, Text } from "@mantine/core";
+import { Group, SimpleGrid, Stack, Text } from "@mantine/core";
 import { IconMagnet, IconAdjustments, IconBaseline } from "@tabler/icons-react";
 
 import type { DataParState } from "../../schemas/dataParSchema";
@@ -8,7 +8,7 @@ import { AdvancedDivider } from "./AdvancedDivider";
 import { M0Select } from "./M0Select";
 import { CommaNumberInput } from "../CommaNumberInput";
 import { FlagToggle } from "./FlagToggle";
-import { numberInputTestIds } from "../common/numberInputTestIds";
+import { ParameterNumberInput } from "./ParameterNumberInput";
 
 interface M0SectionProps {
   dataPar: DataParState;
@@ -48,15 +48,11 @@ export function M0Section({
             />
           </Stack>
 
-          <NumberInput
-            label={<DataParFieldLabel fieldKey="BackgroundSuppressionNumberPulses" />}
-            placeholder={FIELD_METADATA.BackgroundSuppressionNumberPulses.defaultHint}
+          <ParameterNumberInput
+            field="BackgroundSuppressionNumberPulses"
             value={dataPar.BackgroundSuppressionNumberPulses}
-            onChange={(v) =>
-              onFieldChange("BackgroundSuppressionNumberPulses", v === "" ? undefined : v)
-            }
+            onChange={(v) => onFieldChange("BackgroundSuppressionNumberPulses", v)}
             min={0}
-            {...numberInputTestIds("field-BackgroundSuppressionNumberPulses")}
           />
 
           {showPulseTime && (
@@ -80,12 +76,10 @@ export function M0Section({
         </Group>
 
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
-          <NumberInput
-            label={<DataParFieldLabel fieldKey="M0_GMScaleFactor" />}
-            placeholder={FIELD_METADATA.M0_GMScaleFactor.defaultHint}
+          <ParameterNumberInput
+            field="M0_GMScaleFactor"
             value={dataPar.M0_GMScaleFactor}
-            onChange={(v) => onFieldChange("M0_GMScaleFactor", v === "" ? undefined : v)}
-            {...numberInputTestIds("field-M0_GMScaleFactor")}
+            onChange={(v) => onFieldChange("M0_GMScaleFactor", v)}
           />
 
           <Group gap="xs" align="center" style={{ minHeight: "36px" }}>

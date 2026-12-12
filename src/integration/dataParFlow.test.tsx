@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { activateProjectLease, resetProjectLifecycleForTests } from "../lib/projectLifecycle";
@@ -136,31 +136,109 @@ describe("native accepted parameter flow", () => {
     ).toBeUndefined();
   });
 
-  it("keeps rejected unfinished input visible and blocks Save until corrected", async () => {
+  it("saves a focused M0 scale factor as a number and unsets it on explicit clear", async () => {
+    const { container } = renderWithMantine(<DataParEditor />);
+    const w = within(container);
+    fireEvent.click(w.getByTestId("datapar-m0-toggle"));
+    const scale = w.getByTestId("field-M0_GMScaleFactor");
+    scale.focus();
+    fireEvent.change(scale, { target: { value: "0." } });
+    await expect(useProjectStore.getState().flushEdits()).rejects.toThrow(/M0 grey-matter scale/);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(scale).toHaveValue("0.");
+
+    const accepted = { ...projectFixture(), acceptedRevision: 1 };
+    accepted.document.dataPar = { M0_GMScaleFactor: 0.9 };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(accepted)
+      .mockResolvedValueOnce({ ...accepted, persistedRevision: 1 });
+    fireEvent.change(scale, { target: { value: "0.90" } });
+    await act(() => useProjectStore.getState().saveProject());
+    expect(scale).toHaveFocus();
+    expect(scale).toHaveValue("0.90");
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
+      "accept_project_edit",
+      expect.objectContaining({
+        edit: expect.objectContaining({ values: { M0_GMScaleFactor: 0.9 } }),
+      }),
+    );
+    expect(invoke).toHaveBeenLastCalledWith("save_project", { generation: 1 });
+    expect(useProjectStore.getState().isDirty).toBe(false);
+
+    const pulses = w.getByTestId("field-BackgroundSuppressionNumberPulses");
+    act(() => pulses.focus());
+    expect(pulses).toHaveFocus();
+    expect(scale).toHaveValue("0.9");
+
+    vi.mocked(invoke).mockResolvedValueOnce({ ...projectFixture(), acceptedRevision: 2 });
+    fireEvent.change(scale, { target: { value: "" } });
+    await act(() => useProjectStore.getState().flushEdits());
+    expect(scale).toHaveValue("");
+    expect(invoke).toHaveBeenLastCalledWith(
+      "accept_project_edit",
+      expect.objectContaining({ edit: expect.objectContaining({ values: {} }) }),
+    );
+  });
+
+  it("keeps custom M0 local until numeric and blocks a cleared draft even after a pending edit", async () => {
+    const before = projectFixture();
+    before.document.dataPar = { M0: "Absent" };
+    useProjectStore.getState().acceptSnapshot(before);
+    const { container } = renderWithMantine(<DataParEditor />);
+    const w = within(container);
+    fireEvent.click(w.getByTestId("datapar-m0-toggle"));
+    fireEvent.click(w.getByTestId("field-M0"));
+    fireEvent.click(w.getByRole("option", { name: "Custom value" }));
+    const custom = w.getByTestId("field-M0-custom");
+    expect(custom).toHaveValue("");
+    expect(custom).toBeInvalid();
+    await expect(useProjectStore.getState().flushEdits()).rejects.toThrow(/custom M0/);
+    expect(acceptedDataPar().M0).toBe("Absent");
+    expect(invoke).not.toHaveBeenCalled();
+
+    const accepted = { ...projectFixture(), acceptedRevision: 1 };
+    accepted.document.dataPar = { M0: 4.5 };
+    vi.mocked(invoke).mockResolvedValueOnce(accepted);
+    fireEvent.change(custom, { target: { value: "4.50" } });
+    fireEvent.change(custom, { target: { value: "" } });
+    await expect(useProjectStore.getState().saveProject()).rejects.toThrow(/custom M0/);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith(
+      "accept_project_edit",
+      expect.objectContaining({ edit: expect.objectContaining({ values: { M0: 4.5 } }) }),
+    );
+    expect(acceptedDataPar().M0).toBe(4.5);
+    expect(custom).toHaveValue("");
+    expect(w.getByTestId("datapar-draft-error")).toHaveTextContent(/choose another M0 source/);
+
+    vi.mocked(invoke).mockResolvedValueOnce({ ...before, acceptedRevision: 2 });
+    fireEvent.click(w.getByTestId("field-M0"));
+    fireEvent.click(w.getByRole("option", { name: /Absent/ }));
+    await act(() => useProjectStore.getState().flushEdits());
+    expect(w.queryByTestId("field-M0-custom")).toBeNull();
+    expect(w.queryByTestId("datapar-draft-error")).toBeNull();
+    expect(acceptedDataPar().M0).toBe("Absent");
+  });
+
+  it("keeps unfinished input visible on blur and blocks Save locally until corrected", async () => {
     const before = projectFixture();
     before.document.uiState.datapar = {
       advancedVisibility: { ...DEFAULT_ADVANCED_VISIBILITY, showAdvancedQuantification: true },
     };
     useProjectStore.getState().acceptSnapshot(before);
-    // Tauri rejects malformed typed arguments before the native command runs.
-    vi.mocked(invoke).mockRejectedValueOnce(
-      'invalid args `edit` for command `accept_project_edit`: invalid type: string "-", expected f64',
-    );
-    const editError =
-      "Your project changes could not be applied. They have not been saved. Try the action again. If the problem continues, report it with the application log.";
+    const editError = /Blood-brain partition coefficient.*complete number/;
     const { container } = renderWithMantine(<DataParEditor />);
     const w = within(container);
     fireEvent.click(w.getByRole("button", { name: "Quantification" }));
     fireEvent.change(w.getByTestId("field-Lambda"), { target: { value: "-" } });
-    await vi.waitFor(() =>
-      expect(w.getByTestId("datapar-draft-error")).toHaveTextContent(editError),
-    );
+    fireEvent.blur(w.getByTestId("field-Lambda"));
     expect(useDataParStore.getState().drafts).toEqual({ Lambda: "-" });
     expect(w.getByTestId("datapar-draft-error")).toHaveTextContent(editError);
     expect(acceptedDataPar()).toEqual({});
     expect(w.getByTestId("field-Lambda")).toHaveValue("-");
     await expect(useProjectStore.getState().saveProject()).rejects.toThrow(editError);
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
     const corrected = { ...projectFixture(), acceptedRevision: 1 };
     corrected.document.dataPar = { Lambda: 0.9 };
     corrected.document.uiState.datapar = before.document.uiState.datapar;
@@ -177,5 +255,73 @@ describe("native accepted parameter flow", () => {
     expect(useDataParStore.getState().drafts).toEqual({});
     expect(w.queryByTestId("datapar-draft-error")).toBeNull();
     expect(w.getByTestId("field-Lambda")).toHaveValue("0.9");
+  });
+
+  it("keeps a trailing decimal comma-number draft visible and blocks flushing", async () => {
+    const before = projectFixture();
+    before.document.dataPar = {
+      M0: "UseControlAsM0",
+      BackgroundSuppressionNumberPulses: 2,
+    };
+    useProjectStore.getState().acceptSnapshot(before);
+    const { container } = renderWithMantine(<DataParEditor />);
+    const w = within(container);
+    fireEvent.click(w.getByTestId("datapar-m0-toggle"));
+    const input = w.getByTestId("field-BackgroundSuppressionPulseTime");
+    fireEvent.change(input, { target: { value: "0." } });
+
+    expect(input).toHaveValue("0.");
+    expect(useDataParStore.getState().drafts.BackgroundSuppressionPulseTime).toBe("0.");
+    expect(w.getByTestId("datapar-draft-error")).toHaveTextContent(/comma-separated list/);
+    await expect(useProjectStore.getState().flushEdits()).rejects.toThrow(/comma-separated list/);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(acceptedDataPar().BackgroundSuppressionPulseTime).toBeUndefined();
+  });
+
+  it("does not substitute zeros or atlas defaults for incomplete numeric arrays", async () => {
+    const before = projectFixture();
+    before.document.dataPar = {
+      Atlases: ["Total"],
+      TissueMasking: ["GM"],
+      TissueThreshold: [0.4],
+      bUseExternalQuantification: true,
+    };
+    before.document.uiState.datapar = {
+      advancedVisibility: { ...DEFAULT_ADVANCED_VISIBILITY, showAdvancedQuantification: true },
+    };
+    useProjectStore.getState().acceptSnapshot(before);
+    const { container } = renderWithMantine(<DataParEditor />);
+    const w = within(container);
+    fireEvent.click(w.getByTestId("datapar-quantification-toggle"));
+    fireEvent.click(w.getByTestId("datapar-atlases-toggle"));
+    const width = w.getByTestId("field-ExternalQuantificationSmoothGaussianMM-0");
+    const threshold = w.getByTestId("field-TissueThreshold-Total");
+    fireEvent.change(width, { target: { value: "1.50" } });
+    fireEvent.change(threshold, { target: { value: "" } });
+    expect(threshold).toHaveValue("");
+    expect(w.getByTestId("datapar-draft-error")).toHaveTextContent(/smoothing.*three/);
+    expect(w.getByTestId("datapar-draft-error")).toHaveTextContent(/threshold.*0 to 1/);
+    await expect(useProjectStore.getState().flushEdits()).rejects.toThrow(/smoothing/);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(acceptedDataPar()).toEqual(before.document.dataPar);
+
+    const accepted = { ...projectFixture(), acceptedRevision: 1 };
+    accepted.document.uiState.datapar = before.document.uiState.datapar;
+    accepted.document.dataPar = { ...before.document.dataPar, TissueThreshold: [0] };
+    vi.mocked(invoke).mockResolvedValueOnce(accepted);
+    fireEvent.change(threshold, { target: { value: "0.00" } });
+    await expect(useProjectStore.getState().flushEdits()).rejects.toThrow(/smoothing/);
+    expect(invoke).toHaveBeenCalledWith(
+      "accept_project_edit",
+      expect.objectContaining({
+        edit: expect.objectContaining({ values: accepted.document.dataPar }),
+      }),
+    );
+    expect(threshold).toHaveValue("0.00");
+    vi.mocked(invoke).mockResolvedValueOnce(accepted);
+    fireEvent.change(width, { target: { value: "" } });
+    await act(() => useProjectStore.getState().flushEdits());
+    expect(w.queryByTestId("datapar-draft-error")).toBeNull();
+    expect(acceptedDataPar().ExternalQuantificationSmoothGaussianMM).toBeUndefined();
   });
 });

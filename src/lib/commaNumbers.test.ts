@@ -50,6 +50,13 @@ describe("commaNumbers", () => {
         error: 'Invalid number: "bad"',
       });
     });
+
+    it("keeps a trailing decimal point incomplete", () => {
+      expect(parseCommaSeparatedNumbers("1, 0.")).toEqual({
+        ok: false,
+        error: 'Invalid number: "0."',
+      });
+    });
   });
 
   describe("parseNumberOrArray", () => {
@@ -59,6 +66,13 @@ describe("commaNumbers", () => {
 
     it("parses a single number", () => {
       expect(parseNumberOrArray("1.8")).toEqual({ ok: true, value: 1.8 });
+    });
+
+    it("keeps a trailing decimal point incomplete", () => {
+      expect(parseNumberOrArray("0.")).toEqual({
+        ok: false,
+        error: 'Invalid number: "0."',
+      });
     });
 
     it("parses comma-separated values as array", () => {

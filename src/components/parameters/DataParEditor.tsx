@@ -111,7 +111,7 @@ export default function DataParEditor() {
           {Object.entries(draftErrors)
             .filter(([field]) => field.startsWith("dataPar."))
             .map(([, message]) => message)
-            .join(". ")}
+            .join(" ")}
         </Alert>
       )}
 
@@ -192,8 +192,7 @@ export default function DataParEditor() {
                 {typeof dataPar.M0 === "number"
                   ? `M0 scalar ${dataPar.M0}`
                   : (M0_OPTIONS.find((option) => option.value === dataPar.M0)?.label ??
-                    dataPar.M0 ??
-                    "M0 unset")}{" "}
+                    (dataPar.M0 === undefined ? "M0 unset" : "Custom value"))}{" "}
                 · Suppression pulses {dataPar.BackgroundSuppressionNumberPulses ?? "unset"}
               </Text>
             </Accordion.Control>

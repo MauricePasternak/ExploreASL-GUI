@@ -1,6 +1,6 @@
-import { MultiSelect, Select, NumberInput, Group, Text, Stack, Pill } from "@mantine/core";
+import { MultiSelect, Select, Group, Text, Stack, Pill } from "@mantine/core";
 import { comboboxTestIds } from "../common/comboboxTestIds";
-import { numberInputTestIds } from "../common/numberInputTestIds";
+import { ParameterNumberInput } from "./ParameterNumberInput";
 
 import {
   ATLAS_OPTIONS,
@@ -37,10 +37,10 @@ const atlasData = [
 interface AtlasSelectProps {
   atlases: string[];
   tissueMasking: string[];
-  tissueThreshold: number[];
+  tissueThreshold: (number | string)[];
   onAtlasesChange: (v: string[]) => void;
   onTissueMaskingChange: (v: string[]) => void;
-  onTissueThresholdChange: (v: number[]) => void;
+  onTissueThresholdChange: (v: (number | string)[]) => void;
 }
 
 export function AtlasSelect({
@@ -80,8 +80,8 @@ export function AtlasSelect({
   };
 
   const updateThreshold = (idx: number, value: number | string) => {
-    const next = [...tissueThreshold];
-    next[idx] = typeof value === "number" ? value : parseFloat(value) || 0.7;
+    const next = atlases.map((_, i) => tissueThreshold[i] ?? 0.7);
+    next[idx] = value;
     onTissueThresholdChange(next);
   };
 
@@ -140,16 +140,16 @@ export function AtlasSelect({
             />
           </Group>
           <Group gap={4} align="center" wrap="nowrap">
-            <NumberInput
+            <ParameterNumberInput
               aria-label={`Tissue threshold for ${ATLAS_DISPLAY_LABELS[atlas] ?? atlas}`}
               value={tissueThreshold[idx] ?? 0.7}
-              onChange={(v) => updateThreshold(idx, v ?? 0.7)}
+              onChange={(v) => updateThreshold(idx, v)}
               step={0.1}
               min={0}
               max={1}
               size="xs"
               w={100}
-              {...numberInputTestIds(`field-TissueThreshold-${atlas}`)}
+              testId={`field-TissueThreshold-${atlas}`}
             />
             <FieldInfoIcon
               tooltipLabel={FIELD_METADATA.TissueThreshold.description}

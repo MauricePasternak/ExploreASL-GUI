@@ -101,6 +101,7 @@ The `x.Q.M0` field SHALL be rendered as a Mantine `Select` with options: `separa
 
 - **WHEN** user selects "Custom value" from the M0 dropdown and enters 3739400
 - **THEN** state field `M0` is set to `3739400`
+- **AND** `__custom__` SHALL remain UI-only; an empty custom value SHALL block Save until the user enters a number or chooses another source
 
 #### Scenario: User switches from custom to Absent
 
@@ -308,6 +309,12 @@ The parameter route SHALL retain its existing accordion panels and previously ac
 
 - **WHEN** Quality changes from unset to 0 and the user immediately visits Processing
 - **THEN** Quality 0 SHALL persist and remain available without waiting for a parameter-page timer
+
+#### Scenario: User saves while editing a number
+
+- **WHEN** a numeric input still has focus at Save
+- **THEN** a complete decimal such as `0.90` SHALL submit as a number without requiring blur
+- **AND** incomplete input such as `0.`, a partial tuple or a cleared atlas threshold SHALL remain a visible draft with field-specific guidance and block flushing without submitting text, stale values or defaults; clearing an entire optional field SHALL unset it
 
 ### Requirement: (?) Tooltip pattern for field labels
 

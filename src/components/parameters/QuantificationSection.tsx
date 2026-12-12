@@ -1,6 +1,5 @@
 import { comboboxTestIds } from "../common/comboboxTestIds";
-import { numberInputTestIds } from "../common/numberInputTestIds";
-import { Group, NumberInput, Select, SimpleGrid, Stack, Switch, Text } from "@mantine/core";
+import { Group, Select, SimpleGrid, Stack, Switch, Text } from "@mantine/core";
 import { IconMathFunction, IconAtom, IconCpu } from "@tabler/icons-react";
 
 import { FIELD_METADATA } from "../../lib/dataParFieldMetadata";
@@ -8,6 +7,7 @@ import type { DataParState } from "../../schemas/dataParSchema";
 import { AdvancedDivider } from "./AdvancedDivider";
 import { DataParFieldLabel } from "./DataParFieldLabel";
 import { NumberTupleInput } from "./NumberTupleInput";
+import { ParameterNumberInput } from "./ParameterNumberInput";
 import { PARAMETER_SWITCH_DEFAULTS } from "../../generated/bindings";
 
 interface QuantificationSectionProps {
@@ -91,13 +91,11 @@ export function QuantificationSection({
               data-testid="datapar-quantification-constants"
             >
               {NUMBER_FIELDS.map((key) => (
-                <NumberInput
+                <ParameterNumberInput
                   key={key}
-                  label={<DataParFieldLabel fieldKey={key} />}
-                  placeholder={FIELD_METADATA[key].defaultHint}
+                  field={key}
                   value={dataPar[key]}
-                  onChange={(v) => onFieldChange(key, v === "" ? undefined : v)}
-                  {...numberInputTestIds(`field-${key}`)}
+                  onChange={(v) => onFieldChange(key, v)}
                 />
               ))}
             </SimpleGrid>
@@ -185,12 +183,10 @@ export function QuantificationSection({
                     {...comboboxTestIds("field-DispBASIL")}
                   />
 
-                  <NumberInput
-                    label={<DataParFieldLabel fieldKey="ATTSDBASIL" />}
-                    placeholder={FIELD_METADATA.ATTSDBASIL.defaultHint}
+                  <ParameterNumberInput
+                    field="ATTSDBASIL"
                     value={dataPar.ATTSDBASIL}
-                    onChange={(v) => onFieldChange("ATTSDBASIL", v === "" ? undefined : v)}
-                    {...numberInputTestIds("field-ATTSDBASIL")}
+                    onChange={(v) => onFieldChange("ATTSDBASIL", v)}
                   />
                 </SimpleGrid>
 

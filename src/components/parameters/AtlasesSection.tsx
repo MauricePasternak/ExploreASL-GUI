@@ -1,14 +1,4 @@
-import { numberInputTestIds } from "../common/numberInputTestIds";
-import {
-  Switch,
-  NumberInput,
-  TextInput,
-  Checkbox,
-  Stack,
-  Group,
-  Text,
-  SimpleGrid,
-} from "@mantine/core";
+import { Switch, TextInput, Checkbox, Stack, Group, Text, SimpleGrid } from "@mantine/core";
 import { IconMap, IconCategory } from "@tabler/icons-react";
 
 import type { DataParState } from "../../schemas/dataParSchema";
@@ -16,6 +6,7 @@ import { FIELD_METADATA } from "../../lib/dataParFieldMetadata";
 import { DataParFieldLabel } from "./DataParFieldLabel";
 import { AdvancedDivider } from "./AdvancedDivider";
 import { AtlasSelect } from "./AtlasSelect";
+import { ParameterNumberInput } from "./ParameterNumberInput";
 import { PARAMETER_SWITCH_DEFAULTS } from "../../generated/bindings";
 
 interface AtlasesSectionProps {
@@ -136,13 +127,11 @@ export function AtlasesSection({
           </Stack>
 
           <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md" mt="xs">
-            <NumberInput
-              label={<DataParFieldLabel fieldKey="MinimalROIVolume" />}
-              placeholder={FIELD_METADATA.MinimalROIVolume.defaultHint}
+            <ParameterNumberInput
+              field="MinimalROIVolume"
               value={dataPar.MinimalROIVolume}
-              onChange={(v) => onFieldChange("MinimalROIVolume", v === "" ? undefined : v)}
+              onChange={(v) => onFieldChange("MinimalROIVolume", v)}
               suffix=" mL"
-              {...numberInputTestIds("field-MinimalROIVolume")}
             />
 
             <Group gap="xs" align="center" style={{ minHeight: "36px" }}>

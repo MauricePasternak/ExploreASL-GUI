@@ -1,7 +1,7 @@
 import { comboboxTestIds } from "../common/comboboxTestIds";
 import { Switch, Group, Stack, Select } from "@mantine/core";
 import { DataParFieldLabel } from "./DataParFieldLabel";
-import { NumberTupleInput } from "./NumberTupleInput";
+import { NumberTupleInput, type NumberTupleInputProps } from "./NumberTupleInput";
 import { fromFlag, toFlag } from "../../lib/dataParFlags";
 import { PARAMETER_SWITCH_DEFAULTS } from "../../generated/bindings";
 
@@ -11,7 +11,7 @@ interface PVCConfigProps {
   PVCNativeSpaceKernel: [number, number, number] | undefined;
   onBpvChange: (v: 0 | 1) => void;
   onGaussianChange: (v: 0 | 1) => void;
-  onKernelChange: (v: [number, number, number]) => void;
+  onKernelChange: NumberTupleInputProps["onChange"];
   showAdvanced: boolean;
 }
 
@@ -26,7 +26,6 @@ export function PVCConfig({
 }: PVCConfigProps) {
   const pvcEnabled = fromFlag(bPVCNativeSpace ?? PARAMETER_SWITCH_DEFAULTS.bPVCNativeSpace);
   const gaussianEnabled = fromFlag(bPVCGaussianMM);
-  const kernel = PVCNativeSpaceKernel ?? (gaussianEnabled ? [10, 10, 4] : [5, 5, 1]);
 
   return (
     <Stack gap="sm">
@@ -60,7 +59,8 @@ export function PVCConfig({
           />
           <NumberTupleInput
             labels={gaussianEnabled ? ["LR", "AP", "IS"] : ["X", "Y", "Z"]}
-            value={kernel as [number, number, number]}
+            value={PVCNativeSpaceKernel}
+            placeholder={gaussianEnabled ? [10, 10, 4] : [5, 5, 1]}
             onChange={onKernelChange}
             testId="field-PVCNativeSpaceKernel"
             min={0}

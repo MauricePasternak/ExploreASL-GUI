@@ -1,6 +1,5 @@
 import { comboboxTestIds } from "../common/comboboxTestIds";
-import { numberInputTestIds } from "../common/numberInputTestIds";
-import { Group, NumberInput, Select, SimpleGrid, Stack, Switch, Text } from "@mantine/core";
+import { Group, Select, SimpleGrid, Stack, Switch, Text } from "@mantine/core";
 import { IconActivity, IconFocus2, IconTimeline } from "@tabler/icons-react";
 
 import type { DataParState } from "../../schemas/dataParSchema";
@@ -9,6 +8,7 @@ import { DataParFieldLabel } from "./DataParFieldLabel";
 import { AdvancedDivider } from "./AdvancedDivider";
 import { ApplyQuantificationGroup } from "./ApplyQuantificationGroup";
 import { FlagToggle } from "./FlagToggle";
+import { ParameterNumberInput } from "./ParameterNumberInput";
 import { PVCConfig } from "./PVCConfig";
 import { PARAMETER_SWITCH_DEFAULTS } from "../../generated/bindings";
 
@@ -156,22 +156,16 @@ export function ASLProcessingSection({
             </Group>
 
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
-              <NumberInput
-                label={<DataParFieldLabel fieldKey="SpikeRemovalThreshold" />}
-                placeholder={FIELD_METADATA.SpikeRemovalThreshold.defaultHint}
+              <ParameterNumberInput
+                field="SpikeRemovalThreshold"
                 value={dataPar.SpikeRemovalThreshold}
-                onChange={(v) => onFieldChange("SpikeRemovalThreshold", v === "" ? undefined : v)}
-                {...numberInputTestIds("field-SpikeRemovalThreshold")}
+                onChange={(v) => onFieldChange("SpikeRemovalThreshold", v)}
               />
 
-              <NumberInput
-                label={<DataParFieldLabel fieldKey="SpikeRemovalAbsoluteThreshold" />}
-                placeholder={FIELD_METADATA.SpikeRemovalAbsoluteThreshold.defaultHint}
+              <ParameterNumberInput
+                field="SpikeRemovalAbsoluteThreshold"
                 value={dataPar.SpikeRemovalAbsoluteThreshold}
-                onChange={(v) =>
-                  onFieldChange("SpikeRemovalAbsoluteThreshold", v === "" ? undefined : v)
-                }
-                {...numberInputTestIds("field-SpikeRemovalAbsoluteThreshold")}
+                onChange={(v) => onFieldChange("SpikeRemovalAbsoluteThreshold", v)}
               />
 
               <Select
