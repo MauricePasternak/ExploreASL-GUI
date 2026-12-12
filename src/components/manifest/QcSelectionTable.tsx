@@ -52,7 +52,11 @@ import LogViewerModal from "../processing/LogViewerModal";
 import ReportViewerModal from "../processing/ReportViewerModal";
 import { useSubjectViewers } from "../processing/useSubjectViewers";
 import type { ModuleDisplayStatus } from "../processing/SubjectSelection.helpers";
-import { resolveLogBadge, resolveModuleDisplay } from "../processing/SubjectSelection.helpers";
+import {
+  resolveLogBadge,
+  resolveModuleDisplay,
+  subjectLogErrorMap,
+} from "../processing/SubjectSelection.helpers";
 import { StatusIcon } from "../processing/SubjectSelection";
 import { indexSubjectStatuses } from "../processing/subjectStatusIndex";
 import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
@@ -390,18 +394,8 @@ export default function QcSelectionTable({
       modalModule === "structural"
         ? structuralLogInfo.get(modalSubjectSession)
         : aslLogInfo.get(modalSubjectSession);
-    const row = rows.find((r) => r.subjectSession === modalSubjectSession);
-    const moduleIncomplete =
-      modalModule === "structural"
-        ? row?.structuralStatus === "incomplete"
-        : row?.aslStatus === "incomplete";
-    if (!files) return {};
-    const map: Record<string, boolean> = {};
-    for (const f of files) {
-      map[f.filename] = f.hasError || !!moduleIncomplete;
-    }
-    return map;
-  }, [modalModule, modalSubjectSession, structuralLogInfo, aslLogInfo, rows]);
+    return subjectLogErrorMap(files ?? [], statusIndex);
+  }, [modalModule, modalSubjectSession, structuralLogInfo, aslLogInfo, statusIndex]);
 
   const filterCounts = useMemo(() => {
     const counts: Record<FilterValue, number> = {
@@ -414,27 +408,26 @@ export default function QcSelectionTable({
     };
     for (const row of rows) {
       if (!row.noInfo && staleVerdicts.has(row.key)) counts.stale++;
-      if (pendingFails.has(row.key)) {
-        counts.fail++;
-      } else {
-        counts[row.displayedVerdict]++;
-      }
+      counts[row.displayedVerdict]++;
     }
     return counts;
-  }, [rows, pendingFails, staleVerdicts]);
+  }, [rows, staleVerdicts]);
 
   const filteredRows = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();
     return rows.filter((row) => {
-      if (search && !`${row.subject} ${row.groupLabel}`.toLocaleLowerCase().includes(search))
-        return false;
+      if (search) {
+        const subject = search.startsWith("sub-")
+          ? `sub-${row.subject.replace(/^sub-/i, "")}`
+          : row.subject;
+        if (!`${subject} ${row.groupLabel}`.toLocaleLowerCase().includes(search)) return false;
+      }
       if (visit && row.session !== visit) return false;
       if (filter === "all") return true;
       if (filter === "stale") return !row.noInfo && staleVerdicts.has(row.key);
-      if (pendingFails.has(row.key)) return filter === "fail";
       return row.displayedVerdict === filter;
     });
-  }, [rows, filter, pendingFails, query, visit, staleVerdicts]);
+  }, [rows, filter, query, visit, staleVerdicts]);
 
   const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredRows.length / pageSize)));
 

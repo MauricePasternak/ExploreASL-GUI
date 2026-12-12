@@ -113,6 +113,16 @@ The QC Selection step SHALL display a `SegmentedControl` filter with five option
 - **WHEN** the user toggles a row from Neutral to Pass and the displayed verdict becomes Pass
 - **THEN** the count badge for `Neutral` SHALL decrement by 1, the count badge for `Pass` SHALL increment by 1, and if the active filter is `Neutral` the row SHALL no longer be visible
 
+#### Scenario: Enter a Fail reason in a filtered work list
+
+- **WHEN** the reviewer selects Fail for a visit or ASL run in the Neutral or Pass filter
+- **THEN** the row and required reason control SHALL remain available in that filter while the draft is pending. Filter membership and counts SHALL use the previous status until a verdict is accepted. Cancelling the draft SHALL NOT count it as Fail.
+
+#### Scenario: Search by subject or group
+
+- **WHEN** the reviewer searches the work list
+- **THEN** search SHALL match group labels and subject labels case-insensitively, accepting subject labels with or without the `sub-` prefix and preserving leading zeros.
+
 ### Requirement: Neutral Gate For Step Progression
 
 Next, step selection and restored preview access SHALL require every reviewer to rate each eligible visit and each actual ASL run of that visit. Visit-level QC eligibility SHALL apply to all runs in the visit. Search, pagination, collapsed rows and reviewer selection SHALL NOT relax the gate. Unfinished Fail/notes drafts SHALL retain their current guards.

@@ -437,6 +437,7 @@ describe("QcSelectionTable", () => {
     const user = userEvent.setup();
     setupMultiReviewerVerdicts();
     mockAvailableSubjects = [{ ...subject1, aslRuns: ["1", "2"] }, subject2];
+    mockSubjectStatuses.push({ ...statusComplete, module: "asl", run: "2" });
     mockActiveReviewerId = reviewer2.id;
     mockNestedVerdicts = {
       [reviewer1.id]: {},
@@ -627,6 +628,72 @@ describe("QcSelectionTable", () => {
     expect(screen.getByTestId("qc-filter-count-pass").textContent).toBe("1");
     expect(screen.getByTestId("qc-filter-count-fail").textContent).toBe("0");
     expect(screen.getByTestId("qc-filter-count-no-info").textContent).toBe("1");
+  });
+
+  it("keeps an ASL run in Neutral until its Fail reason is accepted", async () => {
+    const user = userEvent.setup();
+    mockAvailableSubjects = [{ ...subject1, aslRuns: ["1"] }];
+    editReply.document.uiState.manifest.runVerdicts = {
+      [reviewer1.id]: { "sub-01_01": { "1": { status: "fail", reason: "motion", setAt: 1 } } },
+    };
+    renderTable();
+    await user.click(screen.getByTestId("qc-filter-option-neutral"));
+    await user.click(
+      within(screen.getByTestId("verdict-control-sub-01_01/run/1")).getByText("Fail"),
+    );
+
+    expect(screen.getByTestId("pending-qc-fails")).toHaveTextContent("1");
+    expect(invoke).not.toHaveBeenCalledWith("accept_project_edit", expect.anything());
+    expect(screen.getByTestId("qc-filter-count-neutral")).toHaveTextContent("2");
+    expect(screen.getByTestId("qc-filter-count-fail")).toHaveTextContent("0");
+    await user.click(screen.getByTestId("verdict-reason-sub-01_01/run/1"));
+    await user.click(await screen.findByText("Motion"));
+
+    expect(screen.getByTestId("pending-qc-fails")).toHaveTextContent("0");
+    expect(screen.queryByTestId("qc-unit-sub-01_01/run/1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("qc-filter-count-neutral")).toHaveTextContent("1");
+    expect(screen.getByTestId("qc-filter-count-fail")).toHaveTextContent("1");
+    await user.click(screen.getByTestId("qc-filter-option-fail"));
+    expect(screen.getByTestId("verdict-reason-sub-01_01/run/1")).toHaveValue("Motion");
+  });
+
+  it("allows cancelling a Fail draft in the Pass filter", async () => {
+    const user = userEvent.setup();
+    mockAvailableSubjects = [subject1];
+    mockVerdicts = { "sub-01_01": { status: "pass", setAt: 1 } };
+    editReply.document.uiState.manifest.verdicts = { [reviewer1.id]: mockVerdicts };
+    renderTable();
+    await user.click(screen.getByTestId("qc-filter-option-pass"));
+    await user.click(within(screen.getByTestId("verdict-control-sub-01_01")).getByText("Fail"));
+    expect(screen.getByTestId("verdict-reason-sub-01_01")).toBeInTheDocument();
+    expect(screen.getByTestId("qc-filter-count-pass")).toHaveTextContent("1");
+    expect(screen.getByTestId("qc-filter-count-fail")).toHaveTextContent("0");
+
+    await user.click(within(screen.getByTestId("verdict-control-sub-01_01")).getByText("Pass"));
+    expect(screen.getByTestId("pending-qc-fails")).toHaveTextContent("0");
+    expect(screen.queryByTestId("verdict-reason-sub-01_01")).not.toBeInTheDocument();
+    expect(screen.getByTestId("qc-unit-sub-01_01")).toBeInTheDocument();
+  });
+
+  it("searches bare and BIDS subject labels with leading zeros and group names", () => {
+    mockAvailableSubjects = [
+      { ...subject1, subject: "20139", subjectSession: "sub-20139_01" },
+      { ...subject2, subject: "02" },
+    ];
+    mockMetadataGroups = [group2];
+    mockSubjectRows = [subjectRow2];
+    renderTable();
+    const search = screen.getByTestId("qc-search");
+    for (const value of ["20139", "SUB-20139"]) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByTestId("qc-unit-sub-20139_01")).toBeInTheDocument();
+      expect(screen.queryByTestId("qc-unit-sub-02_01")).not.toBeInTheDocument();
+    }
+    for (const value of ["sub-02", "eNCoDing"]) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByTestId("qc-unit-sub-02_01")).toBeInTheDocument();
+      expect(screen.queryByTestId("qc-unit-sub-20139_01")).not.toBeInTheDocument();
+    }
   });
 
   // 12.12 — Mark all complete→Pass skips No Info
