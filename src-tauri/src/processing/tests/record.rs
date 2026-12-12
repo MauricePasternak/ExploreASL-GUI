@@ -566,6 +566,27 @@ fn record_validation_rejects_foreign_version_corruption_and_logical_target_escap
     }
 }
 #[test]
+fn asl_reservation_rejects_colliding_acquisitions_before_creating_a_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    project(root);
+    let perf = root.join("sub-01/perf");
+    fs::create_dir_all(&perf).unwrap();
+    for acquisition in ["singlePLD", "multiPLD"] {
+        fs::write(
+            perf.join(format!("sub-01_acq-{acquisition}_asl.nii.gz")),
+            b"",
+        )
+        .unwrap();
+    }
+    let mut input = request(root);
+    input.selected_modules = vec!["asl".into()];
+    let error = admit(root, input).unwrap_err();
+    assert!(error.to_string().contains("same run"), "{error}");
+    assert!(records(root).unwrap().is_empty());
+}
+
+#[test]
 fn native_inventory_filters_missing_modalities_and_normalizes_asl_targets() {
     let mut request = request(Path::new("unused"));
     request.selected_modules = vec!["structural".into(), "asl".into()];

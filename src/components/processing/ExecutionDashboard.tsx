@@ -71,37 +71,18 @@ function StepTimeline({
     module,
     steps.filter((step) => step.status === "complete").map((step) => step.name),
   );
-  const running = steps.some((step) => step.status === "running");
   const timeline: StepStatus[] =
     status === "complete"
       ? steps.length
         ? steps
         : [{ name: "Completed", status: "complete" }]
-      : [
-          ...steps.map((step) =>
-            step.status === "running" && remaining.length ? { ...step, name: remaining[0] } : step,
-          ),
-          ...remaining.slice(running && remaining.length ? 1 : 0).map((name): StepStatus => ({
-            name,
-            status: "pending",
-          })),
-        ];
+      : [...steps, ...remaining.map((name): StepStatus => ({ name, status: "pending" }))];
   return (
     <div className="processing-timeline" data-testid="step-timeline">
       {timeline.map((step, i) => (
         <Tooltip
           key={`${step.name}-${i}`}
-          label={
-            step.status === "running" && step.name !== "Processing..." ? (
-              <span data-testid="step-running-description">
-                {processingStepLabel(step.name)}
-                <br />
-                Processing this module
-              </span>
-            ) : (
-              processingStepLabel(step.name)
-            )
-          }
+          label={processingStepLabel(step.name)}
           events={{ hover: true, focus: true, touch: true }}
         >
           <span
@@ -466,7 +447,7 @@ function SubjectModuleSection({
           status: overallStatus,
           locked: overallLocked,
           completedRunsCount,
-        } = getSubjectOverallStatus(statusIndex, subject.subjectSession, module);
+        } = getSubjectOverallStatus(statusIndex, subject.subjectSession, module, runs);
 
         const singleRun = module === "asl" && runs.length === 1 ? runs[0] : undefined;
         const steps = getStepsForSubject(statusIndex, subject.subjectSession, module, singleRun);

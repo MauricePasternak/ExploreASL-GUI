@@ -4,6 +4,7 @@ import {
   collectAslRuns,
   getEntriesFor,
   getEntryFor,
+  summarizeAslRuns,
   type SubjectStatusIndex,
 } from "./subjectStatusIndex";
 
@@ -116,6 +117,7 @@ export function getSubjectOverallStatus(
   index: SubjectStatusIndex,
   subjectSession: string,
   module: ModuleName,
+  expectedRuns?: string[],
 ): {
   status: SubjectModuleStatus["status"];
   locked: boolean;
@@ -127,6 +129,10 @@ export function getSubjectOverallStatus(
   }
 
   const locked = subjectStatuses.some((s) => s.locked);
+  if (module === "asl") {
+    return { locked, ...summarizeAslRuns(subjectStatuses, expectedRuns) };
+  }
+
   const completedRunsCount = subjectStatuses.filter((s) => s.status === "complete").length;
 
   let status: SubjectModuleStatus["status"] = "pending";
@@ -161,7 +167,7 @@ export function calcModuleProgress(
   });
 
   const complete = eligible.filter((s) => {
-    const { status } = getSubjectOverallStatus(index, s.subjectSession, module);
+    const { status } = getSubjectOverallStatus(index, s.subjectSession, module, s.aslRuns);
     return status === "complete";
   }).length;
 

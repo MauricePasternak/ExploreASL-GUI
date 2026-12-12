@@ -925,6 +925,15 @@ pub(crate) fn expected_targets(
                 });
             }
             if module == "asl" && subject.has_asl {
+                // The inventory deduplicates normalized run IDs. Recheck the actual images
+                // at reservation and preparation so a late collision cannot drop a target.
+                let images = subject.source_files.iter().filter(|f| f.asl_run.is_some());
+                if images.count() > subject.asl_runs.len() {
+                    bail!(
+                        "Multiple ASL images in {} map to the same run. Use distinct numeric BIDS run labels.",
+                        subject.subject_session
+                    );
+                }
                 for run in &subject.asl_runs {
                     targets.push(ExpectedTarget {
                         module: module.clone(),

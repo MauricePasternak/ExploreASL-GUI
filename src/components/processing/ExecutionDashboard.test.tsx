@@ -149,18 +149,22 @@ describe("ExecutionDashboard component", () => {
     expect(timelines.length).toBeGreaterThan(0);
   });
 
-  it("renders running badge for locked subjects", () => {
+  it("shows module activity without guessing that optional lesion filling is running", () => {
     mockSubjectStatuses = [
       {
         subjectSession: "sub-001_01",
         module: "structural",
         status: "incomplete",
-        completedSteps: ["060_Segment_T1w"],
+        completedSteps: ["040_LST_Segment_FLAIR_WMH"],
         locked: true,
       },
     ];
     renderDashboard();
     expect(screen.getAllByText("Running").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Processing this module: running")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Fill in white matter lesions.*: running/),
+    ).not.toBeInTheDocument();
   });
 
   it("renders Done badge for complete subjects", () => {
@@ -309,6 +313,34 @@ describe("ExecutionDashboard component", () => {
     const rows = within(section).getAllByTestId("subject-row");
     expect(rows).toHaveLength(2);
     expect(within(section).getAllByTestId("step-pending")).toHaveLength(20);
+  });
+
+  it("does not mark a session Done while an attached ASL target has no status", () => {
+    const subjectSession = "sub-001_01";
+    mockSnapshot = processingSnapshot({
+      runId: "run-1",
+      lifecycle: "running",
+      selectedModules: ["asl"],
+      selectedSubjectSessions: [subjectSession],
+      expectedTargets: [
+        { module: "asl", subjectSession, run: "01", complete: true },
+        { module: "asl", subjectSession, run: "02", complete: false },
+      ],
+    });
+    mockSubjectStatuses = [
+      {
+        module: "asl",
+        subjectSession,
+        run: "1",
+        status: "complete",
+        completedSteps: [],
+        locked: false,
+      },
+    ];
+    renderDashboard();
+    expect(screen.getByTestId("module-header")).toHaveTextContent("0 / 1 complete");
+    expect(screen.getByTestId("subject-row")).not.toHaveTextContent("Done");
+    expect(screen.getByTestId("runs-summary-text")).toHaveTextContent("1 of 2 runs complete");
   });
 
   it("renders collapsible nested rows for ASL subjects with multiple runs", async () => {

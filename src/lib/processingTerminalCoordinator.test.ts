@@ -89,18 +89,30 @@ describe("processing terminal persistence", () => {
   it.each(["save", "acknowledgement"])(
     "retains terminal authority and retries after %s failure",
     async (stage) => {
-      const terminal = processingTerminal();
+      const terminal = processingTerminal({
+        lifecycle: "failed",
+        terminalResult: "failed",
+        error: { code: "workerFailed", message: "Worker failure" },
+        logicalExits: [{ workerId: "worker-1", exitCode: 1 }],
+      });
       useProcessingStore.getState().bindRunSnapshot(terminal);
-      vi.mocked(invoke).mockRejectedValueOnce(new Error(`${stage} failed`));
+      vi.mocked(invoke).mockRejectedValueOnce(new Error(`${stage} failed: /private/journal`));
       await expect(reconcileProcessingTerminal()).rejects.toThrow();
       expect(useProcessingStore.getState()).toMatchObject({
         terminalRunId: terminal.runId,
         availableAction: "acknowledge",
-        processingPhase: "completed",
+        processingPhase: "failed",
       });
-      expect(useProcessingStore.getState().processingError).toContain(stage);
+      expect(useProcessingStore.getState().processingError).toContain("Could not save or confirm");
+      expect(useProcessingStore.getState().processingError).not.toContain("/private/journal");
       await reconcileProcessingTerminal();
-      expect(useProcessingStore.getState().terminalRunId).toBeNull();
+      expect(useProcessingStore.getState()).toMatchObject({
+        processingPhase: "failed",
+        terminalRunId: null,
+        availableAction: "none",
+        processingError: null,
+        snapshot: terminal,
+      });
     },
   );
   it("drops overlapping replay cache updates after project replacement", async () => {

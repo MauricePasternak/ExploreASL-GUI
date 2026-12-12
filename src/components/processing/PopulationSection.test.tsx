@@ -153,9 +153,39 @@ describe("PopulationSection", () => {
 
     renderSection();
     expect(screen.getByTestId("population-eligibility")).toHaveTextContent(
-      "2 of 5 sessions ready (Structural and ASL complete)",
+      "2 of 5 sessions ready for population analysis",
     );
   });
+
+  it.each(["complete", "outdated"] as const)(
+    "keeps a session eligible with one %s and one incomplete ASL run",
+    (status) => {
+      const subjectSession = "sub-01_01";
+      const base = { subjectSession, completedSteps: [], locked: false };
+      useProcessingStore.setState({
+        availableSubjects: [
+          {
+            subjectSession,
+            subject: "01",
+            session: "01",
+            hasStructural: true,
+            hasASL: true,
+            aslRuns: ["1", "2"],
+          },
+        ],
+        subjectStatuses: [
+          { ...base, module: "structural", status: "complete" },
+          { ...base, module: "asl", run: "1", status },
+          { ...base, module: "asl", run: "2", status: "incomplete" },
+        ],
+      });
+      renderSection();
+      expect(screen.getByTestId("population-checkbox")).toBeEnabled();
+      expect(screen.getByTestId("population-eligibility-rule")).toHaveTextContent(
+        "at least one ASL run is complete or outdated",
+      );
+    },
+  );
 
   it("disables checkbox when structural is selected", () => {
     mockConfig = {

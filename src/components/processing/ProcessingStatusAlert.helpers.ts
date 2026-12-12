@@ -110,14 +110,39 @@ export function getProcessingPreflight(
     }
 
     if (configModules?.includes("asl") && configSubjects?.length) {
-      const subjectsLackingASL = configSubjects.filter((subjSession) => {
-        const found = subjectsBySession.get(subjSession);
-        return found ? found.hasASL === false : false;
-      });
+      const subjectsLackingASL: string[] = [];
+      const collisions = new Set<string>();
+      let multiPldExample: string | undefined;
+      for (const session of configSubjects) {
+        const subject = subjectsBySession.get(session);
+        if (!subject) continue;
+        if (subject.hasASL === false) subjectsLackingASL.push(session);
+        // aslRuns is deduplicated; sourceFiles retains each normalized image-to-run mapping.
+        const runs = new Set<string>();
+        for (const file of subject.sourceFiles ?? []) {
+          const run = file.aslRun;
+          if (run == null) continue;
+          if (file.multiPld) multiPldExample ??= file.relativeFilename;
+          if (runs.has(run)) collisions.add(`${session} (ASL_${run})`);
+          runs.add(run);
+        }
+      }
 
       if (subjectsLackingASL.length > 0) {
         errors.push(
           `Cannot run ASL module because some selected subjects lack ASL data: ${subjectsLackingASL.join(", ")}`,
+        );
+      }
+      if (collisions.size) {
+        const examples = [...collisions].slice(0, 5).join(", ");
+        const more = collisions.size > 5 ? ` (+${collisions.size - 5} more)` : "";
+        errors.push(
+          `Multiple ASL images map to the same run: ${examples}${more}. Use distinct numeric BIDS run labels (e.g. run-1 and run-2) or deselect the affected sessions.`,
+        );
+      }
+      if (multiPldExample && dataPar?.bUseExternalQuantification === false) {
+        warnings.push(
+          `Multi-PLD ASL detected in ${multiPldExample}. ExploreASL v2.0.0_BETA cannot quantify multi-PLD data internally. Review “Use external quantification” in Parameters before starting.`,
         );
       }
     }

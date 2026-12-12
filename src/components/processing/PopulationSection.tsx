@@ -156,7 +156,7 @@ export default function PopulationSection({
       );
     }
     if (!hasEligible) {
-      parts.push("At least one subject/session must have both Structural and ASL complete.");
+      parts.push("Population analysis requires at least one eligible session.");
     }
     return parts.join(" ");
   }, [subjectModuleSelected, hasEligible]);
@@ -217,7 +217,11 @@ export default function PopulationSection({
             <Text size="sm" data-testid="population-eligibility">
               {checking
                 ? "Eligibility unverified"
-                : `${eligibleCount} of ${totalCount} sessions ready (Structural and ASL complete)`}
+                : `${eligibleCount} of ${totalCount} sessions ready for population analysis`}
+            </Text>
+            <Text size="xs" c="dimmed" data-testid="population-eligibility-rule">
+              A session is eligible if Structural is complete and at least one ASL run is complete
+              or outdated.
             </Text>
           </Stack>
 

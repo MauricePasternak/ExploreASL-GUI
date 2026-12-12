@@ -294,7 +294,18 @@ describe("processing store", () => {
         },
         error,
       );
-      if (stage.startsWith("listener")) expect(runProcessingPipeline).toHaveBeenCalledOnce();
+      if (stage.startsWith("listener")) {
+        expect(runProcessingPipeline).toHaveBeenCalledOnce();
+        useProcessingStore
+          .getState()
+          .reconcileRunSnapshot(processingSnapshot({ lifecycle: "running", revision: 2 }));
+        expect(useProcessingStore.getState().processingError).toContain("Live processing updates");
+      } else {
+        expect(useProcessingStore.getState().processingError).toContain(
+          stage === "reservation" ? "Could not start" : "Could not confirm",
+        );
+      }
+      expect(useProcessingStore.getState().processingError).not.toContain(error.message);
     },
   );
   it("logs rejected discovery without changing its error", async () => {
@@ -322,7 +333,7 @@ describe("processing store", () => {
     expect(runProcessingPipeline).not.toHaveBeenCalled();
     expect(useProcessingStore.getState()).toMatchObject({
       actionPending: false,
-      processingError: "Disk full",
+      processingError: null, // Project save owns this error.
     });
     expect(console.error).not.toHaveBeenCalled();
   });

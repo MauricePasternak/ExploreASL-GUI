@@ -34,7 +34,7 @@ The processing route SHALL be `/project/:id/processing`. Access SHALL use `canAc
 
 ### Requirement: Subject Selection DataTable
 
-Processing SHALL provide selectable and filterable subject/session rows with module-status-driven log badges, keeping per-file modal error flags separate from table badge classification.
+Processing SHALL provide selectable and filterable subject/session rows with module status and log error badges.
 
 #### Scenario: Subject selection displays module status and log actions
 
@@ -43,14 +43,19 @@ Processing SHALL provide selectable and filterable subject/session rows with mod
 
 The processing page SHALL display a Mantine DataTable with checkboxes for subject/session selection. Columns SHALL include: checkbox, subject, session, Structural status icon, Structural Logs/Errors, ASL status icon, ASL Logs/Errors. Above the table, filter chips SHALL allow filtering by status: All, Pending, Incomplete, Complete. "Select all" and "Deselect all" buttons SHALL be provided.
 
-The Structural and ASL Logs/Errors columns SHALL use module display status, not log `hasError`, to render as follows:
+The Structural and ASL Logs/Errors columns SHALL use module display status and discovered log flags as follows:
 
 - **Module skipped**: empty cell (no content)
-- **Module incomplete, with or without a log file**: red `Badge` with text "View Errors", clickable to open LogViewerModal
-- **Module pending, complete or outdated, with a log file**: teal `Badge` with text "View Logs", clickable to open LogViewerModal, even when a log reports `hasError: true`
+- **Module incomplete, with or without a log file, or any flagged log on an available module**: red `Badge` with text "View Errors", clickable to open LogViewerModal
+- **Module pending, complete or outdated, with logs and none flagged**: teal `Badge` with text "View Logs", clickable to open LogViewerModal
 - **Module pending, complete or outdated, without a log file**: grey text "No Logs"
 
-Within the subject log modal, per-file error markers SHALL use `hasError || moduleIncomplete`; this SHALL NOT change the table badge rule.
+Per-file error markers SHALL use the file's own `hasError` or its matching module/run's incomplete status. An incomplete ASL run SHALL NOT mark another run's clean log as erroneous.
+
+#### Scenario: Partial ASL completion
+
+- **WHEN** one ASL run is complete but another expected run in the session is missing or incomplete
+- **THEN** the table and filters SHALL classify ASL as incomplete regardless of run ordering, and the live dashboard and footer SHALL NOT count the session as ASL complete
 
 #### Scenario: Status icons reflect lock file state
 
@@ -74,8 +79,8 @@ Within the subject log modal, per-file error markers SHALL use `hasError || modu
 
 #### Scenario: Completed Structural module with detected log errors
 
-- **WHEN** Structural display status is complete and a log file exists for subject "sub-001" session "01", even if it reports `hasError: true`
-- **THEN** the Structural Logs/Errors column for that row SHALL display a teal Badge labeled "View Logs"
+- **WHEN** Structural display status is complete and a log file for subject "sub-001" session "01" reports `hasError: true`
+- **THEN** the Structural Logs/Errors column for that row SHALL display a red Badge labeled "View Errors"
 
 #### Scenario: Non-incomplete module without a log file
 
@@ -148,11 +153,13 @@ Before Start, renderer preflight SHALL determine readiness using the following h
 5. If Population selected, worker count must be 1
 6. If ASL is selected, no selected discovered SubjectSession has `hasASL: false`; one such entry SHALL block the entire run, including selected Structural work
 7. Every scoped scalar switch has an accepted value; missing choices SHALL show actionable guidance to review and confirm proposed explicit choices in Parameters, without changing route access or filling defaults
+8. When ASL is selected, no two ASL images within a selected SubjectSession may map to the same normalized run. Collisions SHALL identify affected sessions and suggest distinct numeric BIDS run labels.
 
 **Soft warnings (can proceed):**
 
 - Configured worker count exceeds the number of explicitly selected SubjectSessions; the immutable renderer request SHALL cap workers to that selection count when it is nonzero
 - Non-Population lock entries have no matching discovered SubjectSession, as defined by Rawdata Sanity Check
+- A selected ASL image is flagged `multiPld` and external quantification is disabled. Identify an example and direct the user to Parameters without changing their choices.
 
 Missing `derivatives/ExploreASL/dataPar.json` SHALL NOT by itself produce a renderer warning or imply ExploreASL default-parameter behavior; native preparation SHALL install the reserved configuration.
 
@@ -187,6 +194,8 @@ Missing `derivatives/ExploreASL/dataPar.json` SHALL NOT by itself produce a rend
 
 ### Requirement: Execution Dashboard
 
+The timeline SHALL identify completed steps from their status files. When only a module lock is known, the running indicator SHALL describe module activity without guessing which optional step is executing.
+
 The attached active run SHALL display module-grouped progress and eligible subject/run timelines without standalone elapsed/current-step fields, retaining terminal results through existing status UI after the dashboard hides.
 
 #### Scenario: Native processing lifecycle updates the active dashboard
@@ -217,6 +226,19 @@ The active dashboard SHALL remain visible during `preparing`, `running`, `finali
 
 - **WHEN** a progress event belongs to an obsolete run ID
 - **THEN** no row, summary, phase, or terminal message SHALL change
+
+#### Scenario: Last run failed
+
+- **WHEN** the accepted native run fails and the active dashboard hides
+- **THEN** Processing SHALL keep a visible last-run failure notice through acknowledgement and route re-entry, independent of next-run readiness and module log availability
+- **AND** the notice SHALL identify the failed run's modules and start time, explain worker failure with a logical worker and exit code when available, or explain unverified results after successful worker exits, including affected module, subject/session and ASL run when available
+- **AND** it SHALL give actionable guidance without displaying raw diagnostics, paths or process internals, and SHALL NOT duplicate an open BIDS repair prompt
+
+#### Scenario: Reopening after failure
+
+- **WHEN** no native snapshot is available and `uiState.processing.currentPhase` is `failed`
+- **THEN** Processing SHALL show a historical failure notice with log guidance without claiming live activity or inferring details from the editable selection
+- **AND** a newer accepted run SHALL supersede that notice even before the saved phase changes
 
 ### Requirement: Start and Kill Controls
 

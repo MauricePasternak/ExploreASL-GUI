@@ -13,10 +13,50 @@ import SubjectSelection from "../components/processing/SubjectSelection";
 import "../components/processing/Processing.css";
 import { useProcessingSync } from "../hooks/useProcessingSync";
 import { isActiveRunPhase } from "../lib/runActivity";
+import type { ProcessingRunSnapshot } from "../schemas/processingSchemas";
 import { useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useGlobalStore } from "../stores/globalStore";
 import { useProcessingEnvironment } from "../hooks/useProcessingEnvironment";
+
+const moduleLabels = { asl: "ASL", structural: "Structural", population: "Population" };
+
+function failureDetail(snapshot: ProcessingRunSnapshot | null) {
+  const guidance = "Check the application log and any available module logs before retrying.";
+  if (!snapshot) return guidance;
+
+  // Native messages can contain filesystem paths and process diagnostics.
+  const code = snapshot.error?.code;
+  if (code === "bidsCompatibility")
+    return `The BIDS setup check failed before processing started. Review and confirm a BIDS setup repair before retrying processing. ${guidance}`;
+  if (code === "workerFailed" || code === "targetAudit") {
+    const exit = snapshot.logicalExits.find((worker) => worker.exitCode !== 0);
+    let reason = "Not all workers reported a successful exit.";
+    if (code === "targetAudit") {
+      reason =
+        "Workers exited with code 0, but completion could not be verified for all expected results.";
+    } else if (exit) {
+      const number = /^worker-(\d+)$/.exec(exit.workerId)?.[1];
+      reason = `${number ? `Worker ${number}` : "A worker"} exited with code ${exit.exitCode}.`;
+    }
+    const incomplete = snapshot.expectedTargets.filter((target) => !target.complete);
+    if (incomplete.length) {
+      const labels = incomplete.slice(0, 3).map(({ module, subjectSession, run }) => {
+        const session = subjectSession && /^sub-[\w-]+$/.test(subjectSession) ? subjectSession : "";
+        const runLabel = run && /^\d+$/.test(run) ? `run ${run}` : "";
+        return [session, moduleLabels[module], runLabel].filter(Boolean).join(" ");
+      });
+      if (incomplete.length > labels.length)
+        labels.push(`${incomplete.length - labels.length} more`);
+      reason += ` Unverified: ${labels.join(", ")}.`;
+    }
+    return `${reason} ${guidance}`;
+  }
+  if (snapshot.executionCommitted) {
+    return `The prepared configuration remains in place. Previous completion status was not restored. ${guidance}`;
+  }
+  return `Processing could not start. Check the execution profile and project folder access. ${guidance}`;
+}
 
 export default function ProcessingPage() {
   const generation = useProjectStore((s) => s.project?.activationGeneration);
@@ -30,12 +70,17 @@ function ProcessingPageContent() {
   const { systemCores } = useProcessingEnvironment();
   const processingPhase = useProcessingStore((s) => s.processingPhase);
   const snapshot = useProcessingStore((s) => s.snapshot);
+  const processingError = useProcessingStore((s) => s.processingError);
+  const repairingBids = useProcessingStore((s) => s.bidsCompatibilityError !== null);
   const activeRunId = useProcessingStore((s) => s.activeRunId);
   const previewSubjects = useProcessingStore((s) => s.availableSubjects);
   const reservedRun = snapshot?.runId === activeRunId ? snapshot : null;
   const isPreparing = processingPhase === "preparing";
   const hasActiveRun = isActiveRunPhase(processingPhase);
   const showConfig = !hasActiveRun;
+  const lastRunFailed = snapshot
+    ? snapshot.lifecycle === "failed" && !repairingBids
+    : processingPhase === "idle" && project?.uiState.processing?.currentPhase === "failed";
 
   const preflightResult = getProcessingPreflight(
     discovery.subjects ?? [],
@@ -104,6 +149,24 @@ function ProcessingPageContent() {
         }
       />
 
+      {lastRunFailed && (
+        <Alert color="red" title="Last processing run failed" data-testid="processing-failure">
+          {snapshot && (
+            <Text size="sm" fw={600} data-testid="processing-failed-run">
+              {snapshot.selectedModules.map((module) => moduleLabels[module]).join(" + ")}
+              {" · Started "}
+              {new Date(snapshot.startTime).toLocaleString()}
+            </Text>
+          )}
+          {failureDetail(snapshot)}
+        </Alert>
+      )}
+      {processingError && (
+        <Alert color="red" data-testid="processing-error">
+          {processingError}
+        </Alert>
+      )}
+
       <div className="processing-workspace" data-testid="processing-workspace">
         <Paper
           withBorder
@@ -129,15 +192,7 @@ function ProcessingPageContent() {
             {hasActiveRun && reservedRun && (
               <Stack gap="xs" data-testid="processing-reserved-request">
                 <Text size="sm" data-testid="processing-reserved-modules">
-                  {reservedRun.selectedModules
-                    .map((module) =>
-                      module === "asl"
-                        ? "ASL"
-                        : module === "structural"
-                          ? "Structural"
-                          : "Population",
-                    )
-                    .join(" + ")}
+                  {reservedRun.selectedModules.map((module) => moduleLabels[module]).join(" + ")}
                   {" · "}
                   {reservedRun.selectedModules.includes("population")
                     ? "Study-level"

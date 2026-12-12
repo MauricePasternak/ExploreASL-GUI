@@ -49,6 +49,7 @@ export interface ProcessingState {
   attachmentGeneration: number | null;
   availableAction: ProcessingAvailableAction;
   actionPending: boolean;
+  /** User-facing operation guidance only. Run outcomes stay on the accepted snapshot. */
   processingError: string | null;
   bidsCompatibilityError: string | null;
   profileError: string | null;
@@ -93,6 +94,8 @@ function createInitialProcessingState() {
 
 let processingListeners: { runId: string; generation: number; cleanup: () => void } | null = null;
 let attachment: { generation: number; runId: string; promise: Promise<void> } | null = null;
+const listenerError =
+  "Live processing updates are unavailable. Processing may still be running. Check the application log for progress.";
 export function clearProcessingListeners(runId?: string) {
   if (!processingListeners || (runId && processingListeners.runId !== runId)) return;
   processingListeners.cleanup();
@@ -157,6 +160,8 @@ async function attachProcessingListeners(runId: string): Promise<void> {
       snapshot = await attachRun(runId);
     } catch (error) {
       console.error("[processing] Listener attachment failed", context, error);
+      if (isCurrentProjectLease(lease) && useProcessingStore.getState().activeRunId === runId)
+        useProcessingStore.setState({ processingError: listenerError });
       throw error;
     }
     await projectProcessingSnapshot(snapshot, lease);
@@ -214,10 +219,12 @@ export const useProcessingStore = create<ProcessingState>((set) => {
       processingPhase: snapshot.lifecycle,
       availableAction: snapshot.availableAction,
       preparingMessage: snapshot.lifecycle === "preparing" ? "Preparing processing..." : null,
-      processingError: snapshot.error?.message ?? null,
-      ...(snapshot.error?.code === "bidsCompatibility"
-        ? { bidsCompatibilityError: snapshot.error.message }
-        : {}),
+      processingError:
+        active && sameRun && state.processingError === listenerError ? listenerError : null,
+      bidsCompatibilityError:
+        snapshot.error?.code === "bidsCompatibility"
+          ? "The project’s BIDS setup could not be verified."
+          : null,
       ...(snapshot.expectedTargets.length > 0 || snapshot.executionCommitted
         ? {
             // Population preparation leaves subject-module statuses untouched.
@@ -296,7 +303,7 @@ export const useProcessingStore = create<ProcessingState>((set) => {
           projectGeneration: lease?.generation,
         };
         console.info("[processing] Start requested", { ...context });
-        set({ actionPending: true });
+        set({ actionPending: true, processingError: null });
         try {
           await useProjectStore.getState().flushEdits();
           if (lease && !isCurrentProjectLease(lease)) return;
@@ -370,7 +377,7 @@ export const useProcessingStore = create<ProcessingState>((set) => {
               : config.workers,
             rerunBids2legacy: config.rerunBids2Legacy ?? false,
           });
-          set({ profileError: null, processingError: null });
+          set({ profileError: null });
           context.operation = "save_project";
           await useProjectStore.getState().saveProject();
           if (!isCurrentProjectLease(lease)) return;
@@ -386,29 +393,32 @@ export const useProcessingStore = create<ProcessingState>((set) => {
           console.info("[processing] Run reserved", { ...context });
           useProcessingStore.getState().bindRunSnapshot(snapshot);
           if (useProcessingStore.getState().snapshot?.runId !== snapshot.runId) return;
-          const listening = attachProcessingListeners(snapshot.runId).catch((error) => {
-            if (
-              isCurrentProjectLease(lease) &&
-              useProcessingStore.getState().activeRunId === snapshot.runId
-            )
-              set({ processingError: `Processing listener attachment failed: ${String(error)}` });
-          });
+          void attachProcessingListeners(snapshot.runId).catch(() => undefined);
           set({ actionPending: false });
           context.operation = "run_pipeline";
           const launched = await runProcessingPipeline(snapshot.runId);
           context.operation = "project_processing_snapshot";
           await projectProcessingSnapshot(launched, lease);
-          void listening;
         } catch (error) {
           // Persistence/projection failures already have projectRequest diagnostics.
           if (
             !["flush_edits", "save_project", "project_processing_snapshot"].includes(
               context.operation,
             )
-          )
+          ) {
             console.error("[processing] Start request failed", context, error);
-          if (isCurrentProjectLease(lease))
-            set({ processingError: error instanceof Error ? error.message : String(error) });
+            const current = useProcessingStore.getState();
+            if (
+              isCurrentProjectLease(lease) &&
+              current.activeRunId === context.runId &&
+              !current.terminalRunId
+            )
+              set({
+                processingError: context.runId
+                  ? "Could not confirm that processing started. Check the application log for the run status."
+                  : "Could not start processing. Review the selection, execution profile and application log before retrying.",
+              });
+          }
           throw error;
         } finally {
           if (isCurrentProjectLease(lease)) set({ actionPending: false });
@@ -444,13 +454,14 @@ export const useProcessingStore = create<ProcessingState>((set) => {
           context.operation = "project_processing_snapshot";
           await projectProcessingSnapshot(snapshot, lease);
         } catch (error) {
-          if (context.operation !== "project_processing_snapshot")
+          if (context.operation !== "project_processing_snapshot") {
             console.error("[processing] Stop request failed", context, error);
-          if (
-            isCurrentProjectLease(lease) &&
-            useProcessingStore.getState().snapshot?.runId === runId
-          )
-            set({ processingError: String(error) });
+            if (isCurrentProjectLease(lease) && useProcessingStore.getState().activeRunId === runId)
+              set({
+                processingError:
+                  "Could not finish stopping processing. Check the application log and try again.",
+              });
+          }
           throw error;
         } finally {
           if (
@@ -500,13 +511,14 @@ export const useProcessingStore = create<ProcessingState>((set) => {
           context.operation = "project_processing_snapshot";
           await projectProcessingSnapshot(confirmed, lease);
         } catch (error) {
-          if (context.operation !== "project_processing_snapshot")
+          if (context.operation !== "project_processing_snapshot") {
             console.error("[processing] External-stop confirmation failed", context, error);
-          if (
-            isCurrentProjectLease(lease) &&
-            useProcessingStore.getState().snapshot?.runId === snapshot.runId
-          )
-            set({ processingError: error instanceof Error ? error.message : String(error) });
+            if (isCurrentProjectLease(lease) && useProcessingStore.getState().snapshot === snapshot)
+              set({
+                processingError:
+                  "Could not confirm that processing stopped. Check the application log and try again.",
+              });
+          }
           throw error;
         } finally {
           if (

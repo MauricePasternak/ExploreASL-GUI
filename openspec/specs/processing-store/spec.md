@@ -45,6 +45,14 @@ The processing store SHALL project native `preparing`, `running`, `finalizing`, 
 
 - **WHEN** native worker/target evidence publishes Failed for the attached run
 - **THEN** the store SHALL render failed without frontend lock-status finalization
+- **AND** acknowledgement SHALL release terminal ownership while retaining the accepted snapshot for presentation until another run is bound or project state resets
+- **AND** after reopening, a saved failed phase SHALL be historical presentation only and SHALL NOT create runtime identity, actions or admission gates
+
+#### Scenario: Processing operation errors
+
+- **WHEN** a start request, listener attachment or terminal reconciliation fails
+- **THEN** the store SHALL expose safe, actionable feedback without duplicating errors already handled by project or configuration controls or replacing the accepted run outcome
+- **AND** listener failure SHALL NOT gate native launch, and successful reconciliation SHALL clear the reconciliation error independently of any failed run result
 
 #### Scenario: Phase transition on user kill
 

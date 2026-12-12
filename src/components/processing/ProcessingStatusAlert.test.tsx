@@ -262,6 +262,69 @@ describe("ProcessingStatusAlert", () => {
     });
   });
 
+  describe("ASL input preflight", () => {
+    const single = { relativeFilename: "sub-01_acq-singlePLD_asl.nii.gz", aslRun: "1" };
+    const multi = {
+      relativeFilename: "sub-01_acq-multiPLD_asl.nii.gz",
+      aslRun: "1",
+      multiPld: true,
+    };
+    const subject = {
+      subject: "01",
+      session: "1",
+      subjectSession: "sub-01_1",
+      hasASL: true,
+      hasStructural: true,
+      aslRuns: ["1"],
+      sourceFiles: [single, multi],
+    };
+    beforeEach(() => {
+      mockConfig = {
+        subjects: [subject.subjectSession],
+        modules: ["structural", "asl"],
+        selectedProfileId: validProfile.id,
+        workers: 1,
+      };
+    });
+
+    it("blocks colliding acquisitions even though discovery reports only one run", () => {
+      const result = getProcessingPreflight([subject], [], 8);
+      expect(result?.ready).toBe(false);
+      expect(result?.errors).toEqual([
+        expect.stringMatching(/sub-01_1 \(ASL_1\).*run-1 and run-2/),
+      ]);
+      expect(result?.warnings).toEqual([expect.stringContaining("Multi-PLD")]);
+    });
+
+    it("warns without blocking distinct ASL runs when external quantification is off", () => {
+      const separate = {
+        ...subject,
+        aslRuns: ["1", "2"],
+        sourceFiles: [
+          single,
+          { ...multi, aslRun: "2" },
+          { relativeFilename: "sub-01_T1w.nii", aslRun: null },
+          { relativeFilename: "sub-01_m0scan.nii", aslRun: null },
+        ],
+      };
+      const result = getProcessingPreflight([separate], [], 8);
+      expect(result).toMatchObject({ ready: true, state: "warning" });
+      expect(result?.warnings).toEqual([
+        expect.stringMatching(/Multi-PLD.*external quantification/),
+      ]);
+      mockDataPar.bUseExternalQuantification = true;
+      expect(getProcessingPreflight([separate], [], 8)?.state).toBe("ready");
+    });
+
+    it("ignores unselected sessions and non-ASL selections", () => {
+      const selected = { ...subject, sourceFiles: [single] };
+      const other = { ...subject, subject: "02", subjectSession: "sub-02_1" };
+      expect(getProcessingPreflight([selected, other], [], 8)?.state).toBe("ready");
+      mockConfig = { ...mockConfig, modules: ["structural"] };
+      expect(getProcessingPreflight([subject], [], 8)?.state).toBe("ready");
+    });
+  });
+
   describe("warning state", () => {
     it("shows yellow warning when workers > subjects", async () => {
       mockConfig = {

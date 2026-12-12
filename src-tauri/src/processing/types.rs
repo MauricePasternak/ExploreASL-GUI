@@ -257,6 +257,8 @@ pub struct SubjectInfo {
 pub struct SourceImage {
     pub relative_filename: String,
     pub asl_run: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_pld: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, specta::Type)]

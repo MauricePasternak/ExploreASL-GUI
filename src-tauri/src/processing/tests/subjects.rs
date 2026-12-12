@@ -63,6 +63,61 @@ fn list_subjects_bids_direct_scans_project_root() {
 }
 
 #[test]
+fn list_subjects_keeps_colliding_acquisitions_and_checks_each_ipc_sidecar() {
+    let temp = tempfile::tempdir().unwrap();
+    let perf = temp.path().join("sub-01/perf");
+    fs::create_dir_all(&perf).unwrap();
+    for (acq, ext, json) in [
+        (
+            "multiPLD",
+            "nii.gz",
+            r#"{"PostLabelingDelay":[0.25,0.25,0.5]}"#,
+        ),
+        ("singlePLD", "nii.gz", r#"{"PostLabelingDelay":1.8}"#),
+        ("other_run-2", "nii", r#"{"PostLabelingDelay":[1,2]}"#),
+        (
+            "repeat_run-3",
+            "nii",
+            r#"{"PostLabelingDelay":[0,1.8,1.8]}"#,
+        ),
+        ("broken_run-4", "nii", "{"),
+    ] {
+        let stem = format!("sub-01_acq-{acq}_asl");
+        fs::write(perf.join(format!("{stem}.{ext}")), b"fake").unwrap();
+        fs::write(perf.join(format!("{stem}.json")), json).unwrap();
+    }
+    let root = temp.path().display().to_string();
+    let subjects = block_on(list_subjects(root.clone(), Some("bids".into()))).unwrap();
+    let subject = &subjects[0];
+    assert_eq!(subject.asl_runs, ["1", "2", "3", "4"]);
+    assert_eq!(
+        subject
+            .source_files
+            .iter()
+            .filter(|f| f.asl_run.as_deref() == Some("1"))
+            .count(),
+        2
+    );
+    let files = serde_json::to_value(&subject.source_files).unwrap();
+    let flagged: Vec<_> = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["multiPld"] == true)
+        .map(|f| f["relativeFilename"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        flagged,
+        [
+            "sub-01/perf/sub-01_acq-multiPLD_asl.nii.gz",
+            "sub-01/perf/sub-01_acq-other_run-2_asl.nii",
+        ]
+    );
+    let inventory = list_subjects_impl(root, Some("bids".into())).unwrap();
+    assert!(inventory[0].source_files.iter().all(|file| !file.multi_pld));
+}
+
+#[test]
 fn list_subjects_returns_empty_when_rawdata_missing() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

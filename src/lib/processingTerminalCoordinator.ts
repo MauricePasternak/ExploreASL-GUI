@@ -61,7 +61,8 @@ export function reconcileProcessingTerminal(lease = captureProjectLease()): Prom
     } catch (error) {
       if (ownsTerminal(snapshot, lease))
         useProcessingStore.setState({
-          processingError: `Failed processing terminal reconciliation: ${error instanceof Error ? error.message : String(error)}`,
+          processingError:
+            "Could not save or confirm the processing result. Check project folder permissions and free space, then reopen the project to retry.",
         });
       throw error;
     }

@@ -25,7 +25,11 @@ import LogViewerModal from "./LogViewerModal";
 import ReportViewerModal from "./ReportViewerModal";
 import { useSubjectViewers, type SubjectViewerInventory } from "./useSubjectViewers";
 import type { ModuleDisplayStatus } from "./SubjectSelection.helpers";
-import { resolveLogBadge, resolveModuleDisplay } from "./SubjectSelection.helpers";
+import {
+  resolveLogBadge,
+  resolveModuleDisplay,
+  subjectLogErrorMap,
+} from "./SubjectSelection.helpers";
 import { indexSubjectStatuses } from "./subjectStatusIndex";
 
 type FilterValue = "all" | "pending" | "incomplete" | "complete";
@@ -459,18 +463,8 @@ export default function SubjectSelection({
       modalModule === "structural"
         ? structuralLogInfo.get(modalSubjectSession)
         : aslLogInfo.get(modalSubjectSession);
-    const row = rowsRef.current.find((r) => r.subjectSession === modalSubjectSession);
-    const moduleIncomplete =
-      modalModule === "structural"
-        ? row?._structuralStatus === "incomplete"
-        : row?._aslStatus === "incomplete";
-    if (!files) return {};
-    const map: Record<string, boolean> = {};
-    for (const f of files) {
-      map[f.filename] = f.hasError || !!moduleIncomplete;
-    }
-    return map;
-  }, [modalModule, modalSubjectSession, structuralLogInfo, aslLogInfo]);
+    return subjectLogErrorMap(files ?? [], statusIndex);
+  }, [modalModule, modalSubjectSession, structuralLogInfo, aslLogInfo, statusIndex]);
 
   const statusCounts = useMemo(() => {
     const counts = { all: rows.length, pending: 0, incomplete: 0, complete: 0 };

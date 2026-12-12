@@ -42,7 +42,7 @@ Population selection SHALL require independent module execution and at least one
 - **WHEN** the Population checkbox evaluates available statuses and selected modules
 - **THEN** disabled state, effective predicate, and explanatory tooltips SHALL follow these rules:
 
-The Population Analysis section SHALL contain a checkbox labeled "Enable population analysis". The checkbox SHALL be disabled when either Structural or ASL is selected in the Pipeline Configuration Panel, or when no available subject/session has a Structural row with status `complete` and at least one ASL row with status `complete` or `outdated`. Structural `outdated` SHALL NOT satisfy this predicate. The ASL check SHALL NOT require every run to be complete and SHALL NOT use the aggregate all-run status rule. When disabled, a tooltip SHALL explain the unmet constraint(s). If Structural or ASL is selected, the tooltip SHALL read: "Population must run independently. Deselect Structural and ASL modules to enable." If no subject/sessions are eligible, the tooltip SHALL read: "At least one subject/session must have both Structural and ASL complete." If both constraints are unmet, both messages SHALL be joined. This explanatory copy SHALL NOT redefine the effective eligibility predicate.
+The Population Analysis section SHALL contain a checkbox labeled "Enable population analysis". The checkbox SHALL be disabled when either Structural or ASL is selected in the Pipeline Configuration Panel, or when no available subject/session has a Structural row with status `complete` and at least one ASL row with status `complete` or `outdated`. Structural `outdated` SHALL NOT satisfy this predicate. The ASL check SHALL NOT require every run to be complete and SHALL NOT use the aggregate all-run status rule. When disabled, a tooltip SHALL explain the unmet constraint(s). If Structural or ASL is selected, the tooltip SHALL read: "Population must run independently. Deselect Structural and ASL modules to enable." If no subject/sessions are eligible, the tooltip SHALL read: "Population analysis requires at least one eligible session." If both constraints are unmet, both messages SHALL be joined.
 
 #### Scenario: Checkbox enabled when prerequisites met
 
@@ -100,31 +100,31 @@ When the user checks the Population checkbox, the store SHALL NOT allow Structur
 
 ### Requirement: Eligibility Summary
 
-The Population Analysis section SHALL display "N/M subjects eligible (structural + ASL complete)". Despite the word "subjects", N SHALL count distinct eligible `subjectSession` identifiers in `availableSubjects` using the checkbox predicate, and M SHALL be `availableSubjects.length`, whose entries represent subject/session pairs. Multiple sessions of one subject SHALL NOT be collapsed into one subject. The summary SHALL use the available roster, not only the selected subject/sessions.
+After verification the section SHALL display "N of M sessions ready for population analysis". N counts distinct `subjectSession` identifiers eligible under the checkbox rule across the whole roster, regardless of selection. M is `availableSubjects.length`. Each session counts separately. Eligibility SHALL NOT imply completion of every ASL run.
 
 #### Scenario: All subject/sessions eligible
 
 - **WHEN** all available subject/session entries satisfy the checkbox eligibility predicate
-- **THEN** the summary SHALL read "M/M subjects eligible (structural + ASL complete)"
+- **THEN** the summary SHALL read "M of M sessions ready for population analysis"
 
 #### Scenario: No subject/sessions eligible
 
 - **WHEN** no available subject/session satisfies the checkbox eligibility predicate
-- **THEN** the summary SHALL read "0/M subjects eligible (structural + ASL complete)"
+- **THEN** the summary SHALL read "0 of M sessions ready for population analysis"
 
 #### Scenario: Partial eligibility
 
 - **WHEN** 50 of 100 available subject/session entries are eligible
-- **THEN** the summary SHALL read "50/100 subjects eligible (structural + ASL complete)"
+- **THEN** the summary SHALL read "50 of 100 sessions ready for population analysis"
 
 #### Scenario: Multiple sessions count separately
 
 - **WHEN** one subject has two available sessions and only one satisfies the eligibility predicate
-- **THEN** the summary SHALL read "1/2 subjects eligible (structural + ASL complete)"
+- **THEN** the summary SHALL read "1 of 2 sessions ready for population analysis"
 
 ### Requirement: Prerequisites Explanation
 
-The Population Analysis section SHALL display a brief explanation of prerequisites below the eligibility summary. Text: "Population analysis requires at least one subject/session with both Structural and ASL modules complete. Population runs independently and cannot be combined with other modules." This text SHALL remain explanatory; the effective checkbox gate SHALL still accept an ASL `outdated` row and SHALL NOT require all ASL runs to be complete.
+The Population Analysis section SHALL display a brief explanation of prerequisites below the eligibility summary. Text: "A session is eligible if Structural is complete and at least one ASL run is complete or outdated." The section SHALL identify Population as a separate study-level run.
 
 #### Scenario: Prerequisites text always visible
 

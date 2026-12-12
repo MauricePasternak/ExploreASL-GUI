@@ -90,7 +90,18 @@ Cross-sectional handling: missing `ses-*` directories default to session `"1"` p
 
 Availability SHALL reflect filename-based discovery of ASL NIfTI entries (`_asl.nii` or `_asl.nii.gz`) and anatomical NIfTI entries (T1w, T2w or FLAIR), including subject-level anatomical fallback. Directory existence alone SHALL NOT establish module availability, and these flags SHALL NOT constitute scientific validation of image contents.
 
+`sourceFiles` SHALL retain each discovered image's relative filename and normalized `aslRun` (null for anatomical and M0 images), even where `aslRuns` deduplicates the run. ASL selection preflight and native target construction SHALL reject collisions within selected SubjectSessions. Reservation and preparation SHALL check the discovered inventory independently of renderer preflight.
+
+For the multi-PLD advisory, IPC discovery SHALL set `multiPld: true` on an ASL image when its same-stem `.json` sidecar contains at least two distinct positive numeric `PostLabelingDelay` values within one array. Zero placeholders, acquisition names, and differences between separate scalar sidecars SHALL NOT establish multi-PLD. This best-effort check does not resolve inherited metadata or inspect image contents. Missing, unreadable or invalid JSON SHALL NOT fail discovery; an absent flag does not establish single-PLD. Native target and review inventory calls SHALL NOT perform these additional reads.
+
 The command SHALL remain registered for Tauri IPC.
+
+#### Scenario: Two acquisitions share one normalized ASL run
+
+- **WHEN** one session has `acq-singlePLD` and `acq-multiPLD` ASL NIfTIs without `run-` entities and only the second sidecar contains distinct positive delays
+- **THEN** `aslRuns` SHALL remain `["1"]` and both images SHALL appear in `sourceFiles` with `aslRun: "1"` and only the second flagged `multiPld: true`
+- **AND** discovery SHALL NOT invent run labels or modify the source files
+- **AND** an ASL reservation including that session SHALL fail before creating the run
 
 #### Scenario: DICOM project list_subjects unchanged output shape
 

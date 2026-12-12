@@ -1,10 +1,10 @@
 import { TestMantineProvider as MantineProvider } from "../test/render";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useProcessingStore } from "../stores/processingStore";
 import type { ProcessConfig } from "../schemas/processingSchemas";
-import { processingSnapshot } from "../test/processingFixtures";
+import { processingSnapshot, processingTerminal } from "../test/processingFixtures";
 import type { LogFileInfo } from "../lib/logViewer";
 import type { ReportFileInfo } from "../lib/reportViewer";
 import { PARAMETER_SWITCH_DEFAULTS } from "../generated/bindings";
@@ -30,7 +30,7 @@ const { mockProject, mockSettings, mockValidationState, mockGetProfileById, mock
         project: {
           projectMeta: { rootPath: "/test/project" },
           dataPar: {},
-          uiState: { processing: { config: null as ProcessConfig | null } },
+          uiState: { processing: { config: null as ProcessConfig | null, currentPhase: "idle" } },
         },
       },
       mockSettings: settings,
@@ -131,13 +131,9 @@ describe("ProcessingPage", () => {
     evidence.logs = [];
     evidence.reports = [];
     mockProject.project.uiState.processing.config = DEFAULT_CONFIG;
-    useProcessingStore.setState({
-      processingPhase: "idle",
-      snapshot: null,
-      activeRunId: null,
-      availableSubjects: DEFAULT_SUBJECTS,
-      subjectStatuses: [],
-    });
+    mockProject.project.uiState.processing.currentPhase = "idle";
+    useProcessingStore.getState().hydrateProcessing();
+    useProcessingStore.setState({ availableSubjects: DEFAULT_SUBJECTS });
   });
 
   it("renders the idle configuration, controls, and viewers in workflow order", () => {
@@ -385,4 +381,112 @@ describe("ProcessingPage", () => {
       expect(screen.getByTestId("pipeline-config")).toBeInTheDocument();
     },
   );
+
+  it.each([
+    ["workerFailed", 1, "Worker 1 exited with code 1"],
+    ["targetAudit", 0, "Workers exited with code 0, but completion could not be verified"],
+  ] as const)(
+    "keeps %s visible after acknowledgement even without module logs",
+    (code, exitCode, reason) => {
+      const snapshot = processingTerminal({
+        lifecycle: "failed",
+        terminalResult: "failed",
+        selectedModules: ["asl"],
+        logicalExits: [{ workerId: "worker-1", exitCode }],
+        error: { code, message: "PID 789 wrote to /private/journal" },
+        expectedTargets: [
+          { module: "asl", subjectSession: "sub-001_01", run: "1", complete: true },
+          { module: "asl", subjectSession: "sub-001_01", run: "2", complete: false },
+        ],
+      });
+      useProcessingStore.setState({ processingPhase: "failed", snapshot });
+      renderPage();
+      const failure = screen.getByTestId("processing-failure");
+      expect(failure).toHaveTextContent("Last processing run failed");
+      expect(failure).toHaveTextContent("ASL · Started");
+      expect(failure).toHaveTextContent(reason);
+      expect(failure).toHaveTextContent("sub-001_01 ASL run 2");
+      expect(failure).toHaveTextContent("application log");
+      expect(failure).not.toHaveTextContent(/run 1|PID|journal|Structural/);
+      expect(screen.queryByTestId("processing-error")).not.toBeInTheDocument();
+      expect(screen.getByTestId("start-btn")).toBeEnabled();
+    },
+  );
+
+  it("uses saved failure only as history until a new run binds", () => {
+    mockProject.project.uiState.processing.currentPhase = "failed";
+    renderPage();
+    expect(screen.getByTestId("processing-failure")).toHaveTextContent(
+      "Last processing run failed",
+    );
+    expect(screen.queryByTestId("processing-failed-run")).not.toBeInTheDocument();
+    expect(screen.getByTestId("start-btn")).toBeEnabled();
+    expect(useProcessingStore.getState().processingPhase).toBe("idle");
+    const snapshot = processingSnapshot();
+    act(() =>
+      useProcessingStore.setState({
+        snapshot,
+        processingPhase: "preparing",
+        activeRunId: snapshot.runId,
+      }),
+    );
+    expect(screen.queryByTestId("processing-failure")).not.toBeInTheDocument();
+    act(() =>
+      useProcessingStore.setState({
+        snapshot: processingTerminal(),
+        processingPhase: "completed",
+        activeRunId: null,
+      }),
+    );
+    expect(screen.queryByTestId("processing-failure")).not.toBeInTheDocument();
+  });
+
+  it("shows a committed startup failure alongside a distinct reconciliation error", () => {
+    const snapshot = processingTerminal({
+      lifecycle: "failed",
+      error: { code: "processingFailed", message: "spawn failed: /private/path" },
+    });
+    useProcessingStore.setState({
+      processingPhase: "failed",
+      snapshot,
+      terminalRunId: snapshot.runId,
+      processingError: "Could not save or confirm the processing result.",
+    });
+    renderPage();
+    const failure = screen.getByTestId("processing-failure");
+    expect(failure).toHaveTextContent("prepared configuration remains");
+    expect(failure).toHaveTextContent("completion status was not restored");
+    expect(failure).not.toHaveTextContent("/private/path");
+    expect(screen.getByTestId("processing-error")).toHaveTextContent("Could not save");
+    expect(screen.getByTestId("start-btn")).toBeDisabled();
+  });
+
+  it("leaves the BIDS repair prompt as the only failure message while open", () => {
+    useProcessingStore.setState({
+      processingPhase: "failed",
+      snapshot: processingTerminal({
+        lifecycle: "failed",
+        error: { code: "bidsCompatibility", message: "BIDS setup failed" },
+      }),
+      bidsCompatibilityError: "BIDS setup failed",
+    });
+    renderPage();
+    expect(screen.getByTestId("bids-compatibility-error-modal")).toBeInTheDocument();
+    expect(screen.queryByTestId("processing-failure")).not.toBeInTheDocument();
+  });
+
+  it("retains BIDS repair guidance after the prompt is closed", () => {
+    useProcessingStore.setState({
+      processingPhase: "failed",
+      snapshot: processingTerminal({
+        lifecycle: "failed",
+        error: { code: "bidsCompatibility", message: "BIDS setup failed" },
+      }),
+      bidsCompatibilityError: null,
+    });
+    renderPage();
+    expect(screen.getByTestId("processing-failure")).toHaveTextContent(
+      "Review and confirm a BIDS setup repair before retrying processing.",
+    );
+  });
 });

@@ -2178,11 +2178,13 @@ export type SourceImage = SourceImage_Serialize | SourceImage_Deserialize;
 export type SourceImage_Deserialize = {
   relativeFilename: string;
   aslRun?: string | null;
+  multiPld?: boolean;
 };
 
 export type SourceImage_Serialize = {
   relativeFilename: string;
   aslRun: string | null;
+  multiPld?: boolean;
 };
 
 export type SourcePathInspection =

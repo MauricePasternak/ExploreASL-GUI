@@ -125,7 +125,12 @@ The selected filename's supplied error flag SHALL control log error badges and c
 - **WHEN** the modal evaluates error feedback for any supported module
 - **THEN** flag ownership, incomplete-status fallback, and scroll behavior SHALL follow these rules:
 
-The LogViewerModal SHALL automatically scroll to the bottom when the selected filename or its supplied error flag changes and that flag is true. The same flag SHALL control the title's "ERRORS DETECTED" badge. SubjectSelection SHALL supply `hasError || moduleIncomplete` for discovered files; native mutex filtering SHALL NOT suppress this caller's incomplete-status fallback. Full-content highlighting SHALL NOT determine auto-scroll or the badge. This SHALL apply to all supported modules. Subsequent manual scrolling SHALL NOT be overridden while the selection and error flag remain unchanged.
+The LogViewerModal SHALL automatically scroll to the bottom when the selected filename or its supplied error flag changes and that flag is true. The same flag SHALL control the title's "ERRORS DETECTED" badge. SubjectSelection SHALL show "View Errors" for an available module if its status is incomplete or any supplied log has `hasError: true`. For each discovered file it SHALL supply `hasError` or an incomplete matching status, using the normalized run ID for ASL. A different run's incomplete status SHALL NOT flag a clean file. Native mutex filtering SHALL NOT suppress the matching incomplete-status fallback. Full-content highlighting SHALL NOT determine auto-scroll or the badge. This SHALL apply to all supported modules. Subsequent manual scrolling SHALL NOT be overridden while the selection and error flag remain unchanged.
+
+#### Scenario: Only the second ASL run fails
+
+- **WHEN** run 1 is complete with a clean log and run 2 is incomplete with a flagged log
+- **THEN** the ASL action SHALL read "View Errors" and the modal SHALL open run 2 with only its file flagged
 
 #### Scenario: Structural log with error opens at bottom
 

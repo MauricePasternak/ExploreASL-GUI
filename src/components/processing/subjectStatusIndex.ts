@@ -70,3 +70,28 @@ export function collectAslRuns(
   if (union.length === 0) return ["1"];
   return union.sort((a, b) => Number(a) - Number(b));
 }
+
+/** A missing expected run is unfinished even if every recorded run is complete. */
+export function summarizeAslRuns(
+  entries: SubjectModuleStatus[],
+  expectedRuns: string[] = [],
+): { status: SubjectModuleStatus["status"]; completedRunsCount: number } {
+  if (entries.every((entry) => entry.status === "pending")) {
+    return { status: "pending", completedRunsCount: 0 };
+  }
+
+  const recorded = new Set<string>();
+  const unfinished = new Set<string>();
+  let incomplete = false;
+  for (const entry of entries) {
+    const run = normalizeAslRunId(entry.run);
+    recorded.add(run);
+    if (entry.status === "pending" || entry.status === "incomplete") incomplete = true;
+    if (entry.status !== "complete" || entry.bids2legacyExists === false) unfinished.add(run);
+  }
+  const missing = expectedRuns.some((run) => !recorded.has(normalizeAslRunId(run)));
+  return {
+    status: incomplete || missing ? "incomplete" : unfinished.size ? "outdated" : "complete",
+    completedRunsCount: recorded.size - unfinished.size,
+  };
+}
