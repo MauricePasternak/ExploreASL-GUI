@@ -27,6 +27,7 @@ import { useImportStore } from "./stores/importStore";
 import { acceptedDataPar, useDataParStore } from "./stores/dataParStore";
 import { useProjectStore } from "./stores/projectStore";
 import { useProcessingStore } from "./stores/processingStore";
+import { processingProgress } from "./lib/processingProgress";
 
 // Select runtime diagnostics explicitly: never copy study data, config, or raw worker output.
 function getRuntimeDiagnostics() {
@@ -85,6 +86,16 @@ initDebugKeyboardShortcuts(
 // Usage: window.__DEBUG__.route → current hash route
 // @ts-expect-error -- intentional global for debugging
 window.__DEBUG__ = {
+  // Separate from clipboard snapshots: target labels can identify study participants.
+  get processingStatus() {
+    const { snapshot, activeRunId, subjectStatuses } = useProcessingStore.getState();
+    return {
+      ...getRuntimeDiagnostics().processing,
+      runId: snapshot?.runId ?? null,
+      savedPhase: useProjectStore.getState().project?.uiState.processing?.currentPhase ?? null,
+      ...processingProgress(snapshot?.expectedTargets ?? [], activeRunId ? subjectStatuses : []),
+    };
+  },
   get stores() {
     return {
       globalStore: useGlobalStore.getState(),

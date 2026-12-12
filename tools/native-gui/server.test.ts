@@ -12,6 +12,7 @@ import { createServer } from "./server";
 import {
   copyProject,
   inspectDom,
+  type InspectOptions,
   NativeGuiSession,
   observeState,
   pageScript,
@@ -36,6 +37,8 @@ test("MCP advertises native controls, validates inputs and reports missing launc
         "launch",
         "resize",
         "diagnostics",
+        "processing_status",
+        "wait_for_processing",
         "close",
         "inspect",
         "screenshot",
@@ -54,6 +57,7 @@ test("MCP advertises native controls, validates inputs and reports missing launc
     const launchSchema = tools.find((tool) => tool.name === "launch")!.inputSchema;
     assert.partialDeepStrictEqual(launchSchema.properties?.fresh, { type: "boolean" });
     assert.partialDeepStrictEqual(launchSchema.properties?.profile_template, { type: "string" });
+    assert.partialDeepStrictEqual(launchSchema.properties?.matlab_license, { type: "string" });
     assert.partialDeepStrictEqual(launchSchema.properties?.display, {
       type: "string",
       enum: ["virtual", "desktop"],
@@ -62,6 +66,7 @@ test("MCP advertises native controls, validates inputs and reports missing launc
     for (const args of [
       { fresh: "yes" },
       { profile_template: " " },
+      { matlab_license: "relative.lic" },
       { display: "wayland" },
       { window_size: { width: 0, height: 800 } },
       { screen_size: { width: 3840, height: 4097 } },
@@ -78,9 +83,15 @@ test("MCP advertises native controls, validates inputs and reports missing launc
       { styles: Array(13).fill("color") },
       { styles: ["color;display"] },
       { include_hidden: "yes" },
+      { interactive: "yes" },
+      { role: 1 },
+      { label: [] },
+      { test_id: false },
       { limit: 501 },
     ]) {
-      assert.equal((await client.callTool({ name: "inspect", arguments: args })).isError, true);
+      const invalid = await client.callTool({ name: "inspect", arguments: args });
+      assert.equal(invalid.isError, true);
+      assert.match(JSON.stringify(invalid.content), /Input validation error/);
     }
     const invalid = await client.callTool({
       name: "wait",
@@ -211,6 +222,27 @@ test("size bounds and capacity checks reject before native input; metrics distin
   assert.equal(metrics.screen.width, 1920);
 });
 
+test("repeated timeline steps anchor at the nearest unique test ID or escaped ID", () => {
+  const timeline = { id: "asl:1", getAttribute: () => "timeline", children: [] as unknown[] };
+  const step = { tagName: "SPAN", getAttribute: () => "step", parentElement: timeline };
+  timeline.children.push({ ...step }, step);
+  const focus = (unique: boolean) =>
+    vm.runInNewContext(`(function () { ${pageScript(observeState)} })(null)`, {
+      location: { hash: "" },
+      CSS: { escape: (id: string) => id.replace(":", "\\:") },
+      document: {
+        activeElement: step,
+        querySelectorAll: (css: string) => {
+          if (css === '[data-testid="step"]') return timeline.children;
+          if (css === '[data-testid="timeline"]') return unique ? [timeline] : [timeline, {}];
+          return css === "#asl\\:1" ? [timeline] : [];
+        },
+      },
+    }).focus;
+  assert.equal(focus(true), '[data-testid="timeline"] > span:nth-of-type(2)');
+  assert.equal(focus(false), "#asl\\:1 > span:nth-of-type(2)");
+});
+
 test("inspection and targeted failure evidence stay read-only, bounded, unique and password-redacted", async (testContext) => {
   class Element {
     tagName = "BUTTON";
@@ -224,6 +256,7 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
     innerText = "button";
     visibility = "visible";
     opacity = "1";
+    attrs: Record<string, string> = {};
     scrollLeft = 2;
     scrollTop = 3;
     scrollWidth = 900;
@@ -236,7 +269,10 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
       readonly layout = true,
     ) {}
     getAttribute(key: string) {
-      return key === "data-testid" ? this.name : null;
+      return key === "data-testid" ? this.name : (this.attrs[key] ?? null);
+    }
+    matches() {
+      return this.tagName === "BUTTON";
     }
     getClientRects() {
       return this.layout ? [this.getBoundingClientRect()] : [];
@@ -299,10 +335,15 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
     scrollX: 0,
     scrollY: 10,
   };
-  const inspect = (includeHidden: boolean, limit = 20, geometry = true) =>
+  const inspect = (
+    includeHidden: boolean,
+    limit = 20,
+    geometry = true,
+    filters: InspectOptions = {},
+  ) =>
     vm.runInNewContext(`(function () { ${pageScript(inspectDom)} }).apply(null, args)`, {
       ...context,
-      args: ["body", { limit, styles: ["color"], includeHidden, geometry }],
+      args: ["body", { limit, styles: ["color"], includeHidden, geometry, ...filters }],
     }) as ReturnType<typeof inspectDom>;
   const result = inspect(true);
   assert.equal(result.total, 6);
@@ -322,6 +363,7 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
   assert.equal(inspect(false).total, 5);
   assert.equal(inspect(true, 2).elements.length, 2);
   const compact = inspect(true, 20, false);
+  assert.equal(compact.text, root.innerText);
   assert.equal(compact.hit_test_note, undefined);
   assert.ok(compact.elements.every((element) => !element.bounds && !element.center_hit));
   assert.equal(compact.elements[0].text, undefined); // Root text is already top-level text.
@@ -332,6 +374,21 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
   assert.equal(compact.elements[3].offscreen, true);
   assert.equal(compact.elements[4].disabled, undefined);
   assert.equal(compact.elements[4].text, "button");
+  for (const node of [hidden, offscreen, covered])
+    node.attrs = { role: "tab", "aria-label": "ASL Progress" };
+  const filters = { role: "TAB", label: "proGr", interactive: true };
+  const filtered = inspect(false, 1, false, filters);
+  assert.equal(filtered.text, "");
+  const matchingRoot = inspect(false, 1, false, { testId: "root" });
+  assert.equal(matchingRoot.text, "");
+  assert.equal(matchingRoot.elements[0].text, root.innerText);
+  assert.equal(filtered.total, 2);
+  assert.equal(filtered.elements.length, 1);
+  assert.equal(filtered.elements[0].selector, '[data-testid="offscreen"]');
+  assert.equal(inspect(true, 1, false, { ...filters, testId: "IDD" }).total, 1);
+  assert.equal(inspect(true, 1, false, { ...filters, label: "missing" }).total, 0);
+  assert.equal(inspect(true, 1, false, { role: "button" }).total, 2);
+  assert.equal(inspect(true, 1, false, { interactive: true }).total, 5);
   roots = [root, root];
   assert.throws(
     () => inspect(true),
@@ -349,8 +406,7 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
   const gui = new NativeGuiSession();
   gui.workspace = await mkdtemp(path.join(base, "native-gui-target-test-"));
   try {
-    const diagnostics = await gui.diagnostics();
-    testContext.mock.method(gui, "diagnostics", async () => diagnostics);
+    testContext.mock.method(gui, "metrics", async () => ({ url: "about:blank" }));
     const png = Buffer.alloc(24);
     Buffer.from("89504e470d0a1a0a", "hex").copy(png);
     png.write("IHDR", 12);
@@ -368,6 +424,7 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
       },
     });
     const evidence = await gui.failureEvidence('[data-testid="hidden"]');
+    assert.deepEqual(evidence.diagnostics.hints, []);
     assert.deepEqual(evidence.errors, []);
     assert.equal(evidence.artifacts.length, 3);
     assert.ok(evidence.target?.inspection);
@@ -408,9 +465,57 @@ test("inspection and targeted failure evidence stay read-only, bounded, unique a
     assert.match(missing.target?.unavailable ?? "", /Target absent: #missing/);
     assert.deepEqual(missing.errors, []);
     assert.equal(missing.artifacts.length, 3);
+    const timeout = new Error(
+      'element ("[data-testid=app-ready]") still not existing after 30000ms',
+    );
+    const startup = await gui.failureEvidence(undefined, timeout);
+    assert.match(startup.diagnostics.hints.join(" "), /about:blank.*pnpm dev.*embedded/);
+    assert.deepEqual((await gui.diagnostics()).hints, startup.diagnostics.hints);
   } finally {
     await rm(gui.workspace, { recursive: true, force: true });
   }
+});
+
+test("failure previews deduplicate tails but save full sandbox evidence", async (context) => {
+  const gui = new NativeGuiSession();
+  const base = path.join(tmpdir(), "opencode");
+  await mkdir(base, { recursive: true });
+  gui.workspace = await mkdtemp(path.join(base, "native-gui-preview-test-"));
+  context.after(() => rm(gui.workspace!, { recursive: true, force: true }));
+  const text = `FATAL: starter-suid permission denied\n${"x".repeat(6000)}last-error`;
+  await mkdir(path.join(gui.workspace, "exploreasl-gui-logs"));
+  for (const name of ["driver.log", "exploreasl-gui-logs/dev.log"])
+    await writeFile(path.join(gui.workspace, name), text);
+  const diagnostics = await gui.diagnostics();
+  assert.match(diagnostics.hints.join(" "), /Apptainer starter-suid.*sandbox.*host/);
+  const evidence = await gui.failureEvidence();
+  const inline = JSON.stringify(evidence.diagnostics.logs);
+  assert.equal(inline.split("last-error").length, 2);
+  assert.ok(!inline.includes("x".repeat(513)));
+  assert.deepEqual(JSON.parse(await readFile(evidence.artifacts[0], "utf8")), diagnostics);
+  assert.equal(diagnostics.logs[1].text, text);
+});
+
+test("workspace hints survive noisy startup, duplicate logs and later truncation", async (context) => {
+  const gui = new NativeGuiSession();
+  gui.workspace = await mkdtemp(path.join(tmpdir(), "native-gui-hints-"));
+  const workspace = gui.workspace;
+  context.after(() => rm(workspace, { recursive: true, force: true }));
+  await mkdir(path.join(workspace, "exploreasl-gui-logs"));
+  const files = ["driver.log", "exploreasl-gui-logs/dev.log"].map((name) =>
+    path.join(workspace, name),
+  );
+  const noise = "x".repeat(LOG_BYTES * 3);
+  for (const file of files)
+    await writeFile(file, `starter-suid permission denied\n${noise}\nLicense checkout failed.`);
+  const { logs, hints } = await gui.diagnostics();
+  assert.ok(!logs[0].text?.includes("starter-suid"));
+  assert.equal(hints.length, 2);
+  assert.match(hints.join(" "), /Apptainer/);
+  assert.match(hints.join(" "), /matlab_license/);
+  for (const file of files) await writeFile(file, "later output");
+  await gui.close();
+  assert.deepEqual((await gui.diagnostics()).hints, hints);
 });
 
 test("log tails bound reads at source, reject path/symlink escapes and retain diagnostics after close", async () => {
@@ -948,7 +1053,7 @@ test("project copies preserve originals and symlinks; reject recursive workspace
 });
 
 test(
-  "Linux sandbox confines writes and exposes desktop authority read-only across private temporary mounts",
+  "Linux sandbox confines writes and mounts only the requested license and desktop authority read-only",
   { skip: process.platform !== "linux" },
   async () => {
     const root = await mkdtemp(path.join(tmpdir(), "native-gui-sandbox-test-"));
@@ -959,13 +1064,17 @@ test(
       await mkdir(path.join(workspace, "runtime"));
       const authority = path.join(root, "Xauthority");
       await writeFile(authority, "desktop-cookie", { mode: 0o600 });
+      const license = path.join(root, "test.lic");
+      await writeFile(license, "test-license", { mode: 0o600 });
+      assert.ok(!sandboxArguments(workspace).includes("MLM_LICENSE_FILE"));
+      await assert.rejects(new NativeGuiSession().launch({ matlab_license: root }), /regular file/);
       const original = path.join(source, "original.txt");
       await writeFile(original, "unchanged");
       await symlink(original, path.join(workspace, "external-link"));
       const result = spawnSync(
         "bwrap",
         [
-          ...sandboxArguments(workspace, authority),
+          ...sandboxArguments(workspace, authority, license),
           "--ro-bind",
           source,
           source,
@@ -976,6 +1085,8 @@ test(
           `import assert from 'node:assert/strict'; import {readFileSync, writeFileSync} from 'node:fs';
        assert.ok(readFileSync(process.env.XAUTHORITY, 'utf8') === 'desktop-cookie');
        assert.throws(() => writeFileSync(process.env.XAUTHORITY, 'bad'), {code: 'EROFS'});
+       assert.equal(readFileSync(process.env.MLM_LICENSE_FILE, 'utf8'), 'test-license');
+       assert.throws(() => writeFileSync(process.env.MLM_LICENSE_FILE, 'bad'), {code: 'EROFS'});
        for (const file of process.argv.slice(1, 3)) assert.throws(() => writeFileSync(file, 'bad'), {code: 'EROFS'});
        writeFileSync(process.argv[3], 'allowed');`,
           original,
@@ -987,6 +1098,7 @@ test(
       assert.equal(result.status, 0, result.error?.message ?? result.stderr);
       assert.equal(await readFile(original, "utf8"), "unchanged");
       assert.equal(await readFile(authority, "utf8"), "desktop-cookie");
+      assert.equal(await readFile(license, "utf8"), "test-license");
       assert.equal(await readFile(path.join(workspace, "output.txt"), "utf8"), "allowed");
     } finally {
       await rm(root, { recursive: true, force: true });

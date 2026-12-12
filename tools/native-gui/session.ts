@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { remote, type Browser } from "webdriverio";
 import { z } from "zod";
 import { ExecutionProfileSchema } from "../../src/schemas/executionProfile";
-import { errorText, pngDimensions, saveArtifact, tailLog } from "./diagnostics";
+import { errorText, inlineLogs, pngDimensions, saveArtifact, tailLog } from "./diagnostics";
 import {
   resolveApplicationPath,
   resolveTauriDriver,
@@ -72,8 +72,13 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-export function sandboxArguments(workspace: string, xauthority?: string): string[] {
+export function sandboxArguments(
+  workspace: string,
+  xauthority?: string,
+  matlabLicense?: string,
+): string[] {
   const sandboxAuthority = path.join(workspace, "runtime", "Xauthority");
+  const sandboxLicense = path.join(tmpdir(), "native-gui-matlab.lic");
   return [
     "--die-with-parent",
     "--unshare-pid",
@@ -114,6 +119,9 @@ export function sandboxArguments(workspace: string, xauthority?: string): string
     "x11",
     ...(xauthority
       ? ["--ro-bind", xauthority, sandboxAuthority, "--setenv", "XAUTHORITY", sandboxAuthority]
+      : []),
+    ...(matlabLicense
+      ? ["--ro-bind", matlabLicense, sandboxLicense, "--setenv", "MLM_LICENSE_FILE", sandboxLicense]
       : []),
   ];
 }
@@ -164,6 +172,7 @@ export class NativeGuiSession {
   private screenSize?: Size;
   private requestedSize?: Size;
   private lastDriverExit?: { code: number | null; signal: NodeJS.Signals | null };
+  private readonly hints = new Set<string>();
 
   get browser(): Browser {
     if (!this.connection) throw new Error("Launch the native GUI first.");
@@ -173,17 +182,22 @@ export class NativeGuiSession {
   async launch({
     fresh = false,
     profile_template,
+    matlab_license,
     display = "virtual",
     window_size,
     screen_size,
   }: {
     fresh?: boolean;
     profile_template?: string;
+    matlab_license?: string;
     display?: "virtual" | "desktop";
     window_size?: Size;
     screen_size?: Size;
   } = {}) {
     if (this.driver) throw new Error("Window already launched; close it before relaunching.");
+    const license = matlab_license && (await realpath(matlab_license));
+    if (license && !(await stat(license)).isFile())
+      throw new Error("matlab_license must identify a regular file.");
     const capacity = SizeSchema.parse(screen_size ?? { width: 1920, height: 1080 });
     if (window_size) SizeSchema.parse(window_size);
     if (display === "desktop" && screen_size)
@@ -247,6 +261,7 @@ export class NativeGuiSession {
       ),
     );
     if (profile_template) await seedProfiles(profile_template, workspace);
+    if (workspace !== this.workspace) this.hints.clear();
     this.workspace = workspace;
     this.display = display;
     this.screenSize = display === "virtual" ? capacity : undefined;
@@ -264,7 +279,7 @@ export class NativeGuiSession {
       const driver = spawn(
         bwrap,
         [
-          ...sandboxArguments(workspace, xauthority),
+          ...sandboxArguments(workspace, xauthority, license),
           "--",
           dbus,
           "--",
@@ -332,9 +347,11 @@ export class NativeGuiSession {
       return { workspace, application, metrics };
     } catch (error) {
       // Capture while the webview is still available; the tool wrapper reuses this evidence.
-      const evidence = await this.failureEvidence().catch((captureError: unknown) => ({
-        unavailable: errorText(captureError),
-      }));
+      const evidence = await this.failureEvidence(undefined, error).catch(
+        (captureError: unknown) => ({
+          unavailable: errorText(captureError),
+        }),
+      );
       await this.stopDriver();
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), { evidence });
     } finally {
@@ -403,7 +420,21 @@ export class NativeGuiSession {
     };
   }
 
-  async diagnostics() {
+  async readLogs() {
+    if (!this.workspace) return [];
+    const config = JSON.parse(
+      await readFile(path.join(projectRoot, "src-tauri/tauri.conf.json"), "utf8"),
+    ) as { identifier: string; productName: string };
+    return Promise.all(
+      [
+        "driver.log",
+        "exploreasl-gui-logs/dev.log",
+        `data/${config.identifier}/logs/${config.productName}.log`,
+      ].map((relative) => tailLog(this.workspace!, relative, this.hints)),
+    );
+  }
+
+  async diagnostics(startupError?: unknown) {
     const driver = this.driver;
     const status = {
       workspace: this.workspace ?? null,
@@ -419,23 +450,20 @@ export class NativeGuiSession {
           (error: unknown) => ({ reachable: false as const, unavailable: errorText(error) }),
         )
       : { reachable: false as const, unavailable: "No connected native browser." };
-    const config = JSON.parse(
-      await readFile(path.join(projectRoot, "src-tauri/tauri.conf.json"), "utf8"),
-    ) as { identifier: string; productName: string };
-    const logs = this.workspace
-      ? await Promise.all(
-          [
-            "driver.log",
-            "exploreasl-gui-logs/dev.log",
-            `data/${config.identifier}/logs/${config.productName}.log`,
-          ].map((relative) => tailLog(this.workspace!, relative)),
-        )
-      : [];
-    return { ...status, live, logs };
+    const logs = await this.readLogs();
+    if (
+      live.reachable &&
+      live.metrics.url === "about:blank" &&
+      errorText(startupError).includes("app-ready")
+    )
+      this.hints.add(
+        "The webview stayed on about:blank waiting for app-ready. A dev build needs pnpm dev running at http://localhost:1420. Start it before relaunching or use a build with the frontend embedded.",
+      );
+    return { ...status, live, logs, hints: [...this.hints] };
   }
 
-  async failureEvidence(selector?: string) {
-    const diagnostics = await this.diagnostics();
+  async failureEvidence(selector?: string, startupError?: unknown) {
+    const diagnostics = await this.diagnostics(startupError);
     const artifacts: string[] = [];
     const errors: string[] = [];
     let target:
@@ -510,7 +538,12 @@ export class NativeGuiSession {
     } catch (error) {
       errors.push(`diagnostics file: ${errorText(error)}`);
     }
-    return { diagnostics, target, artifacts, errors };
+    return {
+      diagnostics: { ...diagnostics, logs: inlineLogs(diagnostics.logs) },
+      target,
+      artifacts,
+      errors,
+    };
   }
 
   async close(): Promise<void> {
@@ -745,28 +778,28 @@ export class NativeGuiSession {
 export function pageHelpers() {
   const page = {
     locator(element: Element): string | null {
-      const testId = element.getAttribute("data-testid");
-      if (testId) {
-        const css = `[data-testid=${JSON.stringify(testId)}]`;
-        if (css.length <= 4096 && document.querySelectorAll(css).length === 1) return css;
-      }
-      if (
-        element.id &&
-        element.id.length <= 512 &&
-        document.querySelectorAll(`#${CSS.escape(element.id)}`).length === 1
-      )
-        return `#${CSS.escape(element.id)}`;
-      const parts: string[] = [];
+      let suffix = "";
       for (let node: Element | null = element; node; node = node.parentElement) {
+        const testId = node.getAttribute("data-testid");
+        const anchors = [
+          testId && `[data-testid=${JSON.stringify(testId)}]`,
+          node.id && node.id.length <= 512 && `#${CSS.escape(node.id)}`,
+        ];
+        for (const anchor of anchors) {
+          if (!anchor || anchor.length + suffix.length > 4096) continue;
+          const matches: NodeListOf<Element> = document.querySelectorAll(anchor);
+          if (matches.length === 1 && matches[0] === node) return anchor + suffix;
+        }
         const siblings = node.parentElement
           ? Array.from(node.parentElement.children).filter(
               (sibling) => sibling.tagName === node!.tagName,
             )
           : [node];
-        parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
+        const part = `${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`;
+        suffix = (node.parentElement ? " > " : "") + part + suffix;
+        if (suffix.length > 4096) return null;
       }
-      const css = parts.join(" > ");
-      return css.length <= 4096 ? css : null;
+      return suffix;
     },
     visible(node: HTMLElement): boolean {
       const style = getComputedStyle(node);
@@ -805,6 +838,10 @@ export type InspectOptions = {
   styles?: string[];
   includeHidden?: boolean;
   geometry?: boolean;
+  role?: string;
+  label?: string;
+  testId?: string;
+  interactive?: boolean;
 };
 
 export type InspectedElement = {
@@ -831,7 +868,16 @@ export type InspectedElement = {
 export function inspectDom(
   page: PageHelpers,
   selector: string,
-  { limit = 150, styles = [], includeHidden = false, geometry = false }: InspectOptions = {},
+  {
+    limit = 150,
+    styles = [],
+    includeHidden = false,
+    geometry = false,
+    role: roleFilter,
+    label: labelFilter,
+    testId,
+    interactive,
+  }: InspectOptions = {},
 ) {
   const roots = document.querySelectorAll(selector);
   if (roots.length === 0)
@@ -840,23 +886,70 @@ export function inspectDom(
     );
   if (roots.length > 1) throw new Error(page.ambiguous(selector));
   const root = roots[0];
-  const query = "button, input, textarea, select, a, [role], [tabindex], [data-testid]";
+  const filtered = !!(roleFilter || labelFilter || testId || interactive);
+  const query =
+    "button, input, textarea, select, a, summary, [contenteditable], [role], [tabindex], [data-testid]";
   const controlRoles =
-    /^(button|link|tab|option|menuitem|menuitemcheckbox|menuitemradio|checkbox|radio|switch|treeitem)$/;
-  const candidates = [root, ...root.querySelectorAll(query)].filter(
-    (node) => node instanceof HTMLElement && (includeHidden || page.visible(node)),
-  );
-  // Containers repeat descendant text; keep it only when it differs from the nearest listed ancestor.
-  const shownText = new Map<Element, string>();
-  const elements = candidates.slice(0, limit).map((node): InspectedElement => {
+    /^(button|link|tab|option|menuitem|menuitemcheckbox|menuitemradio|checkbox|radio|switch|treeitem|combobox|listbox|slider|spinbutton|textbox|searchbox)$/i;
+  const candidates = [];
+  let total = 0;
+  for (const node of [root, ...root.querySelectorAll(query)]) {
+    if (!(node instanceof HTMLElement)) continue;
+    if (testId && !node.getAttribute("data-testid")?.toLowerCase().includes(testId.toLowerCase()))
+      continue;
     const control = node as HTMLInputElement;
     const tag = node.tagName.toLowerCase();
-    const role = node.getAttribute("role")?.slice(0, 200) ?? "";
-    const label = (
-      node.getAttribute("aria-label") ??
-      control.labels?.[0]?.textContent?.trim() ??
-      ""
-    ).slice(0, 200);
+    let role = node.getAttribute("role") ?? "";
+    // Include common native controls in role searches without emitting extra default fields.
+    if (roleFilter && !role) {
+      if (tag === "button") role = "button";
+      if (tag === "a" && node.hasAttribute("href")) role = "link";
+      if (tag === "textarea") role = "textbox";
+      if (tag === "select") role = control.multiple || control.size > 1 ? "listbox" : "combobox";
+      if (tag === "input") {
+        if (/^(checkbox|radio)$/.test(control.type)) role = control.type;
+        if (/^(button|submit|reset|image)$/.test(control.type)) role = "button";
+        if (/^(text|email|tel|url)$/.test(control.type)) role = "textbox";
+        if (control.type === "number") role = "spinbutton";
+        if (control.type === "range") role = "slider";
+        if (control.type === "search") role = "searchbox";
+      }
+    }
+    if (roleFilter && role.toLowerCase() !== roleFilter.toLowerCase()) continue;
+    if (
+      interactive &&
+      !controlRoles.test(role) &&
+      !node.matches("button, input:not([type=hidden]), textarea, select, a[href], summary") &&
+      !node.isContentEditable &&
+      !(node.tabIndex >= 0)
+    )
+      continue;
+    if (!includeHidden && !page.visible(node)) continue;
+    const labelledBy = node
+      .getAttribute("aria-labelledby")
+      ?.trim()
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent?.trim())
+      .filter(Boolean)
+      .join(" ");
+    const label =
+      labelledBy ||
+      node.getAttribute("aria-label") ||
+      control.labels?.[0]?.textContent?.trim() ||
+      "";
+    if (labelFilter) {
+      const name =
+        label || (tag === "button" || tag === "a" || controlRoles.test(role) ? node.innerText : "");
+      if (!name?.toLowerCase().includes(labelFilter.toLowerCase())) continue;
+    }
+    total++;
+    if (total <= limit)
+      candidates.push({ node, role: role.slice(0, 200), label: label.slice(0, 200), tag });
+  }
+  // Containers repeat descendant text; keep it only when it differs from the nearest listed ancestor.
+  const shownText = new Map<Element, string>();
+  const elements = candidates.map(({ node, role, label, tag }): InspectedElement => {
+    const control = node as HTMLInputElement;
     const text = (node as HTMLElement).innerText?.trim().slice(0, 200) ?? "";
     const isControl =
       /^(button|a|option|summary|label)$/.test(tag) ||
@@ -866,7 +959,7 @@ export function inspectDom(
     while (ancestor && !shownText.has(ancestor)) ancestor = ancestor.parentElement;
     const containerText = text.slice(0, 80);
     const showText =
-      node !== root &&
+      (filtered || node !== root) &&
       !!text &&
       (isControl || !ancestor || shownText.get(ancestor) !== containerText);
     shownText.set(node, containerText);
@@ -953,7 +1046,7 @@ export function inspectDom(
   });
   return {
     url: window.location.href.slice(0, 4096),
-    text: (root as HTMLElement).innerText?.slice(0, 8000) ?? "",
+    text: filtered ? "" : ((root as HTMLElement).innerText?.slice(0, 8000) ?? ""),
     focus: document.activeElement ? page.locator(document.activeElement) : null,
     scroll: { x: scrollX, y: scrollY },
     ...(geometry
@@ -962,7 +1055,7 @@ export function inspectDom(
             "Center-point sample only; not a guarantee of clickability. Hidden, offscreen and covered are distinct.",
         }
       : {}),
-    total: candidates.length,
+    total,
     elements,
   };
 }

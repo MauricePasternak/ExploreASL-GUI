@@ -7,6 +7,7 @@ import type {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
@@ -32,6 +33,25 @@ const text = (value: unknown): CallToolResult => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
 });
 
+async function processingStatus(gui: NativeGuiSession) {
+  const status = await gui.browser.execute(() => {
+    const debug = (
+      window as unknown as {
+        __DEBUG__?: {
+          processingStatus?: { runId: string | null; lifecycle: string; availableAction: string };
+        };
+      }
+    ).__DEBUG__;
+    const status = debug?.processingStatus;
+    if (!status)
+      throw new Error("Processing diagnostics unavailable. Rebuild and relaunch the app.");
+    return status;
+  });
+  // Remember failure hints before a retry displaces the log tail. Diagnostics are best-effort.
+  if (status.lifecycle === "failed") await gui.readLogs().catch(() => undefined);
+  return status;
+}
+
 export function createServer() {
   const server = new McpServer(
     { name: "exploreasl-native-gui", version: "0.1.0" },
@@ -41,6 +61,7 @@ export function createServer() {
     },
   );
   const sessions = new Map<string, { gui: NativeGuiSession; pending: Promise<unknown> }>();
+  const closing = new AbortController();
   const inputTools = new Set(["click", "hover", "scroll", "drag", "fill", "select", "keys"]);
 
   function state(extra: Extra) {
@@ -57,7 +78,11 @@ export function createServer() {
     name: string,
     description: string,
     inputSchema: S,
-    run: (args: z.output<z.ZodObject<S>>, gui: NativeGuiSession) => Promise<CallToolResult>,
+    run: (
+      args: z.output<z.ZodObject<S>>,
+      gui: NativeGuiSession,
+      signal: AbortSignal,
+    ) => Promise<CallToolResult>,
   ) {
     server.registerTool<z.ZodRawShape, z.ZodObject<S>>(
       name,
@@ -69,7 +94,7 @@ export function createServer() {
           .catch(() => {})
           .then(async () => {
             try {
-              return await run(args as z.output<z.ZodObject<S>>, session.gui);
+              return await run(args as z.output<z.ZodObject<S>>, session.gui, extra.signal);
             } catch (error) {
               // Never re-enter tool dispatch or let evidence replace the original failure.
               const evidence =
@@ -132,6 +157,15 @@ export function createServer() {
         .describe(
           "JSON file containing executionProfiles (for example saved settings.json); absolute or repository-relative path. Always starts a fresh workspace. Imports no other settings.",
         ),
+      matlab_license: z
+        .string()
+        .trim()
+        .max(4096)
+        .startsWith("/")
+        .optional()
+        .describe(
+          "Absolute path to one local MATLAB license file. Mounted read-only via MLM_LICENSE_FILE for this launch only.",
+        ),
       window_size: SizeSchema.optional().describe(
         "Requested native window width/height, 1–4096 each. Not an exact CSS viewport; docked devtools and OS constraints may shrink it.",
       ),
@@ -151,9 +185,51 @@ export function createServer() {
 
   register(
     "diagnostics",
-    "Read session workspace/driver status, live route/metrics when reachable, and bounded tails (16 KiB/100 lines each) of fixed own driver/native logs. Works before launch and after close/failure; no arbitrary path input.",
+    "Read session workspace/driver status, live route/metrics when reachable, historical hints for this workspace, and bounded tails (16 KiB/100 lines each) of fixed own driver/native logs. Works before launch and after close/failure; no arbitrary path input.",
     {},
     async (_, gui) => text(await gui.diagnostics()),
+  );
+
+  register(
+    "processing_status",
+    "Read the attached processing run's native lifecycle, runId, logical exits, errors, module counts and first 50 targets. Live progress is provisional; terminal targets reflect native audit. savedPhase is project history only, not live state.",
+    {},
+    async (_, gui) => text(await processingStatus(gui)),
+  );
+
+  register(
+    "wait_for_processing",
+    "Wait for one observed runId. Returns the latest processing_status with reason terminal, action_required, run_changed or timeout. A timeout is normal: continue waiting with the same ID. Other controls on this window queue until the wait returns.",
+    {
+      run_id: z
+        .string()
+        .min(1)
+        .max(128)
+        .describe("runId returned by processing_status after Start."),
+      timeout_ms: z
+        .number()
+        .int()
+        .min(1)
+        .max(900_000)
+        .default(45_000)
+        .describe("Use a duration shorter than the MCP client's request timeout."),
+    },
+    async ({ run_id, timeout_ms }, gui, signal) => {
+      const stop = AbortSignal.any([signal, closing.signal]);
+      const deadline = performance.now() + timeout_ms;
+      while (!stop.aborted) {
+        const status = await processingStatus(gui);
+        if (status.runId !== run_id) return text({ reason: "run_changed", ...status });
+        if (["completed", "failed", "cancelled", "interrupted"].includes(status.lifecycle))
+          return text({ reason: "terminal", ...status });
+        if (status.availableAction === "retryCleanup")
+          return text({ reason: "action_required", ...status });
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) return text({ reason: "timeout", ...status });
+        await delay(Math.min(1000, remaining), undefined, { signal: stop });
+      }
+      throw new Error("Processing wait cancelled.");
+    },
   );
 
   register(
@@ -168,7 +244,7 @@ export function createServer() {
 
   register(
     "inspect",
-    "Immediate read-only DOM inspection; never waits, scrolls or focuses. After navigation, wait for the destination element first. Compact by default: unique selectors, tag/role/label, short text and values (passwords redacted), and only true state flags (disabled, checked, focused, hidden, offscreen). Container text is omitted when it repeats its nearest listed ancestor; read root text for prose. geometry adds CSS bounds, scroll offsets and a center hit test; sampled hit testing does not guarantee clickability. Optional bounded computed styles/hidden elements.",
+    "Immediate read-only DOM inspection; never waits, scrolls or focuses. After navigation, wait for the destination element first. Compact by default: unique selectors, tag/role/label, short text and values (passwords redacted), and only true state flags (disabled, checked, focused, hidden, offscreen). Element filters suppress root text; omit filters for prose. geometry adds CSS bounds, scroll offsets and a center hit test; sampled hit testing does not guarantee clickability. Optional bounded computed styles/hidden elements.",
     {
       selector: z.string().min(1).max(4096).default("body"),
       geometry: z
@@ -190,6 +266,10 @@ export function createServer() {
           "At most 12 computed CSS property names; each returned value capped at 500 characters.",
         ),
       include_hidden: z.boolean().default(false),
+      role: z.string().min(1).max(80).optional().describe("Filter by role."),
+      label: z.string().min(1).max(200).optional().describe("Filter by label substring."),
+      test_id: z.string().min(1).max(512).optional().describe("Filter by data-testid substring."),
+      interactive: z.boolean().optional().describe("Only list interactive elements."),
     },
     async (args, gui) =>
       text(
@@ -198,6 +278,10 @@ export function createServer() {
           styles: args.styles,
           includeHidden: args.include_hidden,
           geometry: args.geometry,
+          role: args.role,
+          label: args.label,
+          testId: args.test_id,
+          interactive: args.interactive,
         })) as ReturnType<typeof inspectDom>,
       ),
   );
@@ -421,6 +505,7 @@ export function createServer() {
   );
 
   async function shutdown() {
+    closing.abort();
     await Promise.allSettled(
       Array.from(sessions.values(), async ({ gui, pending }) => {
         await pending.catch(() => {});

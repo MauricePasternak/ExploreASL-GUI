@@ -42,7 +42,28 @@ async function ownedFile(workspace: string, relative: string, flags: number) {
   }
 }
 
-export async function tailLog(workspace: string, relative: string) {
+function detectHints(text: string, hints: Set<string>) {
+  if (text.includes("starter-suid"))
+    hints.add(
+      "Apptainer starter-suid appeared in the logs. The native GUI sandbox can block setuid execution; this does not establish that the host installation or SIF is invalid.",
+    );
+  if (text.includes("Error while waiting event for user namespace mappings"))
+    hints.add("Apptainer could not configure a user namespace inside the sandbox.");
+  if (/License checkout failed|License Manager Error/i.test(text))
+    hints.add(
+      "MATLAB license checkout failed. The sandbox uses an isolated HOME. Check license availability or relaunch with matlab_license pointing to a valid license file.",
+    );
+  if (text.includes("settlement error=targetAudit"))
+    hints.add(
+      "A processing run failed its target audit despite successful worker exits. Check the incomplete targets and their module logs.",
+    );
+  if (text.includes("settlement error=workerFailed"))
+    hints.add(
+      "A processing worker failed or did not report a successful exit. Check the worker output in the native log.",
+    );
+}
+
+export async function tailLog(workspace: string, relative: string, hints?: Set<string>) {
   try {
     const { file, filename } = await ownedFile(workspace, relative, constants.O_RDONLY);
     try {
@@ -60,6 +81,14 @@ export async function tailLog(workspace: string, relative: string) {
         while (start < bytesRead && (buffer[start] & 0xc0) === 0x80) start++;
       }
       const raw = buffer.subarray(start, bytesRead).toString("utf8");
+      if (hints) {
+        detectHints(raw, hints);
+        // Updater output can push profile validation out of the tail before the first inspection.
+        if (size > LOG_BYTES) {
+          const head = await file.read(buffer, 0, LOG_BYTES, 0);
+          detectHints(buffer.toString("utf8", 0, head.bytesRead), hints);
+        }
+      }
       const text =
         relative === "driver.log"
           ? raw.replace(
@@ -84,6 +113,19 @@ export async function tailLog(workspace: string, relative: string) {
   } catch (error) {
     return { path: path.join(workspace, relative), unavailable: errorText(error) };
   }
+}
+
+// Failure responses carry a preview; the diagnostics artifact retains both full tails.
+export function inlineLogs(logs: Awaited<ReturnType<typeof tailLog>>[]) {
+  const seen = new Map<string, string>();
+  return logs.map((log) => {
+    if (!log.text) return log;
+    const text = log.text.slice(-512);
+    const duplicate = seen.get(text);
+    if (duplicate) return { ...log, text: `[Same preview as ${duplicate}]`, truncated: true };
+    seen.set(text, path.basename(log.path));
+    return text === log.text ? log : { ...log, text, truncated: true };
+  });
 }
 
 export async function saveArtifact(workspace: string, relative: string, data: string | Buffer) {

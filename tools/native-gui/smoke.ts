@@ -58,6 +58,10 @@ try {
   assert.equal(launched.metrics.screen.height, 3840);
   assert.equal(launched.metrics.native_window.width, 800);
   assert.equal(launched.metrics.native_window.height, 1200);
+  const status = JSON.parse(resultText(await call("processing_status")));
+  assert.equal(status.lifecycle, "idle");
+  assert.equal(status.runId, null);
+  assert.deepEqual(status.targets, []);
   console.log("Portrait observed:", JSON.stringify(launched.metrics));
   const portraitShot = JSON.parse(resultText(await call("screenshot")));
   assert.equal(portraitShot.image.width, 800);

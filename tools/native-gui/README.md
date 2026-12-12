@@ -23,6 +23,8 @@ pnpm --dir tools/native-gui smoke
 ```
 
 Uses existing `src-tauri/target/debug/exploreasl_gui`, or `E2E_APP_PATH` override.
+A binary from `tauri dev` loads the frontend from Vite: start `pnpm dev` first
+if the webview remains at `about:blank`. An embedded build works without Vite.
 If no suitable binary exists, coordinate with the feature agent before building:
 
 ```sh
@@ -77,6 +79,48 @@ Neither mode changes desktop access permissions or disables X authentication.
 4. `screenshot`: PNG image plus saved artifact path.
 5. `close`: normal project shutdown, then window/driver disposal.
 
+### Processing runs
+
+MATLAB looks for licenses under the sandbox's isolated `HOME`. For a local
+license, pass its absolute host path on each launch, for example:
+
+```ts
+await tools.native_gui.launch({
+  profile_template: "/absolute/path/to/settings.json",
+  matlab_license: "/absolute/path/to/license.lic",
+});
+```
+
+The controller mounts that single regular file read-only in the private temporary
+filesystem and sets `MLM_LICENSE_FILE` for the launched process tree. It does not
+copy the license into the workspace or change the saved profile. Omitting the
+option leaves MATLAB's normal environment and license lookup in effect.
+
+After Start, wait for the running controls or check for a preflight error. Read
+`processing_status()` for the current `runId` and pass it to `wait_for_processing`.
+
+```ts
+const status = await tools.native_gui.processing_status();
+if (status.runId) {
+  const result = await tools.native_gui.wait_for_processing({ run_id: status.runId });
+  // Check result.reason, result.lifecycle, result.nativeError and result.targets.
+}
+```
+
+These tools read the renderer's native run projection, including logical worker
+exits, per-module target counts and up to 50 targets (including subject/session
+labels). Each ASL run counts separately. Live progress is provisional; terminal
+completion comes from the backend audit. A worker can exit **0** while a target
+fails. `savedPhase` is history only, separate from the attached `lifecycle`.
+After reopening an acknowledged project there may be no attached run.
+
+Wait returns `terminal`, `action_required` (cleanup), `run_changed` (including
+detachment), or `timeout` with the latest status. Only `terminal` with lifecycle
+`completed` indicates success. Continue a timeout with the same ID; it is a
+normal response with no failure artifacts. Default 45 seconds, maximum 15 minutes;
+keep `timeout_ms` below the client request deadline. Other commands for this
+window queue behind the wait. Cancel the request to end the wait, not the run.
+
 ### Sizing and read-only evidence
 
 ```ts
@@ -119,6 +163,12 @@ and, only when present, `role`, `label`, `text`, `value`, and true state flags:
 text is cut to 80 characters and omitted when it repeats its nearest listed ancestor;
 the root's text appears once at top level (8000 characters), so read it for prose.
 Compact values cap at 200 characters.
+Use `interactive: true`, `role`, `label` or `test_id` to narrow the results before
+the element limit. For example, `inspect({ role: "option", label: "Run" })`.
+These filters return an empty top-level `text` field and keep matching element
+text. Use `selector` alone to read the prose in a particular region.
+Structural fallback selectors start at the nearest unique test ID or element ID
+when available.
 
 `geometry: true` adds CSS-pixel `bounds`, per-element scroll offsets, explicit
 `visible`/`inViewport` booleans and `center_hit`, and raises the value cap to 2000.
@@ -164,8 +214,18 @@ No arbitrary file input, archive/host-log traversal, environment or Xauthority i
 non-regular or symlink-escaping files report unavailable independently. Logging paths
 follow `src-tauri/src/app/logging.rs`; older binaries may lack one or both native logs.
 
+`hints` retains recognized startup, Apptainer, MATLAB license and processing
+failures in memory for the current workspace, including after close. A failed
+`processing_status` or `wait_for_processing` result also captures hints before
+a retry can displace the log tail. Diagnostics check the tail and
+up to 16 KiB of the beginning of each log so startup errors can survive verbose
+updater output. Hints are historical, not current profile validation results.
+They reset with a new workspace. Apptainer setuid and nested user namespaces can
+both be unavailable in the sandbox, even with a working host installation.
+
 Failed tool execution preserves its original error and `isError=true`, returning
-`evidence` with bounded diagnostics, artifact paths and capture errors. Best-effort
+`evidence` with compact diagnostics, artifact paths and capture errors. For full
+bounded log tails use `diagnostics()` or the saved diagnostics JSON. Best-effort
 PNG, 40-element password-redacted DOM, and diagnostics JSON save under owned workspace
 `failures/`; no successful-action tracing. Startup errors capture evidence before driver
 cleanup; tool dispatch reuses that evidence rather than recapturing a closed window.
