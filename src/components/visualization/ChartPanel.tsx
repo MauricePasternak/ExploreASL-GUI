@@ -197,6 +197,8 @@ export default function ChartPanel() {
     let active = true;
     async function loadData() {
       if (!projectRoot || !xCol || !yCol) return;
+      // Reopening a saved chart restores the axes before its data is loaded.
+      if (fileSourceHash && inspection?.qcbfHash !== fileSourceHash) return;
       const columnsToFetch = [xCol, yCol];
       if (colorByCol && !columnsToFetch.includes(colorByCol)) columnsToFetch.push(colorByCol);
       if (motionColumn && !columnsToFetch.includes(motionColumn)) columnsToFetch.push(motionColumn);
@@ -438,7 +440,11 @@ export default function ChartPanel() {
   if (filteredData.length === 0) {
     return (
       <Stack data-testid="chart-panel" align="center" justify="center" mih={440}>
-        <Text c="dimmed">No plottable data. Selected columns have no valid values.</Text>
+        <Text c="dimmed" data-testid="chart-empty-data">
+          {chartData.length
+            ? "No scans match the current range filters. Adjust or clear them in Visualization Settings."
+            : "No plottable data. Selected columns have no valid values."}
+        </Text>
       </Stack>
     );
   }

@@ -15,6 +15,7 @@ export type { DataInspection_Serialize as DataInspection } from "../generated/bi
 import type { ProjectFile } from "../schemas/project";
 import { useProjectStore } from "./projectStore";
 import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
+import { filterChartPoints } from "../lib/tsvUtils";
 
 export type { ExternalSource, JoinConfig };
 
@@ -219,8 +220,14 @@ export function pointSelectionContext(project: ProjectFile | null) {
   const {
     axisAssignment: { x, y, colorBy },
     qcbfSource,
+    domainFilters,
   } = visualizationSettings(project);
-  return JSON.stringify([x, y, colorBy, qcbfSource?.relativePath, qcbfSource?.fileHash]);
+  const { chartData, selectedPointId } = useVisualizationStore.getState();
+  // A scan can have multiple measurements. Keep it while any matching row is visible.
+  const visible = chartData.some(
+    (point) => point.id === selectedPointId && filterChartPoints([point], domainFilters).length > 0,
+  );
+  return JSON.stringify([x, y, colorBy, qcbfSource?.relativePath, qcbfSource?.fileHash, visible]);
 }
 
 const EMPTY_CONFIG: VisualizationConfig = {

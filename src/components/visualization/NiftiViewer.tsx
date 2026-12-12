@@ -44,6 +44,51 @@ function formatCbf(value: number, world: ArrayLike<number>) {
   return `CBF ${Number(value.toFixed(2))} mL/100g/min | ${coords} mm`;
 }
 
+function prepareScalarDisplay(nv: Niivue, image: NVImage) {
+  const raw = image.img;
+  if (!(raw instanceof Float32Array || raw instanceof Float64Array) || raw.every(Number.isFinite))
+    return;
+
+  // NiiVue's histogram skips NaN but not infinities. Recalibrate only a broken window.
+  const ensureWindow = () => {
+    if (Number.isFinite(image.cal_min) && Number.isFinite(image.cal_max)) return;
+    const stats: NVImage = Object.create(image);
+    stats.img = raw.map((v) => (Number.isFinite(v) ? v : NaN));
+    const [lo, hi, min, max] = stats.calMinMax();
+    image.cal_min = image.robust_min = Number.isFinite(lo) ? lo : 0;
+    image.cal_max = image.robust_max = Number.isFinite(hi) ? hi : 1;
+    image.global_min = Number.isFinite(min) ? min : image.cal_min;
+    image.global_max = Number.isFinite(max) ? max : image.cal_max;
+  };
+  ensureWindow();
+
+  // NiiVue 0.69 samples the colormap at NaN. Supply RGBA only at texture upload;
+  // the viewer, cache, readouts and paired subtraction all retain the scalar image.
+  const texture: NVImage = Object.create(image);
+  texture.hdr = Object.assign({}, image.hdr, { datatypeCode: 2304, numBitsPerVoxel: 32 });
+  const pixels = new Uint32Array(raw.length);
+  texture.img = new Uint8Array(pixels.buffer);
+  const refresh = nv.refreshLayers.bind(nv);
+  nv.refreshLayers = (volume, layer) => {
+    if (volume !== image) return refresh(volume, layer);
+    ensureWindow();
+    const lut = new Uint32Array(nv.colormap(image.colormap, image.colormapInvert).buffer);
+    const low = Math.min(image.cal_min!, image.cal_max!);
+    const scale = 256 / Math.max(0.00001, Math.abs(image.cal_max! - image.cal_min!));
+    // Slices use RGB even at zero alpha; the 3D renderer uses alpha for opacity.
+    const background = new Uint8ClampedArray(nv.opts.backColor.map((c) => c * 255));
+    background[3] = 0;
+    const empty = new Uint32Array(background.buffer)[0];
+    for (let i = 0; i < raw.length; i++) {
+      const value = image.intensityRaw2Scaled(raw[i]);
+      // NiiVue's scalar shader starts above-threshold samples at 2/256.
+      const index = value > low ? Math.min(255, Math.max(2, Math.floor((value - low) * scale))) : 0;
+      pixels[i] = Number.isFinite(value) ? lut[index] : empty;
+    }
+    refresh(texture, layer);
+  };
+}
+
 export type CbfWindow = [number, number];
 type Pane = "primary" | "companion" | "delta";
 interface Props<P extends Pane> {
@@ -226,8 +271,8 @@ export default function NiftiViewer<P extends Pane>({
     nv.opts.fontColor = nvBackColor === "white" ? [0, 0, 0, 1] : [1, 1, 1, 1];
     configureViewerLayout(nv, nvSliceType);
     const image = nv.volumes[0];
-    if (image && modality !== "delta") {
-      const colormap = modality === "rT1" ? "gray" : nvColormap;
+    if (image) {
+      const colormap = modality === "qCBF" ? nvColormap : "gray";
       if (image.colormap !== colormap) nv.setColormap(image.id, colormap);
       if (modality === "qCBF" && params.current.windowLimits)
         [image.cal_min, image.cal_max] = params.current.windowLimits;
@@ -265,6 +310,7 @@ export default function NiftiViewer<P extends Pane>({
     params.current.onDisconnect?.(pane);
     nv.onIntensityChange = () => {};
     while (nv.volumes.length) nv.removeVolumeByIndex(0);
+    const refreshLayers = nv.refreshLayers;
     const load = async () => {
       if (!participantId) return;
       const suffix = modality === "qCBF" ? `/${run}.nii.gz` : "";
@@ -300,6 +346,7 @@ export default function NiftiViewer<P extends Pane>({
         const image = worldMillimeters ? millimeterImage(loadedImage) : loadedImage;
         // Window adjustments (including a shared window) belong to the old viewer.
         if (cached) [image.cal_min, image.cal_max] = cached.calibration;
+        prepareScalarDisplay(nv, image);
         const { cal_min, cal_max } = image;
         const colormap = modality === "rT1" ? "gray" : params.current.nvColormap;
         if (modality !== "delta" && image.colormap !== colormap) image.colormap = colormap;
@@ -362,6 +409,7 @@ export default function NiftiViewer<P extends Pane>({
     void load();
     return () => {
       active = false;
+      nv.refreshLayers = refreshLayers;
       nv.broadcastTo([]);
       params.current.onDisconnect?.(pane);
       nv.onIntensityChange = () => {};

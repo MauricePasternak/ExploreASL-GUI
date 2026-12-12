@@ -27,7 +27,8 @@ vi.mock("@niivue/niivue", async (importOriginal) => {
     addVolume(volume: NVImage) {
       this.volumes = [volume];
     }
-    updateGLVolume = vi.fn();
+    refreshColormaps = vi.fn();
+    refreshLayers() {}
     removeVolumeByIndex = vi.fn((index: number) => {
       this.volumes.splice(index, 1);
     });
@@ -249,12 +250,63 @@ describe("NiftiViewer", () => {
     },
   );
 
+  it.each([NaN, Infinity])(
+    "uploads %s as background while retaining scaled qCBF samples across windows",
+    async (missing) => {
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+        {} as WebGL2RenderingContext,
+      );
+      const voxels = Float32Array.from([NaN, missing, -missing, -10, -5, 0, 10, 20]);
+      const bytes = NVImage.createNiftiArray([2, 2, 2], [1, 1, 1], undefined, 16, voxels);
+      const header = new DataView(bytes.buffer, bytes.byteOffset);
+      header.setFloat32(112, 2, true);
+      header.setFloat32(116, 10, true);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(bytes.slice().buffer)),
+      );
+      const upload = vi.spyOn(Niivue.prototype, "refreshLayers");
+      const onReady = vi.fn();
+      const scan = { id: "A", participantId: "A", subject: "A", session: "1", run: "ASL_1" };
+      render(
+        <MantineProvider env="test">
+          <NiftiViewer pane="primary" modality="qCBF" scan={scan} onReady={onReady} />
+        </MantineProvider>,
+      );
+      await waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+      const nv = onReady.mock.calls[0][1] as Niivue;
+      const image = nv.volumes[0];
+      expect([image.cal_min, image.cal_max]).toEqual([-10, 50]);
+      const texture = upload.mock.lastCall![0];
+      expect(texture.hdr!.datatypeCode).toBe(2304);
+      expect(Array.from(texture.img!.slice(0, 12))).toEqual(Array(12).fill(0));
+
+      nv.opts.backColor = [1, 1, 1, 1];
+      image.colormap = "viridis";
+      nv.updateGLVolume();
+      expect([image.cal_min, image.cal_max]).toEqual([-10, 50]);
+      [image.cal_min, image.cal_max] = [-20, 20];
+      nv.updateGLVolume();
+      const rgba = upload.mock.lastCall![0].img!;
+      expect(Array.from(rgba.slice(0, 12))).toEqual(Array(3).fill([255, 255, 255, 0]).flat());
+      const lut = nv.colormap("viridis");
+      expect(Array.from(rgba.slice(12, 16))).toEqual(Array.from(lut.slice(64 * 4, 65 * 4))); // −10
+      expect(Array.from(rgba.slice(16, 20))).toEqual(Array.from(lut.slice(128 * 4, 129 * 4))); // 0
+      expect(image.img).toEqual(voxels);
+      expect(image.hdr!.datatypeCode).toBe(16);
+      expect(image.getValue(0, 0, 0)).toBeNaN();
+      expect(image.getValue(1, 1, 0)).toBe(-10);
+      expect(image.getValue(0, 0, 1)).toBe(0);
+    },
+  );
+
   it("auto-windows rT1 independently of CBF limits and stale in-range header limits", async () => {
     HTMLCanvasElement.prototype.getContext = vi.fn((type: string) => {
       if (type === "webgl2") return {} as WebGL2RenderingContext;
       return originalGetContext.call(document.createElement("canvas"), type);
     }) as typeof originalGetContext;
     const voxels = Float32Array.from({ length: 8 ** 3 }, (_, i) => -100 + (i % 21) * 200);
+    voxels[0] = NaN;
     const bytes = NVImage.createNiftiArray([8, 8, 8], [1, 1, 1], undefined, 16, voxels);
     const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     header.setFloat32(124, 118, true);
@@ -263,6 +315,7 @@ describe("NiftiViewer", () => {
       vi.fn(async () => new Response(new Uint8Array(bytes).buffer)),
     );
     const install = vi.spyOn(Niivue.prototype, "addVolume");
+    const upload = vi.spyOn(Niivue.prototype, "refreshLayers");
     render(
       <MantineProvider env="test">
         <NiftiViewer
@@ -276,6 +329,7 @@ describe("NiftiViewer", () => {
     await waitFor(() => expect(install).toHaveBeenCalledOnce());
     const volume = install.mock.calls[0][0];
     expect(volume.cal_max).toBeGreaterThan(3000);
+    expect(Array.from(upload.mock.lastCall![0].img!.slice(0, 4))).toEqual([0, 0, 0, 0]);
     volume.colormap = "gray";
     expect(volume.cal_max).toBeGreaterThan(3000);
     expect(volume.img).toEqual(voxels);

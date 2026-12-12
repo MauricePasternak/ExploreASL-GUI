@@ -92,8 +92,10 @@ describe("ChartPanel", () => {
       columnTypes: { age: "continuous", score: "continuous" },
       qcbfSource: { relativePath: "old.tsv", fileHash: "old" },
     });
-    useVisualizationStore.setState({
-      inspection: {
+    renderComponent();
+    expect(invoke).not.toHaveBeenCalled();
+    act(() => {
+      useVisualizationStore.getState().setInspection({
         columns: [
           {
             name: "age",
@@ -118,9 +120,8 @@ describe("ChartPanel", () => {
         qcbfRowCount: 1,
         qcbfHash: "old",
         externalHash: null,
-      },
+      });
     });
-    renderComponent();
     await waitFor(() => expect(resolveRows).toBeTypeOf("function"));
 
     invalidateProjectLease();
@@ -344,12 +345,13 @@ describe("ChartPanel", () => {
     expect(screen.getByTestId("chart-panel")).toHaveTextContent("Unsupported combination");
   });
 
-  it("shows empty data message when no plottable points", () => {
+  it("reports missing axis values even with active range filters", async () => {
     Object.assign(useProjectStore.getState().project!.uiState.dataVis!, {
       axisAssignment: { x: "age", y: "score", colorBy: null },
       columnTypes: { age: "continuous", score: "continuous" },
       qcbfSource: { relativePath: "test.tsv", fileHash: "abc" },
       joinConfig: null,
+      domainFilters: { xMin: 15, xMax: null, yMin: null, yMax: null },
     });
     useVisualizationStore.setState({
       inspection: {
@@ -380,8 +382,12 @@ describe("ChartPanel", () => {
       },
       chartData: [],
     });
+    vi.mocked(invoke).mockResolvedValueOnce([{ age: "20", score: "n/a" }]);
     renderComponent();
-    expect(screen.getByTestId("chart-panel")).toHaveTextContent("No plottable data");
+    await waitFor(() => expect(useVisualizationStore.getState().exclusionCount.excluded).toBe(1));
+    expect(screen.getByTestId("chart-panel")).toHaveTextContent(
+      "No plottable data. Selected columns have no valid values.",
+    );
   });
 
   it("renders scatter canvas for continuous×continuous", async () => {

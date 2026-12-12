@@ -79,6 +79,13 @@ describe("VisualizeStep", () => {
       return originalGetContext.call(document.createElement("canvas"), type);
     }) as typeof originalGetContext;
     useVisualizationStore.getState().reset();
+    useVisualizationStore.getState().setInspection({
+      columns: [],
+      rowCount: 1,
+      qcbfRowCount: 1,
+      qcbfHash: "cov",
+      externalHash: null,
+    });
   });
 
   afterEach(() => {
@@ -181,6 +188,91 @@ describe("VisualizeStep", () => {
     expect(screen.getByTestId("scan-measurements")).toHaveTextContent("CoV_qCBF.tsv");
     expect(screen.getByTestId("scan-measurements")).not.toHaveTextContent("mL/100g/min");
     expect(screen.getByTestId("scan-measurements")).toHaveTextContent("Mean motion: —");
+  });
+
+  it("clears a filtered-out primary and its cache without losing a pinned reference", async () => {
+    const settings = useProjectStore.getState().project!.uiState.dataVis!;
+    settings.axisAssignment = { x: "MeanMotion", y: "WM_vol", colorBy: null };
+    settings.columnTypes = { MeanMotion: "continuous", WM_vol: "continuous" };
+    const row = {
+      participant_id: "sub-09_1",
+      subject: "sub-09",
+      session: "1",
+      run: "ASL_1",
+      MeanMotion: "0.11336",
+      WM_vol: "0.45",
+    };
+    vi.mocked(invoke).mockResolvedValueOnce([
+      { ...row, MeanMotion: "0.05" },
+      row,
+      { ...row, participant_id: "sub-10_1", subject: "sub-10", MeanMotion: "0.2" },
+    ]);
+    renderComponent();
+    await screen.findByText("3 points plotted");
+    const store = useVisualizationStore.getState();
+    act(() => {
+      useProcessingStore.getState().setAvailableSubjects([
+        {
+          subjectSession: row.participant_id,
+          subject: "09",
+          session: row.session,
+          hasASL: true,
+          hasStructural: true,
+          aslRuns: ["1"],
+          sourceFiles: [{ relativeFilename: "sub-09/perf/asl.nii", aslRun: "1" }],
+        },
+      ]);
+      store.pinScan(store.chartData[2]);
+      store.selectPoint(store.chartData[0].id);
+    });
+    await waitFor(() => expect(screen.getByTestId("share-cbf-window")).toBeEnabled());
+    const cached = useVisualizationStore.getState().selectedVolume;
+    expect(cached).not.toBeNull();
+
+    let revision = 0;
+    function setMinimum(xMin: number | null) {
+      const domainFilters = { xMin, xMax: null, yMin: null, yMax: null };
+      act(() =>
+        useProjectStore.getState().acceptSnapshot({
+          ...projectFixture("test", "Test", "/test/project", {
+            uiState: { dataVis: { ...settings, domainFilters } },
+          }),
+          acceptedRevision: ++revision,
+        }),
+      );
+    }
+
+    setMinimum(0.11336);
+    expect(screen.getByTestId("measurement-x")).toHaveTextContent("0.11336");
+    expect(useVisualizationStore.getState().selectedVolume).toBe(cached);
+    expect(screen.getByTestId("chart-compare-visits")).toBeEnabled();
+
+    setMinimum(0.15);
+    expect(useVisualizationStore.getState()).toMatchObject({
+      selectedPointId: null,
+      selectedVolume: null,
+      pinnedScan: { id: store.chartData[2].id },
+      companionMode: "pinned",
+    });
+    expect(screen.queryByTestId("scan-measurements")).not.toBeInTheDocument();
+    expect(screen.getByTestId("primary-idle")).toBeInTheDocument();
+    expect(screen.getByTestId("pin-current")).toBeDisabled();
+    expect(screen.getByTestId("chart-compare-visits")).toBeDisabled();
+
+    setMinimum(0.25);
+    const search = screen.getByRole("combobox", { name: "Find a scan" });
+    expect(search).toBeDisabled();
+    expect(screen.getByTestId("chart-panel")).toHaveTextContent(
+      "No scans match the current range filters. Adjust or clear them in Visualization Settings.",
+    );
+    expect(screen.getByTestId("companion-identity")).toHaveTextContent("sub-10");
+    expect(screen.getByTestId("companion-canvas")).toBeVisible();
+
+    setMinimum(null);
+    expect(search).toBeEnabled();
+    expect(search).toHaveValue("");
+    expect(screen.getByTestId("primary-idle")).toBeInTheDocument();
+    expect(NVImage.loadFromUrl).toHaveBeenCalledTimes(2);
   });
 
   it("finds a plotted scan by subject, session, and run without changing the pin or chart filters", async () => {

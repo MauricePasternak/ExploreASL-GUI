@@ -272,7 +272,7 @@ Charts SHALL exclude rows missing axis values, distinguish missing-data exclusio
 - **WHEN** supported axes and domain filters are applied
 - **THEN** exclusions, counters, empty-state text, and Unknown coloring SHALL follow these rules:
 
-Rows where either the X or Y column value is missing SHALL be excluded from chart data. With supported axes assigned and at least one plottable point remaining after domain filtering, the chart SHALL display "N points plotted" with an additional "(M rows excluded due to missing data)" count when exclusions exist, and a separate count when domain filters hide points. When supported assigned axes yield no remaining points, the chart SHALL instead show "No plottable data. Selected columns have no valid values." without a point, exclusion, or domain-filter counter. Rows with missing color-by values SHALL be grouped under "Unknown" and receive the palette color at its position in the resolved order like other categorical values, not a reserved gray color. Rows with missing non-axis values SHALL NOT be excluded.
+Rows where either the X or Y column value is missing SHALL be excluded from chart data. With supported axes assigned and at least one plottable point remaining after domain filtering, the chart SHALL display "N points plotted" with an additional "(M rows excluded due to missing data)" count when exclusions exist, and a separate count when domain filters hide points. When supported assigned axes yield no valid points before domain filtering, the chart SHALL show "No plottable data. Selected columns have no valid values." When domain filters hide all otherwise valid points, the chart SHALL instead direct the user to adjust or clear the range filters in Visualization Settings. Neither empty state SHALL show a point, exclusion, or domain-filter counter. Rows with missing color-by values SHALL be grouped under "Unknown" and receive the palette color at its position in the resolved order like other categorical values, not a reserved gray color. Rows with missing non-axis values SHALL NOT be excluded.
 
 #### Scenario: Rows excluded for missing axis values
 
@@ -314,6 +314,24 @@ A "Settings" button beside the axis controls SHALL toggle a right-side drawer ti
 
 - **WHEN** the user enters X min = 0.65 on a scatterplot
 - **THEN** only points with X ≥ 0.65 SHALL be rendered
+
+#### Scenario: Decimal range input survives asynchronous settings updates
+
+- **WHEN** the user types `0.25` into a range input and tabs away while earlier edits are being accepted
+- **THEN** the input SHALL retain intermediate text such as `0.` during typing and the completed bound SHALL be `0.25`
+- **AND** only explicitly clearing the input SHALL unset that bound
+
+#### Scenario: Range filters hide the selected scan
+
+- **WHEN** an accepted range filter hides the last plotted point for the selected scan
+- **THEN** `selectedPointId` and the cached primary image SHALL be cleared, the primary pane SHALL return to idle, measurements SHALL disappear, and Pin current and Compare visits SHALL be disabled
+- **AND** relaxing the filter SHALL NOT restore the selection
+- **AND** range filters SHALL preserve the independent pin, companion mode, and pinned reference image
+
+#### Scenario: Range filters leave the selected scan visible
+
+- **WHEN** at least one point for the selected scan remains visible after filtering
+- **THEN** the scan SHALL stay selected with its cached image and display measurements from a visible point
 
 #### Scenario: Empty inputs show all data
 

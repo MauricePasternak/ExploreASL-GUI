@@ -231,6 +231,15 @@ Each pane SHALL retain one viewer across image changes and release it on unmount
 - **THEN** the primary pane SHALL display the same selection and reuse the loaded image data without fetching it again
 - **AND** the selection and image data SHALL remain transient and SHALL NOT be retained when the project closes or is replaced
 
+### Requirement: Missing scalar samples
+
+All qCBF and rT1 images, including the anatomical background of the ΔCBF map, SHALL display non-finite voxels as the selected background in slices and transparent in 3D, without changing source samples, NIfTI scaling or paired coverage.
+
+#### Scenario: Missing outer slices beside measured values
+
+- **WHEN** a selected, pinned or Compare visits qCBF image contains NaN or infinite voxels alongside finite zero and negative measurements
+- **THEN** missing voxels SHALL remain empty after a window or colormap change and read as an em dash, while finite measurements retain their scaled values and follow the active window
+
 ### Requirement: Exact standard-space run coverage for difference viewing
 
 The native `niivue://` protocol SHALL serve the exact run's read-only **BrainMaskProcessing** volume within the active project's `derivatives/ExploreASL/Population/`. `niivue://localhost/BrainMaskProcessing/{participant_id}/{run}` SHALL resolve `BrainMaskProcessing_{participant_id}_{run}.nii` then `.nii.gz`, accepting the qCBF route's optional run extension. Existing qCBF/rT1 routes SHALL retain their behavior.

@@ -15,6 +15,7 @@ afterEach(() => {
   cleanup();
   useProjectStore.getState().cancelAutosave();
   resetProjectLifecycleForTests();
+  vi.mocked(invoke).mockReset();
 });
 
 function renderComponent() {
@@ -105,6 +106,52 @@ describe("SettingsDrawer", () => {
     expect(screen.getByTestId("setting-nv-crosshair")).toBeInTheDocument();
     expect(screen.getByTestId("setting-nv-radiological")).toBeInTheDocument();
     expect(screen.getByTestId("setting-nv-corner-orientation")).toBeInTheDocument();
+  });
+
+  it("keeps decimal range input intact through project updates and only clears an empty bound", async () => {
+    activateProjectLease("project-1", "/project");
+    useProjectStore.getState().project!.uiState.dataVis!.filtersExpanded = true;
+    const submitted: (number | null)[] = [];
+    let accept!: () => void;
+    vi.mocked(invoke).mockImplementation(async (_, args: any) => {
+      const dataVis = args.edit.config;
+      submitted.push(dataVis.domainFilters.xMin);
+      if (submitted.length <= 2)
+        await new Promise<void>((resolve) => {
+          accept = resolve;
+        });
+      return {
+        ...projectFixture("project-1", "Project", "/project", { uiState: { dataVis } }),
+        acceptedRevision: submitted.length,
+      };
+    });
+    const user = userEvent.setup();
+    renderComponent();
+    const input = screen.getByTestId("filter-x-min");
+    await user.type(input, "0.");
+    await act(async () => accept());
+    expect(input).toHaveValue("0.");
+    await user.keyboard("2");
+    await act(async () => accept());
+    await user.keyboard("5");
+    await user.tab();
+    await act(async () => useProjectStore.getState().flushEdits());
+    expect(input).toHaveValue("0.25");
+    expect(submitted).toEqual([0, 0.2, 0.25]);
+
+    await user.click(input);
+    await user.keyboard("{Control>}a{/Control}-");
+    expect(input).toHaveValue("-");
+    await user.tab();
+    expect(screen.getByTestId("filter-x-max")).toHaveFocus();
+    expect(input).toHaveValue("0.25");
+    expect(submitted).not.toContain(null);
+
+    await user.clear(input);
+    await user.tab();
+    await act(async () => useProjectStore.getState().flushEdits());
+    expect(input).toHaveValue("");
+    expect(submitted[submitted.length - 1]).toBeNull();
   });
 
   it("toggles the right Y-axis through accepted project preferences", async () => {

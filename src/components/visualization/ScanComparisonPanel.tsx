@@ -67,7 +67,11 @@ export default function ScanComparisonPanel() {
     };
   }, [project?.activationGeneration]);
   const { axisAssignment, qcbfSource, columnTypes, domainFilters } = visualizationSettings(project);
-  const primary = points.find((p) => p.id === selectedId) ?? null;
+  const visiblePoints = useMemo(
+    () => filterChartPoints(points, domainFilters),
+    [points, domainFilters],
+  );
+  const primary = visiblePoints.find((p) => p.id === selectedId) ?? null;
   const selectedEndpoint = resolvePairScan(inventory, primary);
   const yType = axisAssignment.y
     ? (columnTypes[axisAssignment.y] ??
@@ -77,13 +81,13 @@ export default function ScanComparisonPanel() {
     if (!axisAssignment.x || yType !== "continuous") return [];
     return Array.from(
       new Map(
-        filterChartPoints(points, domainFilters).map((point) => [
+        visiblePoints.map((point) => [
           point.id,
           { value: point.id, label: formatScanLabel(point) },
         ]),
       ).values(),
     );
-  }, [axisAssignment.x, yType, points, domainFilters]);
+  }, [axisAssignment.x, yType, visiblePoints]);
   const companion = mode === "pinned" ? pinned : mode === "structural" ? primary : null;
   const viewers = useRef<{ primary: Niivue | null; companion: Niivue | null }>({
     primary: null,
@@ -177,7 +181,7 @@ export default function ScanComparisonPanel() {
             scanOptions.length ? "Search by subject, session, or run" : "No scans plotted"
           }
           data={scanOptions}
-          value={scanOptions.some(({ value }) => value === selectedId) ? selectedId : null}
+          value={scanOptions.length ? (primary?.id ?? null) : null}
           onChange={selectPoint}
           searchable
           allowDeselect={false}

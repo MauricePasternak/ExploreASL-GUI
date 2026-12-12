@@ -1,6 +1,6 @@
 import { comboboxTestIds } from "../common/comboboxTestIds";
 import { segmentedControlTestIds } from "../common/segmentedControlTestIds";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { numberInputTestIds } from "../common/numberInputTestIds";
 import { useProjectStore } from "../../stores/projectStore";
 import { visualizationSettings } from "../../stores/visualizationStore";
@@ -11,6 +11,7 @@ import {
   Divider,
   Grid,
   NumberInput,
+  type NumberInputProps,
   Slider,
   Switch,
   Select,
@@ -30,6 +31,10 @@ export default function SettingsDrawer() {
   const chartData = useVisualizationStore((s) => s.chartData);
   const domainFilters = useProjectStore((s) => visualizationSettings(s.project).domainFilters);
   const setDomainFilters = useVisualizationStore((s) => s.setDomainFilters);
+  const [rangeDraft, setRangeDraft] = useState<{
+    bound: keyof typeof domainFilters;
+    value: string;
+  } | null>(null);
   const filtersExpanded = useProjectStore((s) => visualizationSettings(s.project).filtersExpanded);
   const setFiltersExpanded = useVisualizationStore((s) => s.setFiltersExpanded);
 
@@ -109,6 +114,22 @@ export default function SettingsDrawer() {
       yMax: yValues.length > 0 ? Math.max(...yValues) : undefined,
     };
   }, [chartData]);
+
+  function rangeInput(bound: keyof typeof domainFilters): NumberInputProps {
+    // A late project reply must not replace the next keystroke or Mantine's "0." draft.
+    const value = rangeDraft?.bound === bound ? rangeDraft.value : (domainFilters[bound] ?? "");
+    return {
+      value,
+      onValueChange: ({ value: next, floatValue }, { source, event }) => {
+        if (source === "prop" || event?.type === "blur") return;
+        setRangeDraft({ bound, value: next });
+        if (next === "") setDomainFilters({ [bound]: null });
+        else if (Number.isFinite(floatValue) && !next.endsWith("."))
+          setDomainFilters({ [bound]: floatValue });
+      },
+      onBlur: () => setRangeDraft(null),
+    };
+  }
 
   const colormapOptions = [
     { value: "gray", label: "Grayscale" },
@@ -263,10 +284,7 @@ export default function SettingsDrawer() {
                   <NumberInput
                     label="X min"
                     placeholder={xMin !== undefined ? String(xMin) : "\u2014"}
-                    value={domainFilters.xMin ?? undefined}
-                    onChange={(val) =>
-                      setDomainFilters({ xMin: typeof val === "number" ? val : null })
-                    }
+                    {...rangeInput("xMin")}
                     size="xs"
                     {...numberInputTestIds("filter-x-min")}
                   />
@@ -275,10 +293,7 @@ export default function SettingsDrawer() {
                   <NumberInput
                     label="X max"
                     placeholder={xMax !== undefined ? String(xMax) : "\u2014"}
-                    value={domainFilters.xMax ?? undefined}
-                    onChange={(val) =>
-                      setDomainFilters({ xMax: typeof val === "number" ? val : null })
-                    }
+                    {...rangeInput("xMax")}
                     size="xs"
                     {...numberInputTestIds("filter-x-max")}
                   />
@@ -287,10 +302,7 @@ export default function SettingsDrawer() {
                   <NumberInput
                     label="Y min"
                     placeholder={yMin !== undefined ? String(yMin) : "\u2014"}
-                    value={domainFilters.yMin ?? undefined}
-                    onChange={(val) =>
-                      setDomainFilters({ yMin: typeof val === "number" ? val : null })
-                    }
+                    {...rangeInput("yMin")}
                     size="xs"
                     {...numberInputTestIds("filter-y-min")}
                   />
@@ -299,10 +311,7 @@ export default function SettingsDrawer() {
                   <NumberInput
                     label="Y max"
                     placeholder={yMax !== undefined ? String(yMax) : "\u2014"}
-                    value={domainFilters.yMax ?? undefined}
-                    onChange={(val) =>
-                      setDomainFilters({ yMax: typeof val === "number" ? val : null })
-                    }
+                    {...rangeInput("yMax")}
                     size="xs"
                     {...numberInputTestIds("filter-y-max")}
                   />
