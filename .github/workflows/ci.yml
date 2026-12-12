@@ -118,6 +118,11 @@ jobs:
       - name: Run frontend tests
         run: pnpm test:frontend
 
+      - name: Check production bundle for E2E code
+        run: |
+          pnpm build
+          pnpm check:e2e-bundle
+
   # ── Backend pipeline ───────────────────────────────────────────────────
 
   format-rust:

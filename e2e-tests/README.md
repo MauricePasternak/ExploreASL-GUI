@@ -94,6 +94,9 @@ and inheriting its settings environment.
 
 ## CI
 
+The [CI workflow](../.github/workflows/ci.yml) checks the production frontend
+bundle for test-only markers.
+
 CI installs native dependencies, Rust, `tauri-driver`, and both lockfiles; runs helper tests and
 E2E typecheck; builds with `VITE_E2E=1`; then runs
 `xvfb-run -a env E2E_SKIP_BUILD=1 pnpm test:e2e`. Failure artifacts upload from the default
