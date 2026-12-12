@@ -54,6 +54,12 @@ User-facing error notifications SHALL use a shared presenter with concise, opera
 - **WHEN** the same operation fails again for the same project or profile
 - **THEN** its existing notification SHALL update instead of creating a duplicate and SHALL receive newest-error priority
 
+#### Scenario: A project save recovers
+
+- **WHEN** the latest save for the same active project succeeds with no remaining unsaved changes
+- **THEN** its existing save error SHALL be marked resolved without dismissing it or losing the project name or details
+- **AND** unrelated errors SHALL remain unchanged
+
 #### Scenario: Visible notifications are full
 
 - **WHEN** a new error occurs with five notifications already visible at its position

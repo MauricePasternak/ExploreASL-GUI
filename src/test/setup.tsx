@@ -262,9 +262,11 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
 
 vi.mock("@mantine/notifications", () => ({
   Notifications: () => null,
+  notificationsStore: {},
   notifications: {
     show: vi.fn(),
     update: vi.fn(),
+    updateState: vi.fn(),
     hide: vi.fn(),
   },
 }));

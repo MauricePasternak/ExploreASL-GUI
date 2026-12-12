@@ -590,7 +590,7 @@ describe("DicomIngestion", () => {
       expect.objectContaining({
         id: "project-save:project-1",
         title: "Project not saved",
-        message: "Project changes could not be saved.",
+        message: "Project: Brain Study",
         details: expect.stringContaining("Correct any invalid fields"),
       }),
     );

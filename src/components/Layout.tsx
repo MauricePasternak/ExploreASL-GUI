@@ -126,6 +126,9 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
     projectNameInput.current?.blur();
     try {
       await saveProject();
+      const current = useProjectStore.getState();
+      if (current.isDirty || current.project?.activationGeneration !== project.activationGeneration)
+        return;
       notifications.show({
         color: "teal",
         title: "Project Saved",
@@ -217,10 +220,10 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
     const subjects = new Set(s.availableSubjects.map((info) => info.subject));
     return subjects.size;
   });
-  const subjectCount =
-    project?.projectMeta.dataSource === "bids"
-      ? new Set(project.mappingState.subjectRows?.map((row) => row.subject)).size
-      : processingSubjectCount;
+  const isBids = project?.projectMeta.dataSource === "bids";
+  const subjectCount = isBids
+    ? new Set(project.mappingState.subjectRows?.map((row) => row.subject)).size
+    : processingSubjectCount;
   const navbarCollapsed = project?.uiState.navbarCollapsed ?? true;
 
   async function handlePhaseNavigation(phase: ProjectPhase) {
@@ -481,7 +484,9 @@ export default function Layout({ onOpenSettings }: LayoutOutletContext) {
             <Text size="sm" data-testid="layout-footer-project-name">
               Project: {project.projectMeta.name}
             </Text>
-            <Text size="sm">Subjects: {subjectCount}</Text>
+            <Text size="sm" data-testid="layout-footer-subject-count">
+              {isBids ? "Mapped subjects" : "Available subjects"}: {subjectCount}
+            </Text>
           </Group>
         </AppShell.Footer>
       ) : null}

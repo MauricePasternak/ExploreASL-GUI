@@ -1,3 +1,4 @@
+import { notifications, notificationsStore } from "@mantine/notifications";
 import { invoke } from "@tauri-apps/api/core";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { showErrorNotification } from "./errorNotifications";
@@ -15,6 +16,7 @@ import { projectRequest } from "./projectPersistence";
 import { commands } from "./ipc";
 
 vi.mock("./errorNotifications", () => ({ showErrorNotification: vi.fn() }));
+vi.unmock("@mantine/notifications");
 
 beforeEach(() => {
   resetProjectLifecycleForTests();
@@ -26,6 +28,7 @@ beforeEach(() => {
   vi.mocked(showErrorNotification).mockClear();
 });
 afterEach(() => {
+  notifications.clean();
   useProjectStore.getState().cancelAutosave();
   resetProjectLifecycleForTests();
   vi.useRealTimers();
@@ -109,7 +112,7 @@ describe("native project client", () => {
       expect.objectContaining({
         id: "project-save:project-1",
         title: "Project not saved",
-        message: "Project changes could not be saved.",
+        message: "Project: Project",
         details: useProjectStore.getState().saveError,
         error: expect.objectContaining({
           category: "durability_uncertain",
@@ -302,7 +305,7 @@ describe("native project client", () => {
     expect(showErrorNotification).toHaveBeenLastCalledWith({
       id: "project-save:project-1",
       title: "Project not saved",
-      message: "Project changes could not be saved.",
+      message: "Project: Project",
       details:
         "Correct any invalid fields, then try Save again. Keep the project open until saving succeeds.",
       error: expect.objectContaining({ cause: diagnostic }),
@@ -350,6 +353,17 @@ describe("native project client", () => {
       draftErrors: { parameter: "Correct parameter" },
       isDirty: true,
     });
+
+    const { id, title, message } = vi.mocked(showErrorNotification).mock.calls[0][0];
+    notifications.show({ id, title, message, color: "red", autoClose: false });
+    notifications.show({ id: "project-save:other", title, message: "Other", color: "red" });
+    useProjectStore.getState().setDraftError("parameter", null);
+    vi.mocked(invoke).mockResolvedValueOnce(projectFixture());
+    await useProjectStore.getState().saveProject();
+    expect(notificationsStore.getState().notifications).toMatchObject([
+      { id, title: "Save issue resolved", color: "gray", autoClose: false, message },
+      { id: "project-save:other", title, color: "red" },
+    ]);
   });
 
   it("keeps native diagnostics in logs and causes while presenting readable request errors", async () => {

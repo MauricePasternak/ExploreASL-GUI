@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { notifications } from "@mantine/notifications";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestMantineProvider as MantineProvider } from "../test/render";
@@ -158,13 +159,13 @@ describe("Layout", () => {
       const { unmount } = renderLayout();
 
       act(() => useProjectStore.getState().acceptSnapshot(confirmed));
-      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Subjects: 1");
+      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Mapped subjects: 1");
       expect(useProcessingStore.getState().availableSubjects).toEqual([]);
 
       unmount();
       useImportStore.getState().resetBidsReview();
       renderLayout();
-      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Subjects: 1");
+      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Mapped subjects: 1");
 
       act(() => {
         useProcessingStore.getState().setAvailableSubjects([
@@ -183,7 +184,7 @@ describe("Layout", () => {
           project: projectView(next),
         });
       });
-      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Subjects: 0");
+      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Mapped subjects: 0");
     },
   );
 
@@ -198,7 +199,7 @@ describe("Layout", () => {
 
     renderLayout();
 
-    expect(screen.getByTestId("layout-footer")).toHaveTextContent("Subjects: 2");
+    expect(screen.getByTestId("layout-footer")).toHaveTextContent("Available subjects: 2");
   });
 
   it("shows project name and phase navigation when a project is loaded", () => {
@@ -1099,6 +1100,10 @@ describe("Layout", () => {
     await waitFor(() => {
       expect(saveProject).toHaveBeenCalledTimes(1);
     });
+    // The save completed but the project is still dirty, e.g. a later edit was rejected.
+    expect(notifications.show).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Project Saved" }),
+    );
   });
 
   it("saves the project when Ctrl+S keyboard shortcut is pressed", async () => {

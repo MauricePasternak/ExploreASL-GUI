@@ -1,3 +1,4 @@
+import { notifications, notificationsStore } from "@mantine/notifications";
 import { create } from "zustand";
 import { showErrorNotification } from "../lib/errorNotifications";
 import type {
@@ -292,11 +293,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   },
   saveProject: async (options) => {
     const lease = captureProjectLease();
-    if (!get().project) return;
+    const meta = get().project?.projectMeta;
+    if (!meta) return;
     if (lease && !isProjectWorkAccepted() && !options?.allowClosedAdmission)
       throw new Error("Project transition is in progress; save was not admitted.");
     get().cancelAutosave();
     const attempt = ++latestSave;
+    const notificationId = `project-save:${meta.id}`;
     set({ saving: true });
     let writeStarted = false;
     try {
@@ -310,6 +313,16 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       if (isCurrentProjectLease(lease)) {
         get().acceptSnapshot(saved);
         if (attempt === latestWrite) updateProjectStatus({ writeError: null });
+        if (attempt === latestSave && !get().isDirty) {
+          // Keep the original details available until dismissal, including for queued errors.
+          notifications.updateState(notificationsStore, (items) =>
+            items.map((item) =>
+              item.id === notificationId
+                ? { ...item, title: "Save issue resolved", color: "gray", priority: 0 }
+                : item,
+            ),
+          );
+        }
       }
     } catch (error) {
       const latestAttempt = writeStarted ? latestWrite : latestSave;
@@ -317,9 +330,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         // Draft failures stay field-owned and must not replace an actual save failure.
         if (writeStarted) updateProjectStatus({ writeError: failure(error) });
         showErrorNotification({
-          id: `project-save:${lease.projectId}`,
+          id: notificationId,
           title: "Project not saved",
-          message: "Project changes could not be saved.",
+          message: `Project: ${get().project?.projectMeta.name ?? meta.name}`,
           details:
             error instanceof ProjectStorageError
               ? projectStorageErrorMessage(error)
