@@ -29,6 +29,11 @@ pnpm test:e2e
 On headless Linux, use `xvfb-run -a dbus-run-session -- pnpm test:e2e`. A private D-Bus
 session also avoids single-instance collisions with an already-running desktop app.
 
+The [disagreement test](test/specs/manifest-resolution.e2e.ts) resolves reviewer
+disagreements and checks that the manifest preview shows 33% initial
+agreement (one of three visits). The test then saves a TSV and checks the
+original and final ratings for three visits and four ASL runs.
+
 `pnpm test:e2e` builds a debug, non-bundled native app first. To build once and reuse it:
 
 ```sh

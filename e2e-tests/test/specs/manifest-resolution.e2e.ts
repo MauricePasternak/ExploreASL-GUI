@@ -1,4 +1,6 @@
 import { $, $$, browser, expect } from "@wdio/globals";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import {
   MANIFEST_DISAGREEMENTS_ROUTE,
@@ -8,9 +10,6 @@ import {
 } from "../support/application";
 
 describe("Manifest verdict resolution", () => {
-  beforeEach(async () => {
-    await resetAndLoadScenario(MANIFEST_DISAGREEMENTS_SCENARIO, MANIFEST_DISAGREEMENTS_ROUTE);
-  });
   afterEach(async () => {
     await resetToLanding();
   });
@@ -30,7 +29,11 @@ describe("Manifest verdict resolution", () => {
     });
   }
 
-  it("resolves seeded reviewer disagreements before allowing preview", async () => {
+  it("resolves disagreements before preview and exports original and final ratings", async () => {
+    const projectRoot = await resetAndLoadScenario(
+      MANIFEST_DISAGREEMENTS_SCENARIO,
+      MANIFEST_DISAGREEMENTS_ROUTE,
+    );
     await expect($("[data-testid='verdict-resolution']")).toHaveText(
       expect.stringContaining("Verdict Resolution"),
     );
@@ -56,5 +59,38 @@ describe("Manifest verdict resolution", () => {
     await expect($("[data-testid='resolution-next-button']")).toBeEnabled();
     await $("[data-testid='resolution-next-button']").click();
     await expect($("[data-testid='manifest-preview']")).toBeDisplayed();
+    await expect($("[data-testid='agreement-overall-table']")).toHaveText(
+      expect.stringContaining("33% (1/3)"),
+    );
+
+    const path = join(projectRoot, "ratings.tsv");
+    await $("[data-testid='export-ratings-path']").click();
+    await $("[data-testid='export-ratings-path-input']").setValue(path);
+    await $("[data-testid='export-ratings-path-confirm']").click();
+    await $("[data-testid='export-ratings-path-dialog']").waitForExist({ reverse: true });
+
+    // This fixture has one scan per run and no multiline fields.
+    const [header, ...rows] = (await readFile(path, "utf8"))
+      .split("\n")
+      .map((row) => row.split("\t"));
+    const columns = [
+      "Subject",
+      "Session",
+      "Run",
+      "Reviewer 1 (Reviewer A) verdict",
+      "Reviewer 2 (Reviewer B) verdict",
+      "Initial agreement",
+      "Final verdict",
+      "Resolution reason",
+    ].map((name) => header.indexOf(name));
+    expect(rows.map((row) => columns.map((column) => row[column]))).toEqual([
+      ["01", "01", "", "pass", "fail", "split", "pass", ""],
+      ["01", "01", "1", "pass", "pass", "unanimous", "pass", ""],
+      ["02", "01", "", "fail", "pass", "split", "fail", "motion"],
+      ["02", "01", "1", "pass", "pass", "unanimous", "pass", ""],
+      ["02", "01", "2", "fail", "pass", "split", "fail", "motion"],
+      ["03", "01", "", "pass", "pass", "unanimous", "pass", ""],
+      ["03", "01", "1", "pass", "pass", "unanimous", "pass", ""],
+    ]);
   });
 });

@@ -133,7 +133,7 @@ async function waitForBridge(): Promise<void> {
 export async function resetAndLoadScenario(
   scenario: "manifest-disagreements",
   route: string,
-): Promise<void> {
+): Promise<string> {
   await resetToLanding();
   scenarioRoot = await mkdtemp(join(tmpdir(), "easl-e2e-"));
   const document = projectFixture(
@@ -211,6 +211,7 @@ export async function resetAndLoadScenario(
   await assertBridgeCall("navigate", route);
   await assertBridgeCall("ready");
   await waitForRoute(route);
+  return scenarioRoot;
 }
 
 export async function resetToLanding(): Promise<void> {
