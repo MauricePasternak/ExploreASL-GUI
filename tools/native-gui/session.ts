@@ -68,7 +68,7 @@ async function freePort(): Promise<number> {
   await new Promise<void>((resolve, reject) =>
     server.close((error) => (error ? reject(error) : resolve())),
   );
-  // ponytail: release before driver bind; retry launch if another process claims this ephemeral port.
+  // Retry launch if another process claims the released port before the driver binds.
   return port;
 }
 
@@ -760,7 +760,7 @@ export class NativeGuiSession {
             return "";
           return current;
         });
-        // ponytail: sample the route twice; verify later page work with a destination control.
+        // Two matching samples only show route stability; wait for a destination control for readiness.
         return route !== "" && route === previous;
       },
       {

@@ -304,11 +304,12 @@ target first, preserving nested/page scroll positions. Deltas are CSS pixels, bo
 to ±10000; positive `delta_y` scrolls down. Canvas handlers may interpret wheels as
 zoom/slice controls instead. Hover/drag results label resolved viewport coordinates.
 
-`copy_project` copies a directory containing `project.easl` into writable workspace,
+`copy_project` copies a directory containing `project.easl` into the writable workspace,
 preserves dataset directory name, and adds the copy to isolated **Recent Projects**.
 Open it using its Recent Projects button; normal validation/access checks still apply.
-For repository datasets, call it with `test/ds000240`, `test/ds007116` or `test/test_GENFI`
-(absolute source paths also work). Copies may be several GB; filesystem reflinks are
+Use a repository-relative or absolute path to a project with `project.easl` schema 2.
+The copier preserves project metadata without conversion and leaves the original
+dataset untouched. Copies may be several GB; filesystem reflinks are
 attempted when supported, otherwise normal copies are made. Native choosers still need
 manual help; use the app's path-entry alternatives for unattended workflows. Settings start empty unless a profile template
 is explicitly supplied; personal settings are never imported automatically.
@@ -355,11 +356,6 @@ template. Plain `launch()` after `close()` reuses the latest workspace and its s
 settings. An invalid profile template leaves that reusable workspace unchanged.
 Profile seeding requires no app rebuild; reconnect the MCP server via
 `/mcps` after controller changes so agents see the updated launch arguments.
-
-Existing repository sample `.easl` files may be schema version 1, while current native
-model requires version 2. Copier deliberately preserves metadata; it does not migrate
-or reset projects. Use compatible app build or initialize **copied** metadata using
-current native/test setup before opening. Original datasets remain untouched.
 
 ## Isolation and limits
 

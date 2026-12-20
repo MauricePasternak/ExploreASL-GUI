@@ -10,7 +10,7 @@ use tauri_specta::{Builder, ErrorHandlingMode, collect_commands};
 
 pub(crate) fn command_registry() -> Builder<tauri::Wry> {
     Builder::new()
-        // ponytail: preserve existing JSON numbers; use strings if integer precision becomes necessary.
+        // Preserve JSON numbers; use strings if integers must be exact beyond JS's safe range.
         .dangerously_cast_bigints_to_number()
         .types(&json_wire_types())
         .commands(collect_commands![

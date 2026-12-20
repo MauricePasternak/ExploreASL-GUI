@@ -209,7 +209,7 @@ fn validate_acquisition_metadata(metadata: &BidsAslMetadata) -> AnyResult<()> {
             .map(str::trim)
             .filter(|part| !part.is_empty())
             .map(|part| {
-                // ponytail: decimal/exponent strings; add JS radix literals if needed.
+                // Accept decimal and exponent notation, but not JavaScript radix literals.
                 let number = part.parse::<f64>()?;
                 anyhow::ensure!(number.is_finite(), "Expected a finite number");
                 Ok(Value::from(number))

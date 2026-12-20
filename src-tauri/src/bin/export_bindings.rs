@@ -24,7 +24,7 @@ fn files(directory: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
 fn export(directory: &Path) -> Result<()> {
     let path = directory.join("bindings.ts");
     exploreasl_gui_lib::export_bindings(&path)?;
-    // ponytail: rc.26-only output fix; remove when upstream honors noUnused*.
+    // Remove this rc.26 workaround once upstream output passes TypeScript's noUnused* checks.
     // Preserve the assertion's type check without relaxing compiler options.
     let generated = fs::read_to_string(&path)?.replace(
         "const _assertTypedErrorFollowsContract: <T, E>(result: Promise<T>) => Promise<any> = typedError;",

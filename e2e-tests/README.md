@@ -1,213 +1,165 @@
-# Native E2E tests
+# Native end-to-end tests
 
-Native E2E tests use WebdriverIO, `tauri-driver`, and a compiled Tauri window. Run commands from
-repository root. Do not embed machine-specific paths; use the overrides below.
+WebdriverIO drives a compiled Tauri window through `tauri-driver`. The default
+tests use a temporary project with simulated review data. They need no MATLAB,
+ExploreASL installation or study download. [Real processing](#opt-in-real-analysis-linux)
+requires a separate command and a compatible container image.
 
-## Prerequisites
+For smaller checks, see [Verify without MATLAB](../CONTRIBUTING.md#verify-without-matlab)
+and the [synthetic BIDS fixture](../test/fixtures/bids-inheritance/README.md).
 
-- Node 22 and pnpm 12.16.1.
-- Rust/Cargo, Tauri platform dependencies, and `tauri-driver` available on `PATH` or through
-  `E2E_TAURI_DRIVER`.
-- Linux: WebKitGTK WebDriver and a display. CI supplies `webkit2gtk-driver` and runs under Xvfb.
-  The harness selects X11 explicitly, including when launched from a Wayland desktop.
+## Run the default tests locally
 
-Install dependencies:
-
-```sh
-pnpm install
-pnpm --dir e2e-tests install
-```
-
-## Run
+Use the [desktop build prerequisites](../CONTRIBUTING.md#run-the-desktop-app):
+Node.js 22.x (at least 22.22.2), pnpm 12.16.1, stable Rust/Cargo and Tauri v2
+platform dependencies. On Linux, install WebKitGTK WebDriver (`webkit2gtk-driver`
+on Ubuntu) and provide an X11 display. The driver selects X11 even on Wayland.
+Keep `127.0.0.1:4444` free. Run all commands from the repository root.
 
 ```sh
+pnpm install --frozen-lockfile
+pnpm --dir e2e-tests install --frozen-lockfile
+cargo install tauri-driver --locked
 pnpm test:e2e:unit
 pnpm typecheck:e2e
 pnpm test:e2e
 ```
 
-On headless Linux, use `xvfb-run -a dbus-run-session -- pnpm test:e2e`. A private D-Bus
-session also avoids single-instance collisions with an already-running desktop app.
+On headless Linux, replace the last command with
+`xvfb-run -a dbus-run-session -- pnpm test:e2e`. Install Xvfb and D-Bus for
+this command. A private D-Bus session avoids conflicts with an open desktop app.
 
-The [disagreement test](test/specs/manifest-resolution.e2e.ts) resolves reviewer
-disagreements and checks that the manifest preview shows 33% initial
+**Expected result:** the [landing tests](test/specs/landing.e2e.ts) find the
+ExploreASL title and **Open Settings**. The [disagreement test](test/specs/manifest-resolution.e2e.ts)
+opens **Verdict Resolution** with three rows. One visit is already resolved.
+The `sub-02` visit and its second run are pending, so preview is disabled.
+Bulk resolution changes both to **Resolved**, shows **All disagreements resolved**
+and allows the test to open the manifest preview. The preview shows 33% initial
 agreement (one of three visits). The test then saves a TSV and checks the
 original and final ratings for three visits and four ASL runs.
 
-`pnpm test:e2e` builds a debug, non-bundled native app first. To build once and reuse it:
+The [test helper](test/support/application.ts) and [test-only bridge](../src/e2e/bridge.ts)
+seed reviewer decisions, QC values and completed processing state. This checks
+the review controls. It neither runs ExploreASL nor validates scientific results.
+
+### Builds and diagnostics
+
+`pnpm test:e2e` builds a debug app with `VITE_E2E=1` and no installer.
+To reuse a build, run the first command once and repeat the second:
 
 ```sh
 VITE_E2E=1 pnpm tauri build --debug --no-bundle
 E2E_SKIP_BUILD=1 pnpm test:e2e
 ```
 
-`E2E_SKIP_BUILD=1` skips only the WebdriverIO `onPrepare` build and requires an existing E2E
-build. The build helper always sets `VITE_E2E=1`.
+`E2E_SKIP_BUILD=1` requires an existing E2E build. Leave `VITE_E2E` unset
+for production. Check that the production bundle excludes bridge and fixture
+markers with `pnpm build && pnpm check:e2e-bundle`.
 
-## E2E gate and production check
+- `E2E_APP_PATH` overrides the debug app in `src-tauri/target/debug/`.
+- `E2E_TAURI_DRIVER` overrides driver lookup on `PATH` and in Cargo's `bin` directory.
+- `E2E_ARTIFACT_DIR` overrides `e2e-tests/artifacts/`. For startup failures,
+  check the WebdriverIO logs and `tauri-driver-<worker-pid>.log`. Failed tests
+  with a live session also capture a screenshot, page HTML and JSON diagnostics.
 
-The bridge is installed and dynamically loaded only when `VITE_E2E === "1"`. Normal builds must
-not enable it. Check the production bundle with:
+## Opt-in real analysis (Linux)
 
-```sh
-pnpm build && pnpm check:e2e-bundle
-```
+**The custom beta SIF used for the local result below has no public download
+URL.** The public dataset alone is insufficient. Obtain a compatible compiled
+ExploreASL image and its trusted SHA-256 separately. The image must contain
+`run_xASL_latest.sh` and `VERSION_*` under `/opt/xasl/xASL_latest/`, plus
+MATLAB Runtime at `/opt/mcr/v97/`. No licensed MATLAB or compiler is launched.
 
-The bundle check rejects E2E bridge, scenario, and fixture markers.
+Use the dependencies above, working host Apptainer, enough RAM and disk for
+the runtime and processing, and network access for missing inputs. Run on the
+host, outside the `native_gui` Bubblewrap sandbox. Do not relax sandbox or
+host security to enable Apptainer.
 
-## Bridge, routing, and scenarios
-
-The enabled app exposes `window.__E2E__`:
-
-- `ready()` waits until the app reports its current route.
-- `reset()` clears stores and returns to `/`.
-- `seed("manifest-disagreements")` loads the current named fixture.
-- `navigate(path)` uses the app router.
-- `currentRoute` and `currentScenario` expose readiness diagnostics.
-
-WDIO support functions wrap this API: `resetToLanding()` and
-`resetAndLoadScenario(scenario, route)`. Pass router paths with a leading `/`, not a hash. The
-app uses `createHashRouter`, so navigating to `/overview` produces a browser URL ending in
-`#/overview`; `currentRoute` reports the logical router location. Do not manipulate the URL as a
-history-router path or add duplicate routes.
-
-To add a named scenario, add its literal and seed implementation in `src/e2e/bridge.ts`, extend
-the typed support helper in `test/support/application.ts`, then add a descriptive
-`test/specs/<name>.e2e.ts` test using the reset/seed helper. Add bridge unit coverage in
-`src/e2e/bridge.test.ts`.
-
-## Artifacts and path overrides
-
-Failed tests write sanitized test-title artifacts (`.png`, `.html`, `.json`) to
-`e2e-tests/artifacts/` by default. Override the directory with
-`E2E_ARTIFACT_DIR=<artifact-dir>`.
-WebdriverIO logs and `tauri-driver-<worker-pid>.log` are saved there even when session creation
-fails, before screenshots or page diagnostics are available. Unix teardown stops the driver's
-own process group so failed startup cannot leave its native app running.
-Startup rejects an already-occupied driver port rather than attaching to another driver's app
-and inheriting its settings environment.
-
-- `E2E_APP_PATH=<native-app>` overrides the debug application path.
-- `E2E_TAURI_DRIVER=<driver>` overrides `tauri-driver`.
-- Without overrides, application and driver names/suffixes resolve for the current platform;
-  driver lookup checks `PATH`, then `CARGO_HOME`, then the user Cargo bin directory.
-
-## CI
-
-The [CI workflow](../.github/workflows/ci.yml) checks the production frontend
-bundle for test-only markers.
-
-CI installs native dependencies, Rust, `tauri-driver`, and both lockfiles; runs helper tests and
-E2E typecheck; builds with `VITE_E2E=1`; then runs
-`xvfb-run -a env E2E_SKIP_BUILD=1 pnpm test:e2e`. Failure artifacts upload from the default
-artifact directory.
-
-Browser Playwright tests and a platform IPC shim are intentionally deferred: production has broad
-direct Tauri IPC dependencies. Native WDIO is authoritative now.
-
-## Opt-in real analysis (slow, Linux only)
-
-Fast `test:e2e` never discovers the real-analysis spec or downloads its inputs. Explicit run:
+Replace the absolute path below. The checksum shown is **only** for the
+historical beta image. For another compatible image use its own SHA-256.
 
 ```sh
 E2E_SIF_PATH=/absolute/path/to/compiled-exploreasl.sif \
-E2E_SIF_SHA256=<64-character-sha256> \
-E2E_ANALYSIS_DATASET=/optional/read-only/local/ds003151 \
+E2E_SIF_SHA256=ca88e7a7bf1eef259f05f5ed9894f7b7b9a03329217e499c486fdbaa24de6bf4 \
 xvfb-run -a dbus-run-session -- pnpm test:e2e:full-analysis
 ```
 
-Requires working host Apptainer (`E2E_APPTAINER_PATH` optionally overrides the GUI profile's
-executable), enough free RAM/disk for MATLAB Runtime and processing, and network access for
-missing fixture files. No licensed MATLAB or compiler is launched. Supplied SIF must contain
-`/opt/xasl/xASL_latest/run_xASL_latest.sh`, `VERSION_*`, and runtime `/opt/mcr/v97/`.
-Beta SIF checksum used by the successful local integration run (see qualification status below):
-`ca88e7a7bf1eef259f05f5ed9894f7b7b9a03329217e499c486fdbaa24de6bf4`.
-No public download URL currently exists for that custom image; obtain it separately.
+Optionally set `E2E_APPTAINER_PATH` to override `apptainer` in the GUI
+profile and `E2E_ANALYSIS_DATASET` to a read-only local `ds003151` root.
+The [runner](run-full-analysis.ts) verifies the SIF before building or fetching
+data. The same `E2E_SKIP_BUILD=1` option applies.
 
-Runner verifies the SIF before launch, builds unless `E2E_SKIP_BUILD=1`, then creates a fresh
-disposable project and isolated HOME/XDG settings/cache/runtime/temp/MCR paths **before** starting
-WDIO, its driver, or the app. Settings are configured through the real GUI. No bridge seed, IPC
-shim, fake executor, ready marker, or historical derivative is used. Do not run this inside the
-`native_gui` Bubblewrap sandbox or relax host/sandbox security to make Apptainer work.
-Driver/app working directory is isolated temp, not the repository; Apptainer's automatic CWD
-bind must not accidentally expose the checkout or original dataset to scientific workers.
-`APPTAINER_HOME` explicitly binds the isolated home at its own path inside the container;
-changing host `HOME` alone does not replace Apptainer's passwd-derived home mount. Container
-`TMPDIR` also points inside that bound home. Runtime paths use short OS-temp directories to
-avoid Unix socket path-length limits; settings/native logs copy into the artifact directory
-after WDIO exits. Runtime/home caches remain at their separately printed path for diagnosis.
+### Public inputs and workflow
 
-Fixture: OpenNeuro `ds003151`, CC0, release 2.0.1, metadata commit
-`8e9c27bfceeedbd9ab814a08272d5ed1782f221d`. Only `sub-170/ses-hormoneabsent` and
-`sub-172/ses-hormoneabsent`: one T1w, PASL timeseries with included M0, and exact JSON/context
-per BIDS session (= ExploreASL Visit), plus root description/README. Each timeseries contains
-one M0 volume followed by 44 label/control pairs. Four images total (~31 MiB), fetched from public
-OpenNeuro S3; metadata fetched at the pinned Git commit. Images were verified against pinned
-git-annex MD5E keys; every file now has a fixed size/SHA256, including local reuse. A present but
-altered local file fails rather than silently replacing it. Originals remain read-only; no
-symlinks or hardlinks to scientific inputs. Participants metadata is not copied from the full
-cohort; the GUI generates derivative participants for the selected subset.
-The two source slice-timing arrays differ, so metadata review retains two acquisition groups.
+The [input list and hashes](test/support/full-analysis-fixture.ts) pin ten
+files from [OpenNeuro ds003151, release 2.0.1](https://openneuro.org/datasets/ds003151/versions/2.0.1)
+(CC0). Metadata come from commit `8e9c27bfceeedbd9ab814a08272d5ed1782f221d`;
+the four images (~31 MiB) come from OpenNeuro S3 and were checked against
+the pinned git-annex MD5E keys. Local files are copied, never linked. Missing
+files are downloaded. A size or SHA-256 mismatch fails the run.
 
-Workflow: onboarding → valid Apptainer profile → manual folder path → reviewed BIDS setup →
-metadata/subject review → Parameters (explicit low-quality try-out, extracted M0, Total atlas) →
-Structural + ASL (one worker) → Population independently, as required by product eligibility.
-Source `M0Type: Included` is preserved; the engine's BIDS2Legacy step extracts derivative `M0.nii`
-before ASL processing, which uses the `separate_scan` calibration option.
-The test waits for settled/acknowledged successful native results, GUI completion indicators,
-fresh module locks, readable CBF NIfTI data and QC JSON, Population mean template and ROI tables.
-Read-only durable result inspection supplements GUI status; it never starts or changes work.
-Each run is bounded at 90 minutes; the whole Mocha case at 95 minutes. Failure teardown requests
-GUI Stop and project close. Project/settings/log artifacts stay under the printed
-`e2e-tests/artifacts/full-analysis-*` directory, on success too. Never delete that directory
-until scientific workers have settled; interrupted WebDriver/app termination may require manual
-inspection. No global process kill or automatic project cleanup is performed.
+The subset includes the root description and README, plus `ses-hormoneabsent`
+for `sub-170` and `sub-172`. Each visit has one T1w image, one PASL series
+(M0 followed by 44 label/control pairs), ASL JSON and a context file. The GUI
+generates participant data for the subset. Different slice timings produce
+two metadata groups.
 
-**Scientific limit:** this is integration/execution/output-readability coverage, not scientific
-qualification or numerical equivalence. Acquisition metadata is unchanged: `RepetitionTime` and
-`RepetitionTimePreparation` both equal 4 s, but matching values alone do not validate timing or
-calibration. The successful run inferred the readout from `PulseSequenceType: "ASL"`, warned about
-inconsistent slice timings, assumed zero background-suppression pulses for 2D despite the source
-suppression flag, and applied the Siemens factor-10 M0 correction. Visual QC also warned about high
-intensities in sub-172's SNR image. These observations and PASL bolus timing require separate
-scientific assessment. Quantification is not disabled, no acquisition values are patched, and no
-CBF range/golden is asserted. Low-quality mode does not qualify a clinical/research protocol.
+The [full test](test/full-analysis/full-analysis.e2e.ts) configures Apptainer
+in the GUI, creates a fresh BIDS project, reviews both groups and selects
+low-quality mode, the Total atlas and `separate_scan` calibration. Source
+`M0Type: Included` stays intact: BIDS2Legacy extracts `M0.nii` before ASL
+processing. Quantification stays enabled. No processing state is seeded.
 
-CI: manually dispatch **CI** with `full_analysis=true`, an accessible HTTPS `sif_url`, and its
-`sif_sha256`. Missing/invalid inputs fail; no invented URL or silent skip. PR/push jobs stay fast.
-The existing native E2E job installs Apptainer only for this opt-in, checks the SIF download,
-runs the same isolated command, and uploads diagnostics plus project output (excluding large
-runtime caches). Hosted runner capacity and image compatibility remain prerequisites.
+Structural and ASL run with one worker, then Population runs separately.
+The test checks acknowledged completion, GUI status, fresh module locks,
+readable CBF and Population NIfTIs, QC JSON, the Population mean template and
+Total ROI statistics for both subjects. The timeout is 90 minutes per processing
+wait and 95 minutes for the entire test case.
 
-### Qualification status
+The runner isolates `HOME`, XDG directories, temporary files, Apptainer and
+runtime caches before starting WebdriverIO. It binds the isolated home via
+`APPTAINER_HOME` and uses a temporary working directory to avoid automatically
+mounting the checkout. It prints both the runtime directory and the project
+directory (`e2e-tests/artifacts/full-analysis-*` by default). Both persist
+after the run, including settings and logs. Teardown requests **Stop** if
+available and attempts to close the project. After interruption, check that
+workers have exited before deleting either directory.
 
-**Local native GUI integration passed on 2026-11-06:** both subjects completed Structural + ASL,
-then the separate Population run completed. WDIO reported one passing test in 16m 42.8s (16m 44s
-including startup/teardown). Both native results were acknowledged `completed`, with zero failed
-workers and expected target counts of four and one. Fresh module locks, readable CBF and Population
-NIfTIs, QC JSON, Population mean template, and Total ROI statistics passed their assertions.
-All ten fixture inputs remained byte-identical after processing; persisted metadata retained
-`BolusCutOffTechnique: "PICORE"` in both groups. Scientific qualification remains separate.
+### Historical local result and scientific limits
 
-Successful artifacts: `e2e-tests/artifacts/full-analysis-lMdunL/`, including
-`full-analysis-completed.png`, the `ds003151/` project and outputs, and native log
-`data/com.mpasternak.exploreasl-gui-v0/logs/exploreasl_gui.log`. The log records worker exit zero
-and completed settlement at lines 3382–3385 and 3668–3671; project closure succeeded at line 3687.
-Hosted full-analysis CI has not been exercised; it still needs an accessible pinned SIF URL.
+On **2026-11-06**, one local test passed in **16 min 42.8 s** (16 min 44 s
+including startup and teardown). Both runs completed with zero failed workers
+across four Structural/ASL targets and one Population target. The output checks
+passed. After Population, all four subject-module cells still showed **Complete**,
+with **2 of 2 sessions ready** and Population complete. All ten inputs remained
+byte-identical and both groups retained `BolusCutOffTechnique: "PICORE"`.
 
-Dashboard status retention is now verified: after Population, the test and inspected final
-screenshot show all four Structural/ASL cells still Complete, 2 of 2 sessions ready, and Population
-Complete. The bounded fix preserves subject-module presentation through Population-only snapshots
-without retaining historical Population target progress or changing subject-module rerun invalidation.
+This measures execution and output readability. There is no CBF reference
+range or numerical equivalence check. Low-quality mode does not qualify a
+clinical or research protocol. In that run:
 
-[BIDS defines BolusCutOffTechnique as a string](https://github.com/bids-standard/bids-specification/blob/master/src/schema/objects/metadata.yaml),
-not an exclusive enum. The native project model, frontend schema, and editor now preserve free
-strings; regression checks cover scan, editing, save/reopen, and studyPar preservation. The test
-also waits for expanded metadata values to be displayed/stable and fails promptly on scan errors.
-Native processing derives `subjectFolder` in the executor namespace (host root for MATLAB,
-existing `/data` binding for Apptainer), without extra binds or duplicated rawdata.
+- `RepetitionTime` and `RepetitionTimePreparation` both equaled 4 s. That
+  does not establish correct PASL bolus timing or calibration.
+- The engine inferred the readout from `PulseSequenceType: "ASL"`, warned of
+  inconsistent slice timings, assumed zero background-suppression pulses
+  for 2D despite the suppression flag and applied a Siemens factor-10 M0 correction.
+- Visual QC flagged high intensities in the `sub-172` SNR image.
 
-The former Penn LEAD fixture remains blocked by the compiled engine's separate-M0
-`path_intended_for` parser bug (`e2e-tests/artifacts/full-analysis-axYR0V/`). ds003151's included M0
-avoids that branch without a container rebuild or acquisition changes. Do not patch acquisition
-metadata, seed completion, disable quantification, or weaken the test to bypass failures.
+These findings need separate scientific review. Included M0 also avoids the
+compiled engine's `path_intended_for` parser failure with separate M0 in
+[Penn LEAD](../docs/tutorials/penn-lead/processing.md).
+
+## CI coverage
+
+The [CI workflow](../.github/workflows/ci.yml) checks the production frontend
+bundle for test-only markers. The separate native job runs helper tests,
+typechecking and the default suite on Ubuntu. It builds once with `VITE_E2E=1`, runs
+`xvfb-run -a env E2E_SKIP_BUILD=1 pnpm test:e2e` and uploads diagnostics on failure.
+Push and pull request runs do not fetch analysis data or run the engine.
+
+Full analysis requires a manual **CI** dispatch with `full_analysis=true`,
+an accessible HTTPS `sif_url` and its `sif_sha256`. The job installs Apptainer,
+checks the download, reuses the E2E build and uploads project outputs and
+diagnostics, excluding runtime caches. Missing or invalid inputs fail the job.
+Hosted full analysis has not been exercised. It depends on image availability,
+compatibility and runner capacity.

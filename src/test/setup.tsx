@@ -21,7 +21,7 @@ class ResizeObserverMock {
 Object.defineProperty(window, "matchMedia", {
   writable: true,
   value: vi.fn((query: string) => ({
-    // ponytail: only unrestricted columns and reduced motion match; browser tests cover layout.
+    // Only unrestricted columns and reduced motion match; browser tests cover layout.
     matches: query.trim() === "" || query === "(prefers-reduced-motion: reduce)",
     media: query,
     onchange: null,
