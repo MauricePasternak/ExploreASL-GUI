@@ -72,7 +72,7 @@ describe("PageHelpButton", () => {
       expect(screen.getByTestId("page-help-modal")).toBeInTheDocument();
       expect(screen.getByText("Ingest DICOMs")).toBeInTheDocument();
       expect(screen.getByText(/Scan a local raw data directory/i)).toBeInTheDocument();
-      expect(screen.getByText(/Click 'Select Source Directory'/i)).toBeInTheDocument();
+      expect(screen.getByText(/Click Browse and choose the source folder/i)).toBeInTheDocument();
     });
   });
 
@@ -90,7 +90,9 @@ describe("PageHelpButton", () => {
       expect(
         screen.getByText(/Map raw scanner labels to standardized BIDS modalities/i),
       ).toBeInTheDocument();
-      expect(screen.getByText(/Subject Rename: Click to rename subjects/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/In Subjects, check for invalid or duplicate output IDs/i),
+      ).toBeInTheDocument();
     });
   });
 
@@ -103,10 +105,10 @@ describe("PageHelpButton", () => {
     await waitFor(() => {
       expect(screen.getByText("Configure Pipeline Parameters")).toBeInTheDocument();
       expect(
-        screen.getByText(/Fine-tune and customize the processing options/i),
+        screen.getByText(/Choose processing settings that match your acquisition protocol/i),
       ).toBeInTheDocument();
       expect(
-        screen.getByText(/Navigate through the tabs: Structural, ASL, Population/i),
+        screen.getByText(/Under Study, calibration & atlases, review processing quality/i),
       ).toBeInTheDocument();
     });
   });
@@ -120,7 +122,7 @@ describe("PageHelpButton", () => {
     await waitFor(() => {
       expect(screen.getByText("Run Processing Pipeline")).toBeInTheDocument();
       expect(
-        screen.getByText(/Select subjects and execute the main ExploreASL processing modules/i),
+        screen.getByText(/Process selected visits, then run Population analysis separately/i),
       ).toBeInTheDocument();
     });
   });
@@ -162,7 +164,9 @@ describe("PageHelpButton", () => {
     await waitFor(() => {
       expect(screen.getByText("Select Data Source")).toBeInTheDocument();
       expect(
-        screen.getByText(/Choose a qCBF stats file and optionally join external covariates/i),
+        screen.getByText(
+          /Choose a Population statistics table and optionally join external covariates/i,
+        ),
       ).toBeInTheDocument();
     });
   });

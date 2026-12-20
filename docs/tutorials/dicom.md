@@ -2,7 +2,7 @@
 
 See how ExploreASL GUI reads a folder of original scanner files and converts them to Brain Imaging Data Structure (BIDS) format. The example files are not provided. You can follow the screenshots without downloading data or running the app. If you try the steps on your own scans, work on a copy of DICOM files you are authorized to use.
 
-The screenshots show a Linux development build. In the public 0.1.2 installer, click **New Project** and choose **Import from DICOM**. In that release, **Completed** does not show a **Committed** count, so check the converted files directly.
+The screenshots show a Linux development build. Some controls may look different on your screen.
 
 ## What the original export looks like
 

@@ -17,8 +17,6 @@ Keep your source and project folders readable and allow enough writable space fo
 3. Set **Parallel workers**. Workers can process different visits at the same time. The maximum shown depends on the computer, and there cannot be more active workers than selected visits.
 4. Click **Start**. If **Resolve before starting** appears, read the message for the missing selection, invalid profile, or other check. If it asks about missing switch choices, go to **Parameters** and click **Confirm missing switch choices** after reviewing them. If the visit list cannot be verified, check that you opened the right project and its files are accessible, then click **Retry**.
 
-> In the public 0.1.2 installer, look for **Modules** and **Workers**.
-
 Use **Source file changes** > **Rebuild converted data from source files** for a Structural or ASL run if the source files changed after setup and the converted inputs need rebuilding. It does not update the acquisition groups in **Import**. If the GUI reports **BIDS setup needs repair**, open **Review repair** and check the listed changes and conflicts. Confirm a suitable repair before trying the run again.
 
 ## Follow the run and check results

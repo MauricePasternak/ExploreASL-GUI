@@ -2,7 +2,7 @@
 
 Follow one example with Penn LEAD scans already in Brain Imaging Data Structure (BIDS) format. The app reads the scan settings without converting DICOM files or running ExploreASL.
 
-1. [Import the Penn LEAD scans](#download-and-copy-the-data) and check them on **BIDS Review**. You can do this with the public 0.1.2 installer. You do not need the unreleased ExploreASL build.
+1. [Import the Penn LEAD scans](#download-and-copy-the-data) and check them on **BIDS Review**. The modified ExploreASL build used for processing is unnecessary for this step.
 2. [Process the scans](processing.md) only if you have a compatible ExploreASL build. Otherwise, stop after import and follow the rest of the example in the screenshots.
 3. [Plot the Population results](visualization.md) and open a cerebral blood flow (CBF) map.
 4. [Review two visits and preview the manifest](manifest.md) with example ratings.
@@ -26,9 +26,7 @@ If you plan to process the scans later, keep the matching T1-weighted image (`*_
 
 ## Create the project
 
-> **Public 0.1.2 installer.** Click **New Project** and select `penn-lead-bids`. Choose **Skip Import — review BIDS metadata**, then click **Continue**. The app skips DICOM conversion and opens **BIDS Review**. Go to [Review the scans](#review-the-scans).
-
-The screenshots show a Linux development build that also reports version 0.1.2.
+The screenshots show a Linux development build. Some controls may look different on your screen.
 
 1. On the home screen, click **Choose folder** under **New project**. Select `penn-lead-bids`, the folder with `dataset_description.json`, not an individual participant or session folder.
 2. In **Use this existing ASL dataset?**, select **Use existing BIDS images**. Check the participant and imaging session counts. The screenshot shows three participants and six sessions. If you copied one session, expect one participant and one session.
@@ -42,10 +40,10 @@ If the app cannot find usable ASL images, check the folder you selected and look
 
 ## Review the scans
 
-1. On **BIDS Review**, check the counts in the review panel, not the footer. The public 0.1.2 installer shows the counts inside each group. **Subjects** counts participants. **Subject / session entries** counts visits. Check the **Subjects** list in each group to see which visits it includes.
-2. The app groups scans by how they were acquired, not by diagnosis or study arm. Keep the suggested **Group label** or give each group a different name you will recognize. The public 0.1.2 installer labels this field **Group Label**.
+1. On **BIDS Review**, check the counts in the review panel. **Subjects** counts participants. **Subject / session entries** counts visits. Check the **Subjects** list in each group to see which visits it includes.
+2. The app groups scans by how they were acquired, not by diagnosis or study arm. Keep the suggested **Group label** or give each group a different name you will recognize.
 3. Check any **Skipped subjects** notice before you confirm. If a visit you expected is missing, check that its files finished downloading and that its image and scan settings are together in `perf`. If **BIDS Review** says **Scan failed** or **No ASL metadata groups detected**, read the message, correct the files or folder access, and click **Retry**.
-4. Click **Confirm and continue**, or **Confirm** in the public 0.1.2 installer. The app opens **ExploreASL Processing Parameters**.
+4. Click **Confirm and continue**. The app opens **ExploreASL Processing Parameters**.
 
 [![BIDS Review with one metadata group and the Confirm and continue button. The Subjects list is closed.](../../images/bids-import/bids-review.png)](../../images/bids-import/bids-review.png)
 

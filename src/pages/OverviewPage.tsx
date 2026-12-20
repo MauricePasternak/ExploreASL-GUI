@@ -128,16 +128,25 @@ export default function OverviewPage() {
     }
   };
 
-  const bibtexEntry = `@article{mutsaerts2020exploreasl-a04, 
-  year     = {2020}, 
-  keywords = {{ASL}, Processing, Software}, 
-  title    = {{ExploreASL}: An image processing pipeline for multi-center {ASL} perfusion {MRI} studies}, 
-  author   = {Mutsaerts, Henk J.M.M. and Petr, Jan and Groot, Paul and Vandemaele, Pieter and Ingala, Silvia and Robertson, Andrew D. and V\\'a\\clav\\u{}, Lena and Groote, Inge and Kuijf, Hugo and Zelaya, Fernando and O'Daly, Owen and Hilal, Saima and Wink, Alle Meije and Kant, Ilse and Caan, Matthan W.A. and Morgan, Catherine and Bresser, Jeroen de and Lysvik, Elisabeth and Schrantee, Anouk and Bj\\o rnebekk, Astrid and Clement, Patricia and Shirzadi, Zahra and Kuijer, Joost P.A. and Wottschel, Viktor and Anazodo, Udunna C. and Pajkrt, Dasja and Richard, Edo and Bokkers, Reinoud P.H. and Reneman, Liesbeth and Masellis, Mario and G\\u nther, Matthias and {MacIntosh}, Bradley J. and Achten, Eric and Chappell, Michael A. and Osch, Matthias J.P. van and Golay, Xavier and Thomas, David L. and Vita, Enrico De and Bj\\o rnerud, Atle and Nederveen, Aart and Hendrikse, Jeroen and Asllani, Iris and Barkhof, Frederik}, 
-  journal  = {{NeuroImage}}, 
-  issn     = {1053-8119}, 
-  doi      = {10.1016/j.neuroimage.2020.117031}, 
-  pmid     = {32526385}, 
-  pages    = {117031}, 
+  const bibtexEntry = String.raw`@article{mutsaerts2020exploreasl-a04,
+  year     = {2020},
+  title    = {{ExploreASL}: An image processing pipeline for multi-center {ASL} perfusion {MRI} studies},
+  author   = {Mutsaerts, Henk J. M. M. and Petr, Jan and Groot, Paul and Vandemaele, Pieter and
+              Ingala, Silvia and Robertson, Andrew D. and V{\'a}clav{\r{u}}, Lena and Groote, Inge and
+              Kuijf, Hugo and Zelaya, Fernando and O'Daly, Owen and Hilal, Saima and
+              Wink, Alle Meije and Kant, Ilse and Caan, Matthan W. A. and Morgan, Catherine and
+              de Bresser, Jeroen and Lysvik, Elisabeth and Schrantee, Anouk and Bj{\o}rnebekk, Astrid and
+              Clement, Patricia and Shirzadi, Zahra and Kuijer, Joost P. A. and Wottschel, Viktor and
+              Anazodo, Udunna C. and Pajkrt, Dasja and Richard, Edo and Bokkers, Reinoud P. H. and
+              Reneman, Liesbeth and Masellis, Mario and G{\"u}nther, Matthias and MacIntosh, Bradley J. and
+              Achten, Eric and Chappell, Michael A. and van Osch, Matthias J. P. and Golay, Xavier and
+              Thomas, David L. and De Vita, Enrico and Bj{\o}rnerud, Atle and Nederveen, Aart and
+              Hendrikse, Jeroen and Asllani, Iris and Barkhof, Frederik},
+  journal  = {{NeuroImage}},
+  issn     = {1053-8119},
+  doi      = {10.1016/j.neuroimage.2020.117031},
+  pmid     = {32526385},
+  pages    = {117031},
   volume   = {219}
 }`;
 
@@ -164,8 +173,7 @@ export default function OverviewPage() {
             ExploreASL GUI Overview
           </Title>
           <Text c="dimmed" size="sm">
-            Welcome! This guide outlines the overall pipeline workflow, terminology, and what
-            happens at each step of your ASL project.
+            Set up a project, process arterial spin labeling (ASL) scans, and review the results.
           </Text>
         </Stack>
         <Button
@@ -181,14 +189,13 @@ export default function OverviewPage() {
       {/* Nomenclature Callout */}
       <Alert
         color="blue"
-        title="Terminology Callout"
+        title="GUI/BIDS and ExploreASL terminology"
         icon={<IconHelpCircle size={18} />}
         data-testid="nomenclature-callout"
       >
         <Text size="sm">
-          ExploreASL is currently transitioning to proper BIDS (Brain Imaging Data Structure)
-          nomenclature. In the GUI, we stick strictly to BIDS terminology, but if you look at the
-          raw MATLAB configuration or older files, you might encounter these legacy equivalents:
+          The GUI uses Brain Imaging Data Structure (BIDS) terms. One session is a visit and can
+          include several runs. Compare these labels when reading ExploreASL logs:
         </Text>
         <Grid mt="sm" gap="xs">
           <Grid.Col span={{ base: 6, sm: 3 }}>
@@ -245,8 +252,9 @@ export default function OverviewPage() {
           </Title>
         </Group>
         <Text size="sm">
-          Before using ExploreASL GUI, you need two pieces of software installed on your machine:{" "}
-          <strong>MATLAB</strong> and <strong>ExploreASL</strong>. Follow the steps below in order.
+          Creating or opening a project requires a valid execution profile, even for BIDS Review.
+          Use MATLAB with ExploreASL or a compatible ExploreASL container with Apptainer or
+          Singularity.
         </Text>
 
         <Alert
@@ -256,7 +264,6 @@ export default function OverviewPage() {
           data-testid="install-tutorial-callout"
         >
           <Text size="sm">
-            The ExploreASL team maintains a step-by-step installation guide with screenshots:{" "}
             <Text
               component="a"
               href="https://exploreasl.github.io/Documentation/latest/Tutorials-Install/"
@@ -266,7 +273,7 @@ export default function OverviewPage() {
               c="blue"
               size="sm"
             >
-              exploreasl.github.io/Documentation/latest/Tutorials-Install
+              ExploreASL installation guide
               <IconExternalLink size={12} style={{ marginLeft: 4, verticalAlign: "middle" }} />
             </Text>
           </Text>
@@ -279,63 +286,26 @@ export default function OverviewPage() {
               icon={<IconSettings size={16} color="var(--mantine-color-blue-filled)" />}
             >
               <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                Step 1 — Install MATLAB
+                MATLAB installation
               </Title>
             </Accordion.Control>
             <Accordion.Panel>
-              <Text size="sm" mb="xs">
-                MATLAB is commercial software from MathWorks. You need{" "}
-                <strong>R2019a or later</strong> (R2023b or newer recommended). No additional
-                toolboxes are required for ExploreASL.
-              </Text>
-              <Text size="sm" component="div" mb="xs">
-                <ol style={{ margin: 0, paddingLeft: 20 }}>
-                  <li>
-                    Go to{" "}
-                    <Text
-                      component="a"
-                      href="https://www.mathworks.com/downloads/"
-                      data-testid="overview-matlab-download-link"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      c="blue"
-                      size="sm"
-                    >
-                      mathworks.com/downloads
-                      <IconExternalLink
-                        size={12}
-                        style={{ marginLeft: 4, verticalAlign: "middle" }}
-                      />
-                    </Text>{" "}
-                    and sign in with your MathWorks account.
-                  </li>
-                  <li>
-                    If you do not have an account, check with your institution — many universities
-                    and hospitals provide campus MATLAB licenses.
-                  </li>
-                  <li>
-                    Download and run the installer for your operating system (Windows, macOS, or
-                    Linux).
-                  </li>
-                  <li>
-                    When prompted, select <strong>R2019a or later</strong>. You do not need any
-                    additional toolboxes.
-                  </li>
-                  <li>
-                    Complete the installation and launch MATLAB once to confirm it opens without
-                    errors.
-                  </li>
-                </ol>
-              </Text>
-              <Alert color="blue" title="Already have MATLAB?" variant="light" mt="xs">
-                <Text size="xs">
-                  You can check your version by opening MATLAB and typing <code>version</code> in
-                  the command window. Any version from R2019a onward will work.
-                </Text>
-              </Alert>
-              <Text size="xs" c="dimmed" mt="xs">
-                MATLAB is only needed to run the processing pipeline. The GUI itself does not
-                require MATLAB to open.
+              <Text size="sm">
+                For a MATLAB profile, install MATLAB from{" "}
+                <Text
+                  component="a"
+                  href="https://www.mathworks.com/downloads/"
+                  data-testid="overview-matlab-download-link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  c="blue"
+                  size="sm"
+                >
+                  mathworks.com/downloads
+                  <IconExternalLink size={12} style={{ marginLeft: 4, verticalAlign: "middle" }} />
+                </Text>{" "}
+                and check that it opens under your license. A container profile does not require a
+                local MATLAB installation.
               </Text>
             </Accordion.Panel>
           </Accordion.Item>
@@ -346,108 +316,27 @@ export default function OverviewPage() {
               icon={<IconFolder size={16} color="var(--mantine-color-blue-filled)" />}
             >
               <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                Step 2 — Download ExploreASL
+                ExploreASL installation
               </Title>
             </Accordion.Control>
             <Accordion.Panel>
-              <Text size="sm" mb="xs">
-                ExploreASL is a free, open-source MATLAB toolbox hosted on GitHub. You need version{" "}
-                <strong>v11.1.0 or later</strong> (the <code>develop</code> branch / v2+ is
-                preferred).
-              </Text>
-
-              <Text fw={700} size="sm" mb={4}>
-                Option A — Download ZIP (no Git required):
-              </Text>
-              <Text size="sm" component="div" mb="xs">
-                <ol style={{ margin: 0, paddingLeft: 20 }}>
-                  <li>
-                    Go to{" "}
-                    <Text
-                      component="a"
-                      href="https://github.com/ExploreASL/ExploreASL"
-                      data-testid="overview-exploreasl-repository-link"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      c="blue"
-                      size="sm"
-                    >
-                      github.com/ExploreASL/ExploreASL
-                      <IconExternalLink
-                        size={12}
-                        style={{ marginLeft: 4, verticalAlign: "middle" }}
-                      />
-                    </Text>
-                    .
-                  </li>
-                  <li>
-                    Near the top of the page, find the dropdown button that says{" "}
-                    <strong>main</strong>. Click it and select <strong>develop</strong> — this is
-                    the recommended version.
-                  </li>
-                  <li>
-                    Click the green <strong>{"<> Code"}</strong> button, then select{" "}
-                    <strong>Download ZIP</strong>.
-                  </li>
-                  <li>
-                    Extract the ZIP file:
-                    <ul style={{ margin: "4px 0 0 0", paddingLeft: 20 }}>
-                      <li>
-                        <strong>Windows:</strong> Right-click the downloaded <code>.zip</code> file
-                        and select <strong>Extract All…</strong>, then click{" "}
-                        <strong>Extract</strong>. Move the extracted folder to a location like{" "}
-                        <code>C:\ExploreASL</code>.
-                      </li>
-                      <li>
-                        <strong>macOS:</strong> Double-click the <code>.zip</code> file (Safari
-                        extracts it automatically). Move the resulting folder to your home folder
-                        (the folder with your username).
-                      </li>
-                      <li>
-                        <strong>Linux:</strong> Right-click and select <strong>Extract Here</strong>
-                        , or run <code>unzip ExploreASL-develop.zip</code> in a terminal.
-                      </li>
-                    </ul>
-                  </li>
-                </ol>
-              </Text>
-
-              <Text fw={700} size="sm" mb={4}>
-                Option B — Clone with Git:
-              </Text>
-              <Text size="sm" component="div" mb="xs">
-                If you are comfortable with the command line:
-                <Card
-                  withBorder
-                  p="xs"
-                  mt={4}
-                  bg="var(--mantine-color-gray-0)"
-                  radius="sm"
-                  style={{ fontFamily: "monospace", fontSize: "0.8rem" }}
+              <Text size="sm">
+                Choose a build that supports your acquisition. For MATLAB, download ExploreASL from{" "}
+                <Text
+                  component="a"
+                  href="https://github.com/ExploreASL/ExploreASL"
+                  data-testid="overview-exploreasl-repository-link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  c="blue"
+                  size="sm"
                 >
-                  git clone --branch develop https://github.com/ExploreASL/ExploreASL.git
-                </Card>
+                  github.com/ExploreASL/ExploreASL
+                  <IconExternalLink size={12} style={{ marginLeft: 4, verticalAlign: "middle" }} />
+                </Text>{" "}
+                and locate the extracted folder containing <code>ExploreASL.m</code>. For Apptainer,
+                locate your ExploreASL image file (<code>.sif</code>).
               </Text>
-
-              <Alert
-                color="yellow"
-                title="Avoid cloud-synced folders"
-                icon={<IconExclamationMark size={16} />}
-                mt="xs"
-              >
-                <Text size="xs">
-                  Do not place ExploreASL inside a cloud-synced folder (OneDrive, Dropbox, Google
-                  Drive, iCloud). Cloud sync can corrupt files during processing. If your Desktop or
-                  Documents folder is synced to the cloud, choose a different location.
-                </Text>
-              </Alert>
-
-              <Alert color="blue" title="Don't move it later" variant="light" mt="xs">
-                <Text size="xs">
-                  Once you have configured the GUI to use this folder, do not move or rename it. The
-                  GUI remembers the path and will need to be updated if the folder is relocated.
-                </Text>
-              </Alert>
             </Accordion.Panel>
           </Accordion.Item>
 
@@ -457,69 +346,30 @@ export default function OverviewPage() {
               icon={<IconRoute size={16} color="var(--mantine-color-blue-filled)" />}
             >
               <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                Step 3 — Configure Execution Profiles
+                Configure Execution Profiles
               </Title>
             </Accordion.Control>
             <Accordion.Panel>
               <Text size="sm" mb="xs">
-                ExploreASL GUI uses <strong>Execution Profiles</strong> to define how the ExploreASL
-                pipeline is executed. This design allows you to configure multiple installations or
-                backends and choose between them at runtime.
+                Open <strong>Settings → Execution Profiles → Add Profile</strong>. Choose a type and
+                enter a label.
               </Text>
               <Text size="sm" component="div" mb="xs">
                 <ul style={{ margin: 0, paddingLeft: 20 }}>
                   <li>
-                    <strong>First-Run Onboarding:</strong> If no execution profiles are configured
-                    on startup, the landing page displays a welcome card prompting you to open
-                    Settings. Project creation/opening is blocked until at least one valid profile
-                    exists.
+                    <strong>MATLAB:</strong> Use Detect MATLAB or Browse to select the executable.
+                    Set ExploreASL path to the folder containing <code>ExploreASL.m</code>.
                   </li>
                   <li>
-                    <strong>MATLAB Profile Setup:</strong> Open Settings, go to{" "}
-                    <strong>Execution Profiles</strong>, and click <strong>Add Profile</strong>.
-                    Specify:
-                    <ul style={{ margin: "4px 0 0 0", paddingLeft: 20 }}>
-                      <li>
-                        <strong>MATLAB Path:</strong> The path to the MATLAB executable. Click{" "}
-                        <strong>Detect MATLAB</strong> to let the app auto-discover installations on
-                        your system, or <strong>Browse</strong> to select it.
-                      </li>
-                      <li>
-                        <strong>ExploreASL Path:</strong> The path to the folder containing{" "}
-                        <code>ExploreASL.m</code> from Step 2.
-                      </li>
-                    </ul>
-                  </li>
-                  <li>
-                    <strong>Validation:</strong> The app validates profiles on save, app startup,
-                    profile switch, and pre-execution. This checks that the MATLAB executable exists
-                    and that <code>ExploreASL.m</code> is present, and automatically extracts the
-                    ExploreASL version.
-                  </li>
-                  <li>
-                    <strong>Execution Selection:</strong> When running an Import or Processing
-                    pipeline, you can select which execution profile to run from a dropdown menu.
+                    <strong>Apptainer:</strong> Set SIF path to the image file. Use Detect Apptainer
+                    or Browse to select the Apptainer or Singularity executable.
                   </li>
                 </ul>
               </Text>
               <Text size="xs" c="dimmed">
-                While currently restricted to local MATLAB and Github-based ExploreASL, the
-                profiling system is built to support future pre-compiled packages (running via the
-                free MATLAB Runtime) or containerized engines (Docker, Apptainer, etc.) to run
-                independent of a local MATLAB dependency.
+                Click Save Profile, then Save & Close. Saving checks paths, not license or scan
+                compatibility. Choose the profile when starting import or processing.
               </Text>
-              <Alert
-                color="yellow"
-                title="Hospital or institutional users"
-                icon={<IconExclamationMark size={16} />}
-                mt="xs"
-              >
-                <Text size="xs">
-                  Your IT department may restrict running unsigned software or limit MATLAB network
-                  licensing. Contact your IT support if you encounter permission or licensing
-                  errors.
-                </Text>
-              </Alert>
             </Accordion.Panel>
           </Accordion.Item>
         </Accordion>
@@ -538,9 +388,8 @@ export default function OverviewPage() {
           </Title>
         </Group>
         <Text size="sm">
-          ExploreASL GUI processes data inside structured workspaces called{" "}
-          <strong>Projects</strong>. Each project corresponds to a folder on your computer that
-          contains all your raw files, BIDS mappings, configurations, and processing outputs.
+          Keep each study in its own folder. The <code>project.easl</code> file stores GUI settings
+          and progress, not scans or results.
         </Text>
 
         <Accordion variant="separated" data-testid="project-management-accordion">
@@ -554,27 +403,13 @@ export default function OverviewPage() {
               </Title>
             </Accordion.Control>
             <Accordion.Panel>
-              <Text size="sm" mb="xs">
-                A project acts as an isolated workspace. Creation writes readable schema-version-2
-                JSON to <code>project.easl</code> in its root. Rust validates and owns accepted
-                configuration; this file tracks progress, tokenizer rules, parameters, and ordinary
-                successful-import snapshots. Older project schemas are not migrated.
-              </Text>
-              <Text size="xs" c="dimmed" mb="md">
-                Keeping each study in its own folder prevents data mixing and makes it easy to
-                share, archive, or back up the entire cohort's raw data and configurations together.
-                Backups, save candidates, and setup recovery journals stay in that project folder;
-                setup recovery checks the selected root rather than a global registry.
-              </Text>
               <Text size="sm" mb="xs" data-testid="project-saving-description">
-                Accepted edits autosave after two seconds without another edit, on every page. Save,
-                phase changes, run submission, replacement, and ordinary close flush pending edits
-                first. Invalid drafts or save failures block leaving and retain visible errors;
-                correct the problem and retry Save. Active runs still require abort confirmation.
+                Accepted edits autosave after two seconds of inactivity. If an invalid field or save
+                error blocks navigation, correct the problem and retry Save.
               </Text>
 
               <Text fw={600} size="sm" mt="md" mb="xs" data-testid="project-structure-title">
-                Visual Project Directory Structure
+                Example project after DICOM import and processing
               </Text>
               <Card
                 withBorder
@@ -591,17 +426,6 @@ export default function OverviewPage() {
                     badge="Project config"
                     badgeColor="grape"
                   />
-                  <TreeRow
-                    level={1}
-                    label="sourcedata/"
-                    isFolder
-                    badge="Raw scans (symlinks or copies)"
-                    badgeColor="blue"
-                  />
-                  <TreeRow level={2} label="sub-001Philips/" isFolder />
-                  <TreeRow level={3} label="ses-01/" isFolder />
-                  <TreeRow level={4} label="T1w/" isFolder />
-                  <TreeRow level={4} label="ASL/" isFolder />
                   <TreeRow
                     level={1}
                     label="rawdata/"
@@ -630,13 +454,11 @@ export default function OverviewPage() {
                   <TreeRow
                     level={3}
                     label="dataPar.json"
-                    badge="Parameters sent to MATLAB"
+                    badge="Processing parameters"
                     badgeColor="grape"
                   />
-                  <TreeRow level={3} label="sub-001Philips/" isFolder />
-                  <TreeRow level={4} label="QC/" isFolder />
-                  <TreeRow level={5} label="Structural_QC.json" />
                   <TreeRow level={3} label="Population/" isFolder />
+                  <TreeRow level={4} label="Stats/" isFolder />
                 </Stack>
               </Card>
             </Accordion.Panel>
@@ -653,17 +475,14 @@ export default function OverviewPage() {
             </Accordion.Control>
             <Accordion.Panel>
               <Text size="sm" mb="xs">
-                Click <strong>New Project</strong> on the landing page, and select a folder on your
-                computer.
-              </Text>
-              <Text size="sm" mb="xs">
-                The selected folder will become the project's root. The GUI checks that the
-                directory is writable and that no other <code>project.easl</code> file exists there,
-                then initializes it as a fresh workspace.
+                Under <strong>New project</strong>, click <strong>Choose folder</strong>. For BIDS,
+                use a writable copy of the dataset root containing the <code>sub-*</code> folders.
+                For DICOM, choose a writable output folder and select the scanner files later.
               </Text>
               <Text size="xs" c="dimmed">
-                It is recommended to start with a new, empty folder or a folder that already
-                contains your raw DICOM scans inside a <code>sourcedata</code> subdirectory.
+                Choose the project type and review <strong>What will change?</strong> before
+                clicking <strong>Create project</strong>. You cannot switch between BIDS and DICOM
+                later.
               </Text>
             </Accordion.Panel>
           </Accordion.Item>
@@ -678,28 +497,10 @@ export default function OverviewPage() {
               </Title>
             </Accordion.Control>
             <Accordion.Panel>
-              <Text size="sm" mb="xs">
-                You can reopen a current schema-version-2 workspace in two ways:
-              </Text>
-              <Text size="sm" component="div" mb="xs">
-                <ul style={{ margin: 0, paddingLeft: 20 }}>
-                  <li>
-                    <strong>Open Project Button:</strong> Click "Open Project" on the landing page,
-                    and navigate to and select the <code>project.easl</code> file in your project
-                    directory.
-                  </li>
-                  <li>
-                    <strong>Recent Projects List:</strong> Click "Open" next to the project name in
-                    the "Recent Projects" table on the landing page to load it instantly.
-                  </li>
-                </ul>
-              </Text>
-              <Text size="xs" c="dimmed">
-                The GUI automatically remembers your last active phase and import stepper step,
-                letting you pick up exactly where you left off. Opening alone does not rewrite
-                configuration. A valid backup for a missing or malformed primary requires consent;
-                it stays unsaved until a later edit or flush repairs the primary. Separately
-                required native recovery and result persistence may run during opening.
+              <Text size="sm">
+                Use <strong>Choose project file</strong> to open <code>project.easl</code> or select
+                a project under <strong>Recent projects</strong>. If you copied the whole folder,
+                choose <strong>Copied</strong> when prompted.
               </Text>
             </Accordion.Panel>
           </Accordion.Item>
@@ -707,13 +508,17 @@ export default function OverviewPage() {
 
         <Alert
           color="grape"
-          title="Citation Required"
+          title="Citing the GUI and processing engine"
           icon={<IconExclamationMark size={18} />}
           mt="md"
           data-testid="exploreasl-citation-callout"
         >
           <Text size="sm" mb="xs">
-            If you use ExploreASL in your work, please reference the release paper:
+            <strong>GUI:</strong> Cite Maurice Pasternak, <em>ExploreASL GUI</em> [software].
+            Include the tag or commit you used.
+          </Text>
+          <Text size="sm" mb="xs">
+            <strong>Processing engine:</strong> If you used ExploreASL, also cite this paper:
           </Text>
           <Text size="xs" mb="xs">
             Mutsaerts, H. J. M. M. et al. ExploreASL: An image processing pipeline for multi-center
@@ -746,7 +551,7 @@ export default function OverviewPage() {
               DOI
             </Text>
           </Group>
-          <Tooltip label={bibtexCopied ? "Copied!" : "Copy BibTeX to clipboard"} withArrow>
+          <Tooltip label="Copies only the ExploreASL processing engine paper" withArrow>
             <Button
               variant="subtle"
               size="compact-xs"
@@ -756,7 +561,7 @@ export default function OverviewPage() {
               color={bibtexCopied ? "teal" : "gray"}
               data-testid="copy-bibtex-btn"
             >
-              {bibtexCopied ? "Copied!" : "Copy BibTeX"}
+              {bibtexCopied ? "Engine paper BibTeX copied" : "Copy BibTeX for the engine paper"}
             </Button>
           </Tooltip>
         </Alert>
@@ -775,9 +580,8 @@ export default function OverviewPage() {
           </Title>
         </Group>
         <Text size="sm">
-          If you encounter issues, errors, or unexpected behavior while using the GUI, several
-          built-in debugging features are available to help you diagnose the problem or share
-          diagnostic info with developers/AI coding assistants.
+          For bug reports, describe the steps and expected result using a minimal example with
+          synthetic or public data.
         </Text>
         <Alert
           color="yellow"
@@ -786,9 +590,9 @@ export default function OverviewPage() {
           data-testid="diagnostic-privacy-warning"
         >
           <Text size="sm" data-testid="diagnostic-privacy-description">
-            Copied diagnostic state and logs may include sensitive study data, subject identifiers,
-            and local file paths. Review and redact them before sharing with developers, AI
-            assistants, or in public bug reports.
+            Snapshots, error reports and logs may include sensitive study data, subject identifiers,
+            and local file paths. Share only a minimal, redacted excerpt. Keep full diagnostics and
+            project files private.
           </Text>
         </Alert>
         <Accordion variant="separated" data-testid="troubleshooting-accordion">
@@ -802,28 +606,9 @@ export default function OverviewPage() {
               </Title>
             </Accordion.Control>
             <Accordion.Panel>
-              <Text size="sm" mb="xs">
-                Pressing <strong>Ctrl+Shift+D</strong> anywhere in the application will
-                automatically capture a diagnostic snapshot of the application state and copy it to
-                your clipboard.
-              </Text>
-              <Text size="sm" mb="xs">
-                This snapshot includes a JSON report of:
-              </Text>
-              <div style={{ fontSize: "0.875rem" }}>
-                <ul style={{ margin: 0, paddingLeft: 20 }}>
-                  <li>The active route (current screen).</li>
-                  <li>
-                    Contents of the global settings store and project metadata store (including
-                    import and processing settings).
-                  </li>
-                  <li>A rolling action replay log of recent events.</li>
-                  <li>System details like your user agent.</li>
-                </ul>
-              </div>
-              <Text size="sm" mt="xs">
-                You can paste this JSON snapshot directly into a bug report or share it with an AI
-                assistant to help reconstruct the exact application state.
+              <Text size="sm">
+                Press <strong>Ctrl+Shift+D</strong> to copy a JSON snapshot to the clipboard.
+                Inspect the current page, settings and recent actions locally.
               </Text>
             </Accordion.Panel>
           </Accordion.Item>
@@ -839,23 +624,10 @@ export default function OverviewPage() {
             </Accordion.Control>
             <Accordion.Panel>
               <Text size="sm" mb="xs" data-testid="log-capture-description">
-                The application writes native import output, MATLAB processing stdout/stderr, and
-                frontend console messages to rotating log files. Release builds capture Info level
-                and above; development builds also capture Debug messages. Files rotate at 5 MiB,
-                retaining up to five archived files plus the active file. Older output is removed;
-                these logs are not a permanent record of every output byte.
-              </Text>
-              <Text size="sm" component="div">
-                <ul style={{ margin: 0, paddingLeft: 20 }}>
-                  <li>
-                    <strong>All builds:</strong> Logs are stored in the standard OS application log
-                    directory for the GUI app.
-                  </li>
-                  <li>
-                    <strong>Native debug builds:</strong> An additional log target writes to your OS
-                    temporary directory, under <code>exploreasl-gui-logs</code>.
-                  </li>
-                </ul>
+                Check the directory below for import, processing and GUI messages. Files rotate at 5
+                MiB, retaining up to five archived files plus the active file. Native debug builds
+                also write to <code>exploreasl-gui-logs/dev.log</code> in the OS temporary
+                directory.
               </Text>
               <Text size="sm" mt="sm" data-testid="active-log-directory">
                 Application log directory:{" "}
@@ -886,14 +658,13 @@ export default function OverviewPage() {
               icon={<IconExclamationMark size={16} color="var(--mantine-color-orange-filled)" />}
             >
               <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                React Crashes & Error Boundary
+                Error reports
               </Title>
             </Accordion.Control>
             <Accordion.Panel>
               <Text size="sm">
-                If a critical rendering error occurs in the user interface, the GUI will show a
-                fallback crash screen. Click the <strong>"Copy error report"</strong> button on that
-                screen to copy the error stack trace to your clipboard to paste into a bug report.
+                If the crash screen appears, use <strong>Copy error report</strong> to inspect the
+                error and stack trace locally.
               </Text>
             </Accordion.Panel>
           </Accordion.Item>
@@ -905,7 +676,7 @@ export default function OverviewPage() {
       {/* Workflow Map */}
       <Card padding="lg" radius="md" withBorder>
         <Title order={3} mb="md" data-testid="workflow-map-title">
-          Interactive Workflow Map
+          Workflow Map
         </Title>
         <Grid gap="md" align="stretch" data-testid="workflow-map-grid">
           <Grid.Col span={{ base: 12, sm: 6, md: 4 }}>
@@ -927,8 +698,7 @@ export default function OverviewPage() {
                 </Text>
               </Group>
               <Text size="xs" c="dimmed">
-                Convert raw DICOM directories to BIDS, or directly import an existing BIDS-compliant
-                dataset.
+                Convert DICOMs or review existing BIDS images.
               </Text>
             </Card>
           </Grid.Col>
@@ -952,7 +722,7 @@ export default function OverviewPage() {
                 </Text>
               </Group>
               <Text size="xs" c="dimmed">
-                Configure processing parameters, ASL/M0 options, and study-level settings.
+                Choose calibration, processing and atlas settings.
               </Text>
             </Card>
           </Grid.Col>
@@ -976,8 +746,7 @@ export default function OverviewPage() {
                 </Text>
               </Group>
               <Text size="xs" c="dimmed">
-                Run CAT12 structural segmentation, ASL quantification, and population ROI
-                statistics.
+                Process individual visits, then run Population analysis separately.
               </Text>
             </Card>
           </Grid.Col>
@@ -1001,8 +770,7 @@ export default function OverviewPage() {
                 </Text>
               </Group>
               <Text size="xs" c="dimmed">
-                Explore interactive scatterplots and swarmplots with WebGL volume rendering of
-                individual subject CBF maps.
+                Plot regional measurements and inspect blood flow maps.
               </Text>
             </Card>
           </Grid.Col>
@@ -1026,8 +794,7 @@ export default function OverviewPage() {
                 </Text>
               </Group>
               <Text size="xs" c="dimmed">
-                Triage subject-sessions as Pass or Fail, then export a journal-ready reproducibility
-                manifest (Markdown / HTML) for publication.
+                Review visits and ASL runs, then export the manifest or ratings.
               </Text>
             </Card>
           </Grid.Col>
@@ -1049,9 +816,8 @@ export default function OverviewPage() {
             </Title>
           </Group>
           <Text size="sm">
-            Translating raw MRI scanner outputs or pre-existing datasets into structured BIDS (Brain
-            Imaging Data Structure) formats. The app supports two different pathways to import your
-            data:
+            Follow the tab for your project source. BIDS validation checks the dataset locally.
+            Findings are advisory and do not determine processing eligibility.
           </Text>
 
           <Tabs defaultValue="dicom" data-testid="import-tabs">
@@ -1069,11 +835,6 @@ export default function OverviewPage() {
             </Tabs.List>
 
             <Tabs.Panel value="dicom">
-              <Text size="sm" mb="md">
-                Use the <strong>DICOM Import Wizard</strong> if you have raw scanner DICOM files.
-                The wizard walks you through scanning your files, tokenizing directories to BIDS
-                nomenclature, resolving metadata/aliases, and executing dcm2niix conversion.
-              </Text>
               <Accordion variant="separated" data-testid="import-accordion">
                 <Accordion.Item value="ingest">
                   <Accordion.Control
@@ -1081,20 +842,14 @@ export default function OverviewPage() {
                     icon={<IconDatabase size={16} color="var(--mantine-color-blue-filled)" />}
                   >
                     <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                      1.1 Ingest DICOMs (DICOM to NIfTI)
+                      1.1 Ingest DICOMs
                     </Title>
                   </Accordion.Control>
                   <Accordion.Panel>
-                    <Text size="sm" mb="xs">
-                      The primary purpose of this step is to understand where the DICOM raw data is
-                      located and how it is organized. The GUI scans the raw project folders to
-                      identify all available DICOM series. ExploreASL converts raw multi-slice DICOM
-                      datasets into single or 4D NIfTI (Neuroimaging Informatics Technology
-                      Initiative) image files (`.nii` or `.nii.gz`).
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      This consolidates thousands of separate medical slices into individual
-                      volumes, simplifying file management and speeding up processing.
+                    <Text size="sm">
+                      Browse to the source folder containing <code>.dcm</code> files. Leave{" "}
+                      <strong>Group by subfolder</strong> on for one folder per series. Click{" "}
+                      <strong>Scan for DICOMs</strong> and check the detected paths.
                     </Text>
                   </Accordion.Panel>
                 </Accordion.Item>
@@ -1105,19 +860,13 @@ export default function OverviewPage() {
                     icon={<IconRoute size={16} color="var(--mantine-color-blue-filled)" />}
                   >
                     <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                      1.2 Tokenize Paths (NIfTI to BIDS)
+                      1.2 Tokenize Paths
                     </Title>
                   </Accordion.Control>
                   <Accordion.Panel>
-                    <Text size="sm" mb="xs">
-                      Map the directory segments of your raw data paths to BIDS categories like
-                      Subject, Session, Run, and Modality.
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      Since different scanners and labs organize directories differently (e.g.,
-                      `Project/Subject_01/Visit_A/ASL` vs `Project/Visit_A/Subject_01/T1`), this
-                      step tells the GUI how to parse folder names using a regular expression
-                      generator behind the scenes.
+                    <Text size="sm">
+                      Tag Subject and Modality in each sample path. Tag Session and Run if present;
+                      each defaults to <code>01</code>. Check the preview for every pattern.
                     </Text>
                   </Accordion.Panel>
                 </Accordion.Item>
@@ -1132,13 +881,9 @@ export default function OverviewPage() {
                     </Title>
                   </Accordion.Control>
                   <Accordion.Panel>
-                    <Text size="sm" mb="xs">
-                      Map irregular or non-standard subject names, visit labels, or modality strings
-                      into standardized names.
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      For example, if your folder contains "visit1", "V1", or "baseline", you can
-                      map them all to the standard BIDS session alias "01".
+                    <Text size="sm">
+                      Check subject IDs and the order of visits and runs. Map each series to its
+                      scan type or choose Ignore. Renaming subjects does not de-identify the data.
                     </Text>
                   </Accordion.Panel>
                 </Accordion.Item>
@@ -1153,18 +898,11 @@ export default function OverviewPage() {
                     </Title>
                   </Accordion.Control>
                   <Accordion.Panel>
-                    <Text size="sm" mb="xs">
-                      The primary purpose of this step is to specify the acquisition parameters for
-                      the collection of ASL scans that were ingested in the previous step (e.g.,
-                      Post-Labeling Delay, Labeling Duration, M0 calibration type) and choose
-                      whether to apply structural defacing.
-                    </Text>
-                    <Text size="sm" mb="xs">
-                      By default, there is assumed to be a single acquisition scheme implemented in
-                      the project (i.e., single site, single scanner, single protocol). However,
-                      additional acquisition scheme overrides can be specified to account for
-                      multi-site, multi-scanner, or multi-protocol combinations, and
-                      subjects/sessions can be assigned to these overrides.
+                    <Text size="sm">
+                      Use <strong>Edit Defaults</strong> for shared ASL timing, volume order and M0
+                      calibration. Select visits with different settings and use{" "}
+                      <strong>Apply Override Metadata</strong>. Check the count for hidden
+                      selections.
                     </Text>
                     <Alert
                       color="yellow"
@@ -1173,8 +911,7 @@ export default function OverviewPage() {
                       mt="xs"
                     >
                       <Text size="xs">
-                        If you are unsure about your ASL acquisition parameters, contact your local
-                        MR physicist or technician. If you cannot access one, you can use{" "}
+                        Confirm the protocol and units with the scanner team. Use{" "}
                         <Text
                           component="a"
                           href="https://dicom.offis.de/en/dcmtk/dcmtk-tools/"
@@ -1186,7 +923,7 @@ export default function OverviewPage() {
                         >
                           DCMTK command line tools
                         </Text>{" "}
-                        to view the DICOM headers and note down the acquisition parameters.
+                        to inspect DICOM headers locally.
                       </Text>
                     </Alert>
                   </Accordion.Panel>
@@ -1202,29 +939,11 @@ export default function OverviewPage() {
                     </Title>
                   </Accordion.Control>
                   <Accordion.Panel>
-                    <Text size="sm" mb="xs">
-                      Review the mapping summary. The GUI uses a pre-planned staging directory
-                      layout which will be temporarily created at{" "}
-                      <code>&lt;project_root&gt;/.easl_staging/</code>. The screen displays a grid
-                      showing each raw file path and its planned staging destination.
+                    <Text size="sm">
+                      Review the temporary <code>Subject/Session/Run/Modality</code> paths. See{" "}
+                      <strong>Configuration and admission checks</strong> for missing files,
+                      duplicate destinations or incomplete settings before continuing.
                     </Text>
-                    <Text size="xs" c="dimmed" mb="xs">
-                      This sanity check ensures that you don't accidentally mix up subject IDs or
-                      overwrite existing scans before writing files to disk.
-                    </Text>
-                    <Alert
-                      color="blue"
-                      title="Tip"
-                      variant="light"
-                      icon={<IconHelpCircle size={16} />}
-                      mt="xs"
-                    >
-                      <Text size="xs">
-                        While the <code>.easl_staging/</code> directory is usually automatically
-                        deleted after the import, it can be preserved by enabling the{" "}
-                        <strong>"Preserve staging directory"</strong> global setting.
-                      </Text>
-                    </Alert>
                   </Accordion.Panel>
                 </Accordion.Item>
 
@@ -1239,45 +958,15 @@ export default function OverviewPage() {
                   </Accordion.Control>
                   <Accordion.Panel>
                     <Text size="sm" mb="xs">
-                      This executes the ExploreASL import module and provides user feedback based
-                      on:
-                    </Text>
-                    <div style={{ fontSize: "0.875rem" }}>
-                      <ul style={{ margin: 0, paddingLeft: 20 }}>
-                        <li>
-                          A table of the subjects being imported, their status (pending, running,
-                          completed, failed), and the ability to view subject-specific logs once the
-                          import is complete.
-                        </li>
-                        <li>
-                          A real-time log of the import process forwarded from the behind-the-scenes
-                          MATLAB process.
-                        </li>
-                      </ul>
-                    </div>
-                    <Text size="sm" mt="xs" mb="xs">
-                      ExploreASL will create the BIDS structure in the{" "}
-                      <code>&lt;project_root&gt;/rawdata/</code> directory.
+                      Choose a profile and subjects, then click <strong>Start Import</strong>. This
+                      includes all visits per subject. Wait for verification, then check the Import
+                      log and the counts of committed and failed subjects.
                     </Text>
                     <Text size="xs" c="dimmed" mb="xs">
-                      During this, raw BIDS structure is matched with the legacy ExploreASL format
-                      (`[Subject]/[Visit]/[Session]/[Scan]`) internally to ensure complete
-                      compatibility with ExploreASL's MATLAB processing engine.
+                      Review the file list before replacing data. Replacement overwrites the
+                      subject’s entire output in <code>rawdata/</code>, including older visits
+                      missing from the new import. Processing results do not refresh automatically.
                     </Text>
-                    <Alert
-                      color="blue"
-                      title="Tip"
-                      variant="light"
-                      icon={<IconHelpCircle size={16} />}
-                      mt="xs"
-                    >
-                      <Text size="xs">
-                        For debugging purposes, the GUI generates a{" "}
-                        <code>&lt;project_root&gt;/derivatives/ExploreASL_GUI/</code> directory that
-                        contains the <code>sourcestructure.json</code> and{" "}
-                        <code>studyPar.json</code> files used during the import.
-                      </Text>
-                    </Alert>
                   </Accordion.Panel>
                 </Accordion.Item>
               </Accordion>
@@ -1289,80 +978,21 @@ export default function OverviewPage() {
                   Use Existing BIDS Images
                 </Title>
                 <Text size="sm" mb="md">
-                  If you already have a fully BIDS-compliant dataset (which has already been
-                  converted to NIfTI and contains sidecar <code>.json</code> and{" "}
-                  <code>_aslcontext.tsv</code> files), you do not need to go through the multi-step
-                  DICOM import wizard.
+                  BIDS Review reads existing scans without conversion. Check for ASL NIfTI images in{" "}
+                  <code>perf/</code>, applicable <code>*_asl.json</code> metadata and{" "}
+                  <code>*_aslcontext.tsv</code> volume labels.
                 </Text>
 
                 <Stack gap="sm">
-                  <Alert color="teal" title="How it Works" icon={<IconCheck size={18} />}>
-                    <Text size="sm">
-                      When you create a project, select your existing BIDS dataset directory. The
-                      GUI will check for BIDS ASL images. Choose{" "}
-                      <strong>Use existing BIDS images</strong>, review the setup information, then
-                      select <strong>Create project</strong>. No DICOM conversion is needed. Next,
-                      review scan information in the BIDS Review step before choosing processing
-                      settings.
-                    </Text>
-                  </Alert>
-
-                  <Group gap="xs">
-                    <ThemeIcon color="teal" size="sm" radius="xl">
-                      <IconCheck size={12} />
-                    </ThemeIcon>
-                    <Text fw={600} size="sm">
-                      The BIDS Review Panel
-                    </Text>
-                  </Group>
-                  <Text size="sm" pl="md">
-                    Instead of the multi-step tokenizer and alias wizard, you are presented with a
-                    single, unified <strong>BIDS Review Panel</strong>. The app scans all subject
-                    sidecars, groups subjects and sessions by shared parameters, and validates the
-                    required files.
+                  <Text size="sm">
+                    Review <strong>Skipped subjects</strong> and give each acquisition group a
+                    unique label. All runs in a visit must belong to one group. If they conflict,
+                    check the source metadata.
                   </Text>
-
-                  <Group gap="xs">
-                    <ThemeIcon color="teal" size="sm" radius="xl">
-                      <IconCheck size={12} />
-                    </ThemeIcon>
-                    <Text fw={600} size="sm">
-                      Scan Grouping & Group Labels
-                    </Text>
-                  </Group>
-                  <Text size="sm" pl="md">
-                    The scanner scan metadata is automatically grouped (e.g. by labeling type, PLD,
-                    and slice dimensions). You must assign a unique, non-empty group label to each
-                    group. This maps the dataset to Metadata Groups in the project configuration.
-                  </Text>
-
-                  <Group gap="xs">
-                    <ThemeIcon color="teal" size="sm" radius="xl">
-                      <IconCheck size={12} />
-                    </ThemeIcon>
-                    <Text fw={600} size="sm">
-                      Subject Validation & Skipped Subjects
-                    </Text>
-                  </Group>
-                  <Text size="sm" pl="md">
-                    Any subjects/sessions that are missing crucial files (like{" "}
-                    <code>*_asl.json</code> or a valid <code>*_aslcontext.tsv</code>) are flagged,
-                    excluded from the import mapping, and persisted in the project's UI state as
-                    skipped subjects. These are listed on a warning panel on the summary screen.
-                  </Text>
-
-                  <Group gap="xs">
-                    <ThemeIcon color="teal" size="sm" radius="xl">
-                      <IconCheck size={12} />
-                    </ThemeIcon>
-                    <Text fw={600} size="sm">
-                      Phase Transition
-                    </Text>
-                  </Group>
-                  <Text size="sm" pl="md">
-                    Once you assign valid group labels and click <strong>Confirm</strong>, the
-                    project's mapping state is fully populated from the scanned BIDS files, and the
-                    app automatically transitions you to the <strong>Parameters</strong> phase.
+                  <Text size="sm">
+                    Click <strong>Confirm and continue</strong> to save assignments and open
+                    Parameters. After file changes, use <strong>Re-scan BIDS</strong> and confirm
+                    again.
                   </Text>
                 </Stack>
               </Card>
@@ -1383,9 +1013,9 @@ export default function OverviewPage() {
             </Title>
           </Group>
           <Text size="sm">
-            This is fundamentally where the global settings are defined regarding how ExploreASL
-            will process this dataset. ExploreASL relies on a `dataPar.json` parameter configuration
-            file to customize the processing engine to your cohort.
+            Accepted edits save in <code>project.easl</code>. The GUI writes{" "}
+            <code>derivatives/ExploreASL/dataPar.json</code> when preparing a run. Edits during
+            processing apply to the next run.
           </Text>
 
           <Accordion variant="separated" data-testid="parameters-accordion">
@@ -1395,19 +1025,17 @@ export default function OverviewPage() {
                 icon={<IconRoute size={16} color="var(--mantine-color-grape-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  2.1 Basic Processing Options
+                  2.1 Study, calibration & atlases
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  Configure the fundamental parameters that govern how ExploreASL processes your
-                  dataset. These include settings such as the processing quality level, the fallback
-                  M0 behavior when no dedicated M0 calibration scan is available, and atlas
-                  selection for extracting ROI (Region of Interest) CBF data.
+                  Choose processing quality, the M0 calibration source and brain atlases to match
+                  your protocol and analysis plan. Field hints are not saved values.
                 </Text>
                 <Text size="xs" c="dimmed">
-                  Selecting correct baseline settings ensures consistent and appropriate processing
-                  across all subjects in your cohort.
+                  Both On and Off override ExploreASL behavior. If prompted, review the proposed
+                  settings before clicking <strong>Confirm missing switch choices</strong>.
                 </Text>
               </Accordion.Panel>
             </Accordion.Item>
@@ -1418,13 +1046,13 @@ export default function OverviewPage() {
                 icon={<IconAdjustments size={16} color="var(--mantine-color-grape-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  2.2 Advanced Settings
+                  2.2 Processing & quantification
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  Fine-tune the ASL processing pipeline with advanced options. These include
-                  controlling the ASL modeling assumptions (see the{" "}
+                  Review the quantification model and ASL Processing options, including motion
+                  correction. For background, see the{" "}
                   <Text
                     component="a"
                     href="https://pubmed.ncbi.nlm.nih.gov/24715426/"
@@ -1436,13 +1064,11 @@ export default function OverviewPage() {
                   >
                     ASL consensus paper
                   </Text>
-                  ), partial volume correction (PVC) methods to account for tissue mixture effects,
-                  and specifics of the registration algorithms employed between structural T1w and
-                  ASL modalities.
+                  .
                 </Text>
                 <Text size="xs" c="dimmed">
-                  Advanced settings are typically adjusted by experienced users or when processing
-                  data with non-standard acquisition protocols.
+                  Use <strong>Show advanced</strong> within a panel for more controls. Enable{" "}
+                  <strong>Show advanced parameter sections</strong> for Structural and Environment.
                 </Text>
               </Accordion.Panel>
             </Accordion.Item>
@@ -1462,31 +1088,15 @@ export default function OverviewPage() {
             </Title>
           </Group>
           <Text size="sm">
-            This is the core computational engine. ExploreASL runs three sequentially dependent
-            modules to process individual scans and perform group-level statistics.
+            Select visits under <strong>Subject / session selection</strong>. Choose an execution
+            profile and worker count. Under <strong>What to process</strong>, select Structural, ASL
+            or both. Click <strong>Start</strong>. If blocked, check{" "}
+            <strong>Resolve before starting</strong>.
           </Text>
-
-          <Text size="sm" fw={600} mt="xs">
-            GUI Processing Features:
+          <Text size="sm">
+            Check <strong>View Errors</strong> or <strong>View Logs</strong> for incomplete results.
+            Review existing results before running again, as they may be overwritten.
           </Text>
-          <div style={{ fontSize: "0.875rem" }}>
-            <ul style={{ margin: 0, paddingLeft: 20 }}>
-              <li>
-                <strong>Multiprocessing:</strong> Run multiple subjects in parallel to significantly
-                reduce total processing time.
-              </li>
-              <li>
-                <strong>Subject/Session Logs & Errors:</strong> View detailed logs and error
-                messages at the subject and session level for better understanding of what went
-                wrong during processing.
-              </li>
-              <li>
-                <strong>Image Reports:</strong> Access subject and session level image reports
-                showing registration and segmentation outcomes for immediate QC (Quality Control)
-                assessment.
-              </li>
-            </ul>
-          </div>
 
           <Accordion variant="separated" data-testid="processing-accordion">
             <Accordion.Item value="structural">
@@ -1495,32 +1105,15 @@ export default function OverviewPage() {
                 icon={<IconBrain size={16} color="var(--mantine-color-teal-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  3.1 Structural Module (T1w/CAT12)
+                  3.1 Structural Module (T1w)
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
-                <Text size="sm" mb="xs">
-                  Processes the high-resolution T1-weighted structural scan.
+                <Text size="sm">
+                  Check for a T1-weighted image at each selected visit. Structural uses it to
+                  produce tissue maps and alignment information. Inspect available images with{" "}
+                  <strong>View Report</strong>.
                 </Text>
-                <Text fw={700} size="xs" c="teal" mb={4}>
-                  Sub-steps:
-                </Text>
-                <div style={{ fontSize: "0.875rem" }}>
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    <li>
-                      <strong>WMH Correction:</strong> Corrects for White Matter Hyperintensities to
-                      prevent misclassification of tissues.
-                    </li>
-                    <li>
-                      <strong>Segmentation:</strong> Segments the brain tissue into Grey Matter,
-                      White Matter, and Cerebrospinal Fluid (CSF) using the CAT12/SPM12 engine.
-                    </li>
-                    <li>
-                      <strong>Spatial Normalization:</strong> Warps the individual brain scan to
-                      match the standard MNI152 template space.
-                    </li>
-                  </ul>
-                </div>
               </Accordion.Panel>
             </Accordion.Item>
 
@@ -1534,45 +1127,11 @@ export default function OverviewPage() {
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
-                <Text size="sm" mb="xs">
-                  Processes the 4D Arterial Spin Labeling scans to calculate Cerebral Blood Flow
-                  (CBF).
+                <Text size="sm">
+                  To estimate cerebral blood flow (CBF), check each visit’s ASL images, metadata and
+                  any separate M0 scan. Expand visits with multiple runs to check each run’s
+                  progress.
                 </Text>
-                <Text fw={700} size="xs" c="teal" mb={4}>
-                  Sub-steps:
-                </Text>
-                <div style={{ fontSize: "0.875rem" }}>
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    <li>
-                      <strong>Motion Correction:</strong> Aligns the multi-volume ASL time-series to
-                      correct for participant movement.
-                    </li>
-                    <li>
-                      <strong>Outlier Exclusion:</strong> Detects and discards individual volumes
-                      corrupted by sudden motion spikes.
-                    </li>
-                    <li>
-                      <strong>Registration:</strong> Co-registers the ASL perfusion images to the
-                      high-resolution structural T1w scan.
-                    </li>
-                    <li>
-                      <strong>M0 Processing:</strong> Computes and normalizes the M0 calibration
-                      scan (equilibrium magnetization) to scale the signal.
-                    </li>
-                    <li>
-                      <strong>Quantification:</strong> Applies kinetic models to calculate raw CBF
-                      maps in physiological units (mL/100g/min).
-                    </li>
-                    <li>
-                      <strong>PVC (Partial Volume Correction):</strong> Adjusts CBF values to
-                      correct for tissue mixture/atrophy effects.
-                    </li>
-                    <li>
-                      <strong>Mask Creation:</strong> Builds brain masks and grey matter masks to
-                      isolate valid perfusion areas.
-                    </li>
-                  </ul>
-                </div>
               </Accordion.Panel>
             </Accordion.Item>
 
@@ -1587,33 +1146,18 @@ export default function OverviewPage() {
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  Aggregates findings across the entire cohort to enable statistical group
-                  comparisons.
+                  Population analysis covers the study regardless of visit selection. It needs one
+                  or more visits with Structural Complete and at least one Complete or Outdated ASL
+                  run. Review outdated results before proceeding.
                 </Text>
-                <Text fw={700} size="xs" c="teal" mb={4}>
-                  Sub-steps:
+                <Text size="sm" mb="xs">
+                  Clear Structural and ASL, select <strong>Enable population analysis</strong>, set
+                  one worker and click Start.
                 </Text>
-                <div style={{ fontSize: "0.875rem" }}>
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    <li>
-                      <strong>Template Creation:</strong> Builds study-specific average perfusion
-                      and structural templates.
-                    </li>
-                    <li>
-                      <strong>Multi-sequence Equalization:</strong> Normalizes signal intensity
-                      across subjects to correct for scanner drift or coil differences.
-                    </li>
-                    <li>
-                      <strong>ROI Statistics:</strong> Extracts mean CBF values from anatomical
-                      regions of interest (e.g. Hippocampus, Frontal Lobe) based on standardized
-                      atlases.
-                    </li>
-                    <li>
-                      <strong>Quality Control:</strong> Computes spatial Coefficient of Variation
-                      (sCoV) and temporal SNR metrics to flag poor scans.
-                    </li>
-                  </ul>
-                </div>
+                <Text size="xs" c="dimmed">
+                  Completion unlocks Visualization and Manifest. Look for regional statistics under{" "}
+                  <code>derivatives/ExploreASL/Population/Stats/</code>.
+                </Text>
               </Accordion.Panel>
             </Accordion.Item>
           </Accordion>
@@ -1632,8 +1176,8 @@ export default function OverviewPage() {
             </Title>
           </Group>
           <Text size="sm">
-            Once processing is completed, you can interactively explore your study outcomes within
-            the GUI:
+            Choose a <strong>Stats file</strong> under Population statistics. Check the statistic,
+            tissue and atlas. One participant can contribute multiple rows.
           </Text>
 
           <Accordion variant="separated" data-testid="visualization-accordion">
@@ -1643,20 +1187,17 @@ export default function OverviewPage() {
                 icon={<IconFileText size={16} color="var(--mantine-color-orange-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  4.0 Data Contract (Column Type Configuration)
+                  4.1 External Data and Column Types
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  Before visualization, the GUI presents a preliminary "data contract" series of
-                  steps to ensure proper data interpretation. This includes specifying whether each
-                  variable is continuous, nominal, or ordinal, and defining the ordering of levels
-                  for categorical variables.
+                  To add CSV, TSV or XLSX data, match keys for the subject, visit or run as
+                  appropriate. Check <strong>Join Preview</strong> for duplicate or unmatched rows.
                 </Text>
                 <Text size="xs" c="dimmed">
-                  Correctly classifying variables ensures that charts render appropriately (e.g.,
-                  scatterplots for continuous data, swarmplots for categorical data) and that
-                  statistical comparisons are valid.
+                  Review inferred column types and category order. Use Ordinal for ordered
+                  categories and Nominal for unordered groups.
                 </Text>
               </Accordion.Panel>
             </Accordion.Item>
@@ -1667,33 +1208,15 @@ export default function OverviewPage() {
                 icon={<IconChartDots size={16} color="var(--mantine-color-orange-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  4.1 Scatterplots & Swarmplots
+                  4.2 Scatterplots & Swarmplots
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  Filter and plot ROI results against clinical parameters using dynamic, interactive
-                  charts. Categorical variables (e.g., patient group, genotype) render as
-                  Swarmplots, while continuous variables plot as Scatterplots with fit-lines.
+                  Choose a continuous Y-axis. With connections off, continuous X gives a scatterplot
+                  and categorical X a swarmplot. Use <strong>Connect measurements by</strong> with
+                  ordinal or continuous X to follow repeated measurements.
                 </Text>
-                <Text size="xs" c="dimmed" mb="xs">
-                  Currently, the available variables are restricted to those provided by ExploreASL:
-                  mean, median, and CoV (Coefficient of Variation) CBF regional measures; structural
-                  wholebrain GM/WM/CSF measures; and subject/session designation.
-                </Text>
-                <Alert
-                  color="orange"
-                  title="Upcoming Feature"
-                  variant="light"
-                  icon={<IconExclamationMark size={16} />}
-                  mt="xs"
-                >
-                  <Text size="xs">
-                    Merging with <code>participants.tsv</code> or external spreadsheets for
-                    additional clinical variables will be an upcoming feature, but is not currently
-                    implemented.
-                  </Text>
-                </Alert>
               </Accordion.Panel>
             </Accordion.Item>
 
@@ -1703,17 +1226,14 @@ export default function OverviewPage() {
                 icon={<IconBrain size={16} color="var(--mantine-color-orange-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  4.2 WebGL Volume Renders
+                  4.3 Inspect and compare scans
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
-                <Text size="sm" mb="xs">
-                  Click directly on any subject's data point in the plot to immediately load
-                  three-dimensional WebGL volume renders of their CBF scans.
-                </Text>
-                <Text size="xs" c="dimmed">
-                  This lets you inspect outlier subjects visually in real-time, verifying whether
-                  their high or low CBF values represent pathology or processing artifacts.
+                <Text size="sm">
+                  Click a point or use <strong>Find a scan</strong> to inspect available CBF slices.
+                  Use <strong>Pin current</strong> and choose another point to compare maps. Linked
+                  navigation does not register the images.
                 </Text>
               </Accordion.Panel>
             </Accordion.Item>
@@ -1733,11 +1253,8 @@ export default function OverviewPage() {
             </Title>
           </Group>
           <Text size="sm">
-            After Population completes, journals like <em>NeuroImage</em>,{" "}
-            <em>Human Brain Mapping</em>, and other neuroimaging venues increasingly require authors
-            to document their analysis pipeline, software versions, and cohort-level quality control
-            decisions. The Manifest module generates this documentation automatically from your
-            ExploreASL project — no manual write-up needed.
+            After Population completes, apply your study’s quality control (QC) criteria. A
+            completed module does not mean a scan passed QC.
           </Text>
 
           <Alert
@@ -1747,11 +1264,9 @@ export default function OverviewPage() {
             data-testid="manifest-why-callout"
           >
             <Text size="sm">
-              Reproducibility is a central requirement of modern neuroimaging research. Reviewers
-              and data-sharing repositories expect a clear record of: which subjects passed QC and
-              why, what software version was used, and what acquisition parameters were applied. The
-              Manifest module captures all of this from your project's existing data, saving hours
-              of manual documentation per study.
+              The manifest records acquisition settings, software and visit-level QC results.
+              Re-running Population locks Manifest until the new run completes. Recheck any ratings
+              marked Stale against the updated evidence.
             </Text>
           </Alert>
 
@@ -1762,69 +1277,24 @@ export default function OverviewPage() {
                 icon={<IconListCheck size={16} color="var(--mantine-color-teal-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  5.1 Subject-Level QC Triage
+                  5.1 QC Selection: visits and ASL runs
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  The QC Selection table presents every subject-session in your cohort alongside the
-                  key quality metrics computed by ExploreASL during Population processing:
+                  Use <strong>View Report</strong> to inspect images for the selected visit or ASL
+                  run. Metrics and logs provide visit-level context. Rate each eligible visit and
+                  each of its ASL runs independently as Pass or Fail. Every Fail needs a reason.
                 </Text>
-                <div style={{ fontSize: "0.875rem" }}>
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    <li>
-                      <strong>Spatial CoV (sCoV):</strong> Coefficient of Variation of the CBF map —
-                      a high sCoV typically indicates poor ASL signal quality or motion corruption.
-                    </li>
-                    <li>
-                      <strong>Temporal SNR (tSNR):</strong> Signal-to-noise ratio across the ASL
-                      time series — low tSNR may reflect excessive head motion or scanner
-                      instability.
-                    </li>
-                    <li>
-                      <strong>Mean CBF:</strong> Whole-brain mean perfusion in mL/100g/min — values
-                      far outside the physiological range (roughly 30–80) may flag processing
-                      failures or pathological outliers.
-                    </li>
-                  </ul>
-                </div>
-                <Text size="sm" mt="sm" mb="xs">
-                  For each subject-session you assign one of four verdicts:
+                <Text size="sm" mb="xs">
+                  <strong>Neutral</strong> means a decision is missing. <strong>No Info</strong>{" "}
+                  means the loaded QC metrics have no entry for that visit. Neither the visit nor
+                  its runs need a rating in that case.
                 </Text>
-                <div style={{ fontSize: "0.875rem" }}>
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    <li>
-                      <strong>Pass</strong> — data are acceptable for inclusion in the final
-                      analysis.
-                    </li>
-                    <li>
-                      <strong>Fail</strong> — data are excluded; the reason is recorded in the
-                      manifest.
-                    </li>
-                    <li>
-                      <strong>No Info</strong> — subject is excluded due to missing or unprocessable
-                      data (e.g., DICOM conversion failure, missing T1w).
-                    </li>
-                    <li>
-                      <strong>Neutral</strong> — undecided; the GUI will not allow you to advance
-                      until every session has a resolved verdict, ensuring no subject is
-                      accidentally overlooked.
-                    </li>
-                  </ul>
-                </div>
-                <Alert
-                  color="blue"
-                  title="Tip"
-                  variant="light"
-                  icon={<IconHelpCircle size={16} />}
-                  mt="xs"
-                >
-                  <Text size="xs">
-                    Verdicts stay indexed by reviewer ID, including with one reviewer, and use
-                    shared project autosave. Ordinary close waits for pending edits and native
-                    result persistence; save failures retain your decisions for retry.
-                  </Text>
-                </Alert>
+                <Text size="xs" c="dimmed">
+                  Check each reviewer’s completion count before clicking Next. If reviewers
+                  disagree, record a final verdict for each split decision in Verdict Resolution.
+                </Text>
               </Accordion.Panel>
             </Accordion.Item>
 
@@ -1834,44 +1304,20 @@ export default function OverviewPage() {
                 icon={<IconFileReport size={16} color="var(--mantine-color-teal-filled)" />}
               >
                 <Title order={3} style={{ fontSize: "1rem" }} component="h2">
-                  5.2 The Four Manifest Sections
+                  5.2 Review the manifest
                 </Title>
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  The generated manifest document is divided into four standardized sections,
-                  mirroring the information that journals such as <em>NeuroImage</em> request in the
-                  Methods and Supplementary Material:
+                  Check acquisition groups in <strong>Study Parameters</strong> and recorded
+                  versions in <strong>Software Manifest</strong>. <strong>QC Summary</strong> uses
+                  final visit verdicts. Inter-Rater Agreement, when shown, compares original visit
+                  ratings. Run decisions do not change these statistics.
                 </Text>
-                <div style={{ fontSize: "0.875rem" }}>
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    <li>
-                      <strong>Study Parameters:</strong> A human-readable summary of your{" "}
-                      <code>dataPar.json</code> configuration — acquisition parameters (PLD,
-                      labeling duration, M0 type), processing quality level, atlas selection, and
-                      any advanced overrides. This corresponds directly to the{" "}
-                      <em>"Data acquisition"</em> and <em>"Image processing"</em> subsections of a
-                      typical Methods section.
-                    </li>
-                    <li>
-                      <strong>Software Manifest:</strong> Records the exact ExploreASL version
-                      (including Git commit hash when available), the GUI version, MATLAB version,
-                      and the host operating system. Sufficient for a reviewer to reproduce your
-                      environment.
-                    </li>
-                    <li>
-                      <strong>QC Summary:</strong> Tabulates pass/fail/no-info counts per
-                      subject-session with the assigned verdict and the quantitative metrics that
-                      informed the decision. Suitable for a Supplementary Table in a journal
-                      submission.
-                    </li>
-                    <li>
-                      <strong>Pipeline Summary:</strong> A high-level narrative of the processing
-                      steps executed, including which ExploreASL modules ran, the multiprocessing
-                      configuration, and the date the pipeline was completed.
-                    </li>
-                  </ul>
-                </div>
+                <Text size="sm">
+                  <strong>Pipeline Summary</strong> may include a Methods draft. Verify it against
+                  the inputs, software and processing you used before publication.
+                </Text>
               </Accordion.Panel>
             </Accordion.Item>
 
@@ -1886,36 +1332,24 @@ export default function OverviewPage() {
               </Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm" mb="xs">
-                  The Preview &amp; Export step shows a live rendered preview of the manifest before
-                  writing anything to disk. You can export to two formats:
+                  In <strong>Preview & Export</strong>, choose <strong>Export Markdown</strong> for
+                  editable text or <strong>Export HTML</strong> for a standalone page.
                 </Text>
-                <div style={{ fontSize: "0.875rem" }}>
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    <li>
-                      <strong>Markdown (.md):</strong> Plain-text format with lightweight
-                      formatting. Can be pasted directly into GitHub READMEs, OSF repositories, or
-                      supplementary files submitted alongside a manuscript. Rendered by most
-                      code-hosting and preprint platforms.
-                    </li>
-                    <li>
-                      <strong>HTML (.html):</strong> A self-contained, browser-viewable document
-                      with full styling. Suitable for attaching as a standalone supplementary file
-                      to a journal submission or sharing with collaborators via email.
-                    </li>
-                  </ul>
-                </div>
+                <Text size="sm" mb="xs">
+                  <strong>Export ratings…</strong> saves a separate CSV or TSV table. Each visit
+                  (blank Run) is followed by one row per ASL run. Original ratings and final
+                  verdicts are separate. Use the manifest for summary statistics.
+                </Text>
                 <Alert
                   color="teal"
-                  title="Reproducibility tip"
+                  title="Review before sharing"
                   variant="light"
                   icon={<IconHelpCircle size={16} />}
                   mt="xs"
                 >
                   <Text size="xs">
-                    Archive both the exported manifest <em>and</em> your <code>project.easl</code>{" "}
-                    file alongside your dataset (e.g., on OSF or Zenodo). Together they provide a
-                    complete, machine-readable record of every configuration decision and QC outcome
-                    for your study.
+                    Check exports for sensitive group labels, participant IDs, scan paths and
+                    reviewer comments. Redact sensitive details before sharing.
                   </Text>
                 </Alert>
               </Accordion.Panel>

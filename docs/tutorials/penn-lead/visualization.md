@@ -4,11 +4,11 @@ Plot two measurements from [the Penn LEAD processing run](processing.md) and add
 
 ## Open the project and load a stats file
 
-1. On the home screen, click **Choose project file** under **Open project**. In the public 0.1.2 installer, click **Open Project**. Select `project.easl` in your project folder. If the project is in **Recent projects**, click **Open** on its row instead.
+1. On the home screen, click **Choose project file** under **Open project**. Select `project.easl` in your project folder. If the project is in **Recent projects**, click **Open** on its row instead.
 2. Click **Visualization** in the sidebar. If the app opens a later step, click **Back** until you reach **Select Data**.
-3. Open **Stats file**. In the development build it appears under **Population statistics**. Choose the **mean · GM · Total** table with both `PV0.5` and `PVC0` in the filename. **GM** means gray matter. The development build shows **40 loaded rows** for this run, one per visit.
+3. Under **Population statistics**, open **Stats file**. Choose the **mean · GM · Total** table with both `PV0.5` and `PVC0` in the filename. **GM** means gray matter. The screenshot shows **40 loaded rows** for this run, one per visit.
 
-If **Visualization** is unavailable, check the **Population analysis** status in **Processing**. If the page opens but lists no statistics, check that you opened the right `project.easl` and that the project still has its tables (`.tsv` files) in `derivatives/ExploreASL/Population/Stats/`. If the app rejects an older project file, open it with the GUI build that created it rather than editing `project.easl`.
+If **Visualization** is unavailable, check the **Population analysis** status in **Processing**. If the page opens but lists no statistics, check that you opened the right `project.easl` and that the project still has its tables (`.tsv` files) in `derivatives/ExploreASL/Population/Stats/`.
 
 ## Join the participant table
 
@@ -28,8 +28,8 @@ Folder paths are hidden in this screenshot.
 
 1. In **Column Types**, scroll inside the table and confirm that `WM_vol` and `Total_GM_B` are **Continuous**. That means the app treats them as numbers, not categories. Both come from the stats file, so you can make this plot without the participant table.
 2. Click **Visualize** if it is shown. If you see **Next** instead, click it to open **Level Ordering**, leave the category order unchanged, and click **Visualize** there.
-3. Set **X-axis** to `WM_vol` and **Y-axis (continuous)** to `Total_GM_B`. Leave **Color by** and, if shown, **Connect measurements by** set to **None**. Scroll down to see the scatter plot. In this example the app reports **40 points plotted**.
-4. To rename the axes, click **Settings** above the plot and open **Axes**. In the public 0.1.2 installer, scroll to **X-Axis Label & Ticks** and **Y-Axis Label & Ticks** instead. In the two **Axis Label (Legend)** fields, enter `White matter volume (L)` for X and `Mean gray matter CBF (mL/100 g/min)` for Y. Close the settings panel.
+3. Set **X-axis** to `WM_vol` and **Y-axis (continuous)** to `Total_GM_B`. Leave **Color by** and **Connect measurements by** set to **None**. Scroll down to see the scatter plot. In this example the app reports **40 points plotted**.
+4. To rename the axes, click **Settings** above the plot and open **Axes**. In the two **Axis Label (Legend)** fields, enter `White matter volume (L)` for X and `Mean gray matter CBF (mL/100 g/min)` for Y. Close the settings panel.
 
 [![Scatter plot with 40 points. The X-axis shows white matter volume and the Y-axis shows mean gray matter CBF. Both axis names include units.](../../images/visualization/scatter-plot.png)](../../images/visualization/scatter-plot.png)
 
@@ -41,6 +41,6 @@ To plot an **External** field, choose one marked **Continuous**. In this example
 
 ## Open the blood flow map for a point
 
-Click a point to open its CBF map next to the plot. In builds with **Find a scan**, you can search the plotted scans by subject, session, or run instead. If the scan is missing from the search, check that its measurements appear in the plot. If a point is plotted but its map will not open, check that the processed images are still in the project folder. The statistics table and the image files are separate.
+Click a point to open its CBF map next to the plot. You can also use **Find a scan** to search the plotted scans by subject, session, or run. If the scan is missing from the search, check that its measurements appear in the plot. If a point is plotted but its map will not open, check that the processed images are still in the project folder. The statistics table and the image files are separate.
 
 [Back to processing](processing.md) · [Review the Penn LEAD visits next](manifest.md)

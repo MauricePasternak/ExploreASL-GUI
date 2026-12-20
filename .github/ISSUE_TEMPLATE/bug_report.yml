@@ -1,17 +1,14 @@
 name: "🐛 Bug Report"
-description: File a bug report using ExploreASL GUI's diagnostic tools to help us diagnose and fix the issue.
+description: Report a problem with ExploreASL GUI using a minimal, redacted example.
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug!
-
-        To help us solve your issue quickly, please use the built-in diagnostic features of ExploreASL GUI:
-        * **App State Snapshot**: Press **`Ctrl+Shift+D`** anywhere in the GUI to copy a diagnostic JSON snapshot to your clipboard.
-        * **Crash Reports**: If the app crashed and showed a fallback screen, use the **"Copy error report"** button.
-        * **Log Files**: In dev mode, logs are at `<OS_TEMP_DIR>/exploreasl-gui-logs/dev.log`. In release mode, logs are under `<APP_DATA_DIR>/logs/`.
+        **This report is public.** Use synthetic or public data for a minimal, redacted example.
+        Keep state snapshots, project files, scans, full logs and crash reports private.
+        Remove subject identifiers, local paths, usernames and sensitive study details from all text and screenshots.
 
   - type: textarea
     id: description
@@ -27,12 +24,11 @@ body:
     attributes:
       label: Steps to Reproduce
       description: |
-        Provide a detailed, step-by-step list of instructions to reproduce the bug.
+        Give the shortest steps that reproduce the issue. Name the public dataset or describe the synthetic input and relevant settings.
       placeholder: |
-        1. Open the ExploreASL GUI app
-        2. Load project at path '...'
-        3. Click on the '...' tab
-        4. See error: '...'
+        1. Create a BIDS project with ...
+        2. In BIDS Review, click ...
+        3. Observe ...
     validations:
       required: true
 
@@ -46,57 +42,30 @@ body:
       required: true
 
   - type: textarea
-    id: state-snapshot
-    attributes:
-      label: 📋 State Snapshot (Ctrl+Shift+D)
-      description: |
-        Press **`Ctrl+Shift+D`** anywhere in the ExploreASL GUI (or run `window.__DEBUG__.snapshot()` in dev console) and paste the copied JSON here.
-        *This contains your current route, settings, and action history, which helps us reproduce the issue.*
-      placeholder: |
-        {
-          "timestamp": "...",
-          "route": "...",
-          ...
-        }
-      render: json
-    validations:
-      required: false
-
-  - type: textarea
-    id: crash-report
-    attributes:
-      label: 💥 Crash Report / Stack Trace
-      description: |
-        If the app crashed and showed a fallback screen, please click the **"Copy error report"** button and paste the stack trace here.
-      placeholder: Paste the error report/stack trace here...
-      render: text
-    validations:
-      required: false
-
-  - type: textarea
     id: environment
     attributes:
       label: Environment Info
       description: |
-        Specify your operating system, GUI version, and ExploreASL version.
-        *(You can skip this if you pasted the State Snapshot above as it already contains these details)*
+        Include versions where known. Omit local paths and profile labels.
       placeholder: |
-        - OS: Windows 11 / macOS Sequoia / Ubuntu 24.04
-        - ExploreASL GUI Version: (e.g., v0.1.0 or main branch commit)
-        - ExploreASL (MATLAB) Version: (e.g., v1.11.0)
+        - Operating system and version:
+        - ExploreASL GUI version or commit:
+        - ExploreASL version:
+        - Execution environment (MATLAB, Apptainer or Singularity) and version:
     validations:
       required: false
 
   - type: textarea
-    id: logs-and-files
+    id: redacted-error
     attributes:
-      label: 📁 Log Files or project.easl
+      label: Redacted error excerpt
       description: |
-        Please drag and drop or attach relevant files:
-        * Your project's `project.easl` configuration file (not necessary if you pasted the State Snapshot above)
-        * `dev.log` (from `<OS_TEMP_DIR>/exploreasl-gui-logs/dev.log`)
-        * App logs (from `<APP_DATA_DIR>/logs/`)
-      placeholder: Drag and drop files here...
+        In **Help & Overview → Troubleshooting & Debugging → Accessing Log Files**, use **Copy log directory**
+        and open that directory locally. Both release and debug builds write application logs there.
+        If the crash screen appears, use **Copy error report** for local inspection.
+        Include only the few relevant lines after redacting sensitive details. Omit this field if unsure.
+      placeholder: Minimal redacted error message
+      render: text
     validations:
       required: false
 

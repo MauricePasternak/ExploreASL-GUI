@@ -2,7 +2,9 @@
 
 Review the quality control (QC) reports for two visits from the [Penn LEAD processing run](processing.md), then preview the manifest. One person used both reviewer tabs on actual reports in a Linux development build. The ratings are examples, not independent reviews or study results.
 
-The public download does not include this processed project. Follow the screenshots here, or use the [manifest guide](../../guide/manifest.md) with a project that has finished **Population analysis**. You do not need to run it again. The screenshots record historical visit ratings. Current builds also require each reviewer to rate every eligible acquired ASL run independently; those run decisions are not supplied by this example. To match the visit-level example counts, use a practice project with exactly two eligible visits. In a larger project, each reviewer must rate the other eligible visits and runs before the app lets you continue.
+The public download does not include this processed project. Follow the screenshots here, or use the [manifest guide](../../guide/manifest.md) with a project that has finished **Population analysis**. You do not need to run it again.
+
+The screenshots show a historical review of two visits. They omit the independent ratings now required for each eligible ASL run. To match the visit counts, use a practice project with exactly two eligible visits. In a larger project, each reviewer must also rate the other eligible visits and runs before continuing.
 
 The app saves reviewer changes to the open project. To practice without changing an existing review, close the project and copy the whole folder. [Open `project.easl`](visualization.md#open-the-project-and-load-a-stats-file) from the copy. If the app asks whether you moved or copied it, choose **Copied**. Click **Manifest** in the sidebar, then open **QC Selection** if it is not already active.
 
@@ -13,7 +15,7 @@ The screenshots hide participant and visit labels, group labels, and individual 
 1. In **QC Selection**, click **Add Reviewer** to practice with a second reviewer. The app adds **Reviewer 2** if there is only one reviewer. Current tabs count eligible visit and run decisions, so their totals can exceed the two visits shown here. Anyone with the project open can switch tabs.
 2. Select **Reviewer 1**. Find a visit and click **View Report** in the **ASL** column. If there is more than one ASL run, use **Select Run**. The **ASL QC Report** shows fixed axial and coronal slices. Under **ASL-Structural Registration**, the red lines show the white matter outline from the structural image. Use them to check how the blood flow map lines up with the anatomy. Scroll down to **M0-ASL Registration** for the calibration scan alignment and **Quality Control Metrics** for the measurements the app found.
 3. Close the report and choose a verdict on that row. **Complete** means processing finished, not that the visit passed QC. Use your study's review criteria. In this practice example, **Reviewer 1** chose **Pass**.
-4. Select **Reviewer 2** and open the report for the same visit and run. To try the controls, close the report and choose **Fail**. Select **Other** under **Fail reason**, called **Reason** in the public 0.1.2 installer. A Fail needs a reason before it counts as a completed review. Type `Uneven signal across several slices.` in **Notes (optional)** and click outside the field.
+4. Select **Reviewer 2** and open the report for the same visit and run. To try the controls, close the report and choose **Fail** on the visit row. Select **Other** under **Fail reason**. A Fail needs a reason before it counts as a completed review. Type `Uneven signal across several slices.` in **Notes (optional)** and click outside the field.
 
 [![ASL QC Report shows axial and coronal registration mosaics for the visit reviewed by both practice reviewers.](../../images/manifest/asl-qc-report.png)](../../images/manifest/asl-qc-report.png)
 
@@ -23,7 +25,7 @@ Both practice reviewers opened the report for the other visit and marked it **Pa
 
 [![QC Selection shows two reviewer tabs. Reviewer 2 has one Pass and one Fail with the reason Other and a note.](../../images/manifest/qc-selection.png)](../../images/manifest/qc-selection.png)
 
-In a current build, inspect and rate each labeled ASL-run row separately for every reviewer; do not copy the historical visit decisions onto runs. Click **Next** when every reviewer has rated every eligible visit and run. If it is unavailable, check each reviewer tab for **Neutral** rows, a **Fail** with no reason, or unfinished notes. Clear any filters so you can see all units. **No Info** means the app loaded QC data but found no entry for that visit; its visit and runs do not require ratings. If all reviewers agree, the app skips **Verdict Resolution**.
+For each reviewer, inspect and rate each ASL run separately. Do not copy the example visit decisions onto runs. Click **Next** when every reviewer has rated every eligible visit and run. If it is unavailable, check each reviewer tab for **Neutral** rows, a **Fail** with no reason, or unfinished notes. Clear any filters so you can see all rows. **No Info** means the app loaded QC data but found no entry for that visit; the visit and its runs do not require ratings. If all reviewers agree, the app skips **Verdict Resolution**.
 
 ## Resolve the disagreement
 
@@ -41,6 +43,6 @@ In **Preview & Export**, find **QC Summary**. This practice review shows **Pass 
 
 Review **Study Parameters** and **Software Manifest**. Check the **Methods** draft under **Pipeline Summary** against the processing you ran before using it in a publication. If ratings are marked **Stale** after a rerun, review the new results before exporting.
 
-Previewing does not save a file. Use **Export Markdown** or **Export HTML** to save the manifest. In current builds, **Export ratings…** opens the save dialog directly with `manifest_export.csv`; use a `.tsv` extension for the same table with tabs. **Enter path…** offers the same export by absolute path. Each visit and each actual ASL run has its own row, with source filenames, side-by-side reviewer originals, initial agreement, final verdict and explicit resolution reason/comments. This replaces the older visit-only CSV and its statistics footer. See [Read the ratings table](../../guide/manifest.md#read-the-ratings-table). Run rows describe your separately recorded ratings, not the historical visit ratings shown above. Check any export for participant identifiers, filenames and sensitive comments before sharing it.
+Previewing does not save a file. Use **Export Markdown** or **Export HTML** to save the manifest. **Export ratings…** opens the save dialog with `manifest_export.csv`; use a `.tsv` extension for the same table with tabs. **Enter path…** offers the same export by absolute path. The [ratings table](../../guide/manifest.md#read-the-ratings-table) has separate rows for visits and ASL runs, with source filenames, original ratings, initial agreement, final verdict and any resolution reason or comments. Check exports for participant identifiers, filenames and sensitive comments before sharing them.
 
 [Back to visualization](visualization.md) · [Back to the tutorial itinerary](index.md)

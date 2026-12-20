@@ -2,7 +2,7 @@
 
 Start with a few visits in your [Penn LEAD project](index.md). **Structural** processes the T1-weighted anatomy. **ASL** produces cerebral blood flow (CBF) maps. Run **Population analysis** separately to get tables of measurements such as mean CBF in brain regions.
 
-> **Before processing Penn LEAD.** You need a confirmed import, a valid execution profile, and an ExploreASL build that can link the separate M0 calibration images and recognize the Siemens 3D spiral readout. This example used an [unreleased ExploreASL build](#what-this-penn-lead-run-verified). The public GUI installer does not include it. If you do not have a build that supports both, stop after import and follow this page in the screenshots.
+> **Before processing Penn LEAD.** You need a confirmed import, a valid execution profile, and an ExploreASL build that can link the separate M0 calibration images and recognize the Siemens 3D spiral readout. This example used a [modified, unreleased ExploreASL build](#what-this-penn-lead-run-verified). If you do not have a build that supports both, stop after import and follow this page in the screenshots.
 
 The GUI calls a BIDS imaging session a **Session**. ExploreASL calls it a **Visit**. A **Run** is an acquisition within that visit. ExploreASL calls an ASL run a **Session** in its output. For other datasets, see the [parameters](../../guide/parameters.md) and [processing](../../guide/processing.md) guides.
 
@@ -11,9 +11,7 @@ The GUI calls a BIDS imaging session a **Session**. ExploreASL calls it a **Visi
 1. Open **Parameters**. Under **General Settings**, set **Processing quality** to **Normal processing**. Under **M0 Configuration**, set **M0 source** to **Separate M0 scan**. Use these settings for this example.
 2. Open **Processing**. Use **Deselect all** if needed, then check the rows for the visits you want to process. Make sure each has its T1-weighted and ASL images and the files needed to calibrate CBF. Under **Execution profile**, choose the profile you saved in [Settings](../../setup.md#add-an-execution-profile).
 3. Under **What to process**, select **Structural** and **ASL**. Set **Parallel workers** to `1` for a first test. The run in the screenshots used eight workers.
-4. Click **Start**. In the development build, **Run settings** shows the modules and worker count, and the progress list shows which visits are running or waiting.
-
-> **Public 0.1.2 installer.** Look for **Modules** and **Workers** instead of **What to process** and **Parallel workers**. In the **Population Analysis** card, the count says **subjects eligible** but counts visits.
+4. Click **Start**. **Run settings** shows the modules and worker count, and the progress list shows which visits are running or waiting.
 
 [![Processing dashboard shows eight workers, with some Structural visits running and others pending.](../../images/processing/structural-running.png)](../../images/processing/structural-running.png)
 
