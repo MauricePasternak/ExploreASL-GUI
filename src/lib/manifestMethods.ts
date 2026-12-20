@@ -27,8 +27,6 @@ export const REFERENCE_DICTIONARY: Record<string, string> = {
     "Gorgolewski, K. J., Auer, T., Calhoun, V. D., Craddock, R. C., Das, S., Duff, E. P., Flandin, G., et al. (2016). The brain imaging data structure, a format for organizing and describing outputs of neuroimaging experiments. Scientific Data, 3, 160044.",
   "Hales 2015":
     "Hales, P. W., Kirkham, F. J., & Clark, C. A. (2015). A general model to calculate the spin-lattice (T1) relaxation time of blood, accounting for haematocrit, oxygen saturation and magnetic field strength. Journal of Cerebral Blood Flow & Metabolism, 36(2), 370–374.",
-  "Hales 2016":
-    "Hales, P. W., Kirkham, F. J., & Clark, C. A. (2015). A general model to calculate the spin-lattice (T1) relaxation time of blood, accounting for haematocrit, oxygen saturation and magnetic field strength. Journal of Cerebral Blood Flow & Metabolism, 36(2), 370–374.",
   "Li 2016":
     "Li, X., Morgan, P. S., Ashburner, J., Smith, J., & Rorden, C. (2016). The first step for neuroimaging data analysis: DICOM to NIfTI conversion. Journal of Neuroscience Methods, 264, 47–56.",
   "Maumet 2012":

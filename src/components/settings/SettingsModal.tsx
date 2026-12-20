@@ -119,6 +119,9 @@ export default function SettingsModal({
             <Divider />
             <Stack gap="xs" align="flex-start" data-testid="settings-updates">
               <Text fw={600}>Updates</Text>
+              <Text size="sm" data-testid="settings-gui-version">
+                Installed version: ExploreASL GUI {import.meta.env.VITE_APP_VERSION}
+              </Text>
               <Switch
                 label="Check for updates automatically"
                 description="Check when ExploreASL GUI starts. Changes apply on next launch."
