@@ -13,7 +13,8 @@ and the [synthetic BIDS fixture](../test/fixtures/bids-inheritance/README.md).
 Use the [desktop build prerequisites](../CONTRIBUTING.md#run-the-desktop-app):
 Node.js 22.x (at least 22.22.2), pnpm 12.16.1, stable Rust/Cargo and Tauri v2
 platform dependencies. On Linux, install WebKitGTK WebDriver (`webkit2gtk-driver`
-on Ubuntu) and provide an X11 display. The driver selects X11 even on Wayland.
+on Ubuntu 24.04, `webkitgtk-webdriver` on Ubuntu 26.04) and provide an X11 display.
+The driver selects X11 even on Wayland.
 Keep `127.0.0.1:4444` free. Run all commands from the repository root.
 
 ```sh
