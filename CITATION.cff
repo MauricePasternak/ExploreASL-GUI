@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: >-
+  If you use ExploreASL GUI in your research, cite this software and include
+  the release tag or exact commit you used. Cite the ExploreASL processing
+  pipeline separately if you used it.
+type: software
+title: ExploreASL GUI
+version: "0.2.0"
+authors:
+  - family-names: Pasternak
+    given-names: Maurice
+    orcid: "https://orcid.org/0000-0003-0647-172X"
+repository-code: "https://github.com/MauricePasternak/ExploreASL-GUI"
+license: Apache-2.0
+abstract: >-
+  ExploreASL GUI is a desktop application for preparing arterial spin labeling
+  MRI datasets, configuring and running ExploreASL, inspecting cerebral blood
+  flow maps and recording quality control decisions across visits and runs.
+keywords:
+  - arterial spin labeling
+  - magnetic resonance imaging
+  - cerebral blood flow
+  - BIDS
+  - quality control

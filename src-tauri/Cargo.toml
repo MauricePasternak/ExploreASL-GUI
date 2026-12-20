@@ -1,8 +1,10 @@
 [package]
 name = "exploreasl_gui"
-version = "0.1.2"
-description = "A Tauri App"
-authors = ["you"]
+version = "0.2.0"
+description = "Desktop interface for preparing and analyzing arterial spin labeling MRI data with ExploreASL"
+authors = ["Maurice Pasternak"]
+repository = "https://github.com/MauricePasternak/ExploreASL-GUI"
+license = "Apache-2.0"
 edition = "2024"
 default-run = "exploreasl_gui"
 
