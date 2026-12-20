@@ -1,14 +1,10 @@
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { cleanup, screen, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderWithMantine } from "../../test/render";
 
 import { NumberTupleInput } from "./NumberTupleInput";
 
 afterEach(cleanup);
-
-function renderWithMantine(ui: React.ReactNode) {
-  return render(<MantineProvider>{ui}</MantineProvider>);
-}
 
 /** Get the visible (not aria-hidden) input by testid. */
 function getVisibleInput(testId: string): HTMLInputElement {
@@ -111,20 +107,6 @@ describe("NumberTupleInput", () => {
     fireEvent.change(input, { target: { value: "3.7" } });
 
     expect(onChange).toHaveBeenLastCalledWith([3, 5, 5]);
-  });
-
-  it("sets data-testid on each input with axis suffix", () => {
-    renderWithMantine(
-      <NumberTupleInput
-        value={[5, 10, 15]}
-        onChange={() => {}}
-        testId="field-PVCNativeSpaceKernel"
-      />,
-    );
-
-    expect(screen.getAllByTestId("field-PVCNativeSpaceKernel-X").length).toBeGreaterThan(0);
-    expect(screen.getAllByTestId("field-PVCNativeSpaceKernel-Y").length).toBeGreaterThan(0);
-    expect(screen.getAllByTestId("field-PVCNativeSpaceKernel-Z").length).toBeGreaterThan(0);
   });
 
   it("uses axis index suffix when custom labels are provided", () => {

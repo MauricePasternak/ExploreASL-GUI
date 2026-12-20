@@ -1,279 +1,264 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-
-import { mapModuleName, runProcessingPipeline, setupProcessingListeners } from "./processingEvents";
+import {
+  activateProjectLease,
+  captureProjectLease,
+  resetProjectLifecycleForTests,
+} from "./projectLifecycle";
+import {
+  attachRun,
+  confirmProcessingWorkersStopped,
+  getActiveRun,
+  loadLockStatus,
+  projectProcessingSnapshot,
+  reserveProcessingRun,
+  runProcessingPipeline,
+  setupProcessingListeners,
+  stopProcessingPipeline,
+} from "./processingEvents";
+import {
+  processingProfile,
+  processingReplay,
+  processingSnapshot,
+} from "../test/processingFixtures";
+import { projectView } from "../schemas/project";
+import { projectFixture } from "../test/projectFixtures";
 import { useProjectStore } from "../stores/projectStore";
 import { useProcessingStore } from "../stores/processingStore";
-import type { ProcessConfig } from "../schemas/processingSchemas";
-import type { ExecutionProfile } from "../schemas/executionProfile";
 
-const MATLAB_PROFILE: ExecutionProfile = {
-  id: "profile-1",
-  type: "matlab",
-  label: "MATLAB R2023b",
-  matlabPath: "/usr/bin/matlab",
-  exploreAslPath: "/opt/ExploreASL",
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const listeners = new Map<string, (event: { payload: unknown }) => void>();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, cb: (event: { payload: unknown }) => void) => {
+    listeners.set(name, cb);
+    return () => listeners.delete(name);
+  }),
+}));
+const request = {
+  requestId: "12345678-1234-4234-8234-123456789010",
+  projectId: "project-1",
+  selectedModules: ["structural"] as "structural"[],
+  selectedSubjectSessions: ["sub-001_01"],
+  executionProfile: processingProfile,
+  dataPar: {},
+  participants: { correction: false, subjectRows: [], metadataGroups: [] },
+  workers: 1,
+  rerunBids2legacy: false,
 };
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn().mockResolvedValue([1234]),
-}));
-
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn().mockResolvedValue(() => {}),
-}));
-
-describe("mapModuleName", () => {
-  it("maps xASL_module_Structural to structural", () => {
-    expect(mapModuleName("xASL_module_Structural")).toBe("structural");
+describe("processing native IPC", () => {
+  afterEach(() => vi.restoreAllMocks());
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    listeners.clear();
+    resetProjectLifecycleForTests();
+    await useProcessingStore.getState().resetProcessing();
+    useProjectStore.setState({ project: projectView(projectFixture()) });
+    activateProjectLease("project-1", "/project");
   });
-
-  it("maps xASL_module_ASL to asl", () => {
-    expect(mapModuleName("xASL_module_ASL")).toBe("asl");
+  it("sends immutable request and admission and decodes current or historical reservations", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ kind: "current", snapshot: processingSnapshot() })
+      .mockResolvedValueOnce({ kind: "historical", replay: processingReplay() });
+    expect((await reserveProcessingRun(request, "/project")).kind).toBe("current");
+    expect((await reserveProcessingRun(request, "/project")).kind).toBe("historical");
+    expect(invoke).toHaveBeenCalledWith("reserve_processing_run", {
+      request,
+      admission: { projectRoot: "/project" },
+    });
   });
-
-  it("maps xASL_module_Population to population", () => {
-    expect(mapModuleName("xASL_module_Population")).toBe("population");
+  it("uses exact native run commands and nullable discovery", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(processingSnapshot())
+      .mockResolvedValueOnce(processingSnapshot())
+      .mockResolvedValueOnce(processingSnapshot());
+    expect(await getActiveRun()).toBeNull();
+    await attachRun("run");
+    await runProcessingPipeline("run");
+    await stopProcessingPipeline("run");
+    expect(invoke).toHaveBeenNthCalledWith(2, "attach_run", { runId: "run" });
+    expect(invoke).toHaveBeenNthCalledWith(3, "run_pipeline", { runId: "run" });
+    expect(invoke).toHaveBeenNthCalledWith(4, "kill_pipeline", { runId: "run" });
   });
-
-  it("returns structural for lowercase structural", () => {
-    expect(mapModuleName("structural")).toBe("structural");
+  it("requires advancing exact stopped-worker confirmation", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(processingSnapshot({ revision: 2 }));
+    await expect(
+      confirmProcessingWorkersStopped(processingSnapshot().runId, 1),
+    ).resolves.toMatchObject({ revision: 2 });
   });
+  it("drops confirmation snapshots from a stale project lease", async () => {
+    const interrupted = processingSnapshot({
+      lifecycle: "interrupted",
+      revision: 2,
+      availableAction: "confirmStopped",
+    });
+    useProcessingStore.getState().bindRunSnapshot(interrupted);
+    const staleLease = activateProjectLease("project-1", "/project");
+    activateProjectLease("project-2", "/other");
 
-  it("returns asl for lowercase asl", () => {
-    expect(mapModuleName("asl")).toBe("asl");
+    await projectProcessingSnapshot(
+      processingSnapshot({
+        lifecycle: "cancelled",
+        revision: 3,
+        availableAction: "acknowledge",
+        terminalRevision: 3,
+        terminalResult: "cancelled",
+      }),
+      staleLease,
+    );
+
+    expect(useProcessingStore.getState().snapshot).toMatchObject({
+      runId: interrupted.runId,
+      revision: 2,
+      availableAction: "confirmStopped",
+    });
+    expect(invoke).not.toHaveBeenCalled();
   });
-
-  it("returns population for lowercase population", () => {
-    expect(mapModuleName("population")).toBe("population");
-  });
-
-  it("returns undefined for unknown module name", () => {
-    expect(mapModuleName("unknown_module")).toBeUndefined();
-  });
-
-  it("returns undefined for empty string", () => {
-    expect(mapModuleName("")).toBeUndefined();
-  });
-});
-
-describe("runProcessingPipeline worker capping", () => {
-  const baseConfig: ProcessConfig = {
-    subjects: ["sub-001_01", "sub-002_01"],
-    modules: ["structural"],
-    selectedProfileId: "profile-1",
-    workers: 4,
-  };
-
-  beforeEach(() => {
-    vi.mocked(invoke).mockClear();
-    useProjectStore.setState({
-      project: {
-        projectMeta: {
-          rootPath: "/test/project_root",
+  it("admits only exact-run status, lock, and increasing lifecycle events", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const run = processingSnapshot({ lifecycle: "preparing", revision: 1 });
+    useProcessingStore.getState().bindRunSnapshot(run);
+    expect(useProcessingStore.getState().attachmentGeneration).toBe(
+      captureProjectLease()?.generation,
+    );
+    const cleanup = await setupProcessingListeners(run.runId);
+    for (const row of [
+      {
+        event: "StatusFileCreated",
+        payload: {
+          runId: run.runId,
+          module: "xASL_module_ASL",
+          subjectSession: "sub-001_01",
+          run: "01",
+          stepCode: "010",
         },
-      } as any,
-    });
-  });
-
-  it("throws an error if no project is loaded", async () => {
-    useProjectStore.setState({ project: null });
-    await expect(runProcessingPipeline(baseConfig, MATLAB_PROFILE)).rejects.toThrow(
-      "No project loaded",
-    );
-  });
-
-  it("passes the typed execution profile to run_pipeline", async () => {
-    await runProcessingPipeline(baseConfig, MATLAB_PROFILE);
-
-    expect(invoke).toHaveBeenCalledWith(
-      "run_pipeline",
-      expect.objectContaining({
-        executionProfile: MATLAB_PROFILE,
-      }),
-    );
-  });
-
-  it("caps workers to subjects length when workers exceed selected subjects", async () => {
-    const config = {
-      ...baseConfig,
-      subjects: ["sub-001_01", "sub-002_01"], // 2 subjects
-      workers: 4, // 4 workers
-    };
-
-    await runProcessingPipeline(config, MATLAB_PROFILE);
-
-    expect(invoke).toHaveBeenCalledWith(
-      "run_pipeline",
-      expect.objectContaining({
-        workers: 2, // Capped to subjects length
-      }),
-    );
-  });
-
-  it("does not cap workers when workers are less than selected subjects", async () => {
-    const config = {
-      ...baseConfig,
-      subjects: ["sub-001_01", "sub-002_01", "sub-003_01"], // 3 subjects
-      workers: 2, // 2 workers
-    };
-
-    await runProcessingPipeline(config, MATLAB_PROFILE);
-
-    expect(invoke).toHaveBeenCalledWith(
-      "run_pipeline",
-      expect.objectContaining({
-        workers: 2, // Keeps configured worker count
-      }),
-    );
-  });
-
-  it("keeps configured workers when subjects list is empty", async () => {
-    const config = {
-      ...baseConfig,
-      subjects: [], // empty subjects list
-      workers: 4,
-    };
-
-    await runProcessingPipeline(config, MATLAB_PROFILE);
-
-    expect(invoke).toHaveBeenCalledWith(
-      "run_pipeline",
-      expect.objectContaining({
-        workers: 4, // Keeps 4
-      }),
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Population completion — mtime capture
-// ---------------------------------------------------------------------------
-
-describe("population completion mtime capture", () => {
-  const COMPLETED_POPULATION_STATUS = {
-    subjectSession: "sub-001_01",
-    module: "xASL_module_Population",
-    status: "complete",
-    completedSteps: ["999_ready"],
-    locked: false,
-  };
-
-  beforeEach(() => {
-    vi.mocked(invoke).mockClear();
-    vi.mocked(listen).mockClear();
-
-    // Set up invoke mock for all commands called during completion
-    vi.mocked(invoke).mockImplementation((cmd: string) => {
-      if (cmd === "stop_watch_lock_dir") return Promise.resolve(undefined);
-      if (cmd === "clear_stale_locks") return Promise.resolve(undefined);
-      if (cmd === "read_lock_status") return Promise.resolve([COMPLETED_POPULATION_STATUS]);
-      if (cmd === "read_population_ready_mtime") return Promise.resolve(1700000000000);
-      return Promise.resolve([1234]);
-    });
-
-    // Set up project store with setLastPopulationRunMtime
-    useProjectStore.setState({
-      project: {
-        projectMeta: {
-          rootPath: "/test/project_root",
+        assertion: () =>
+          expect(useProcessingStore.getState().subjectStatuses[0]).toMatchObject({
+            module: "asl",
+            run: "1",
+            status: "incomplete",
+          }),
+      },
+      {
+        event: "LockCreated",
+        payload: {
+          runId: run.runId,
+          module: "xASL_module_ASL",
+          subjectSession: "sub-001_01",
+          run: "01",
         },
-      } as any,
+        assertion: () =>
+          expect(useProcessingStore.getState().subjectStatuses[0]).toMatchObject({ locked: true }),
+      },
+      {
+        event: "LockRemoved",
+        payload: {
+          runId: run.runId,
+          module: "xASL_module_ASL",
+          subjectSession: "sub-001_01",
+          run: "01",
+        },
+        assertion: () =>
+          expect(useProcessingStore.getState().subjectStatuses[0]).toMatchObject({ locked: false }),
+      },
+      {
+        event: "LockCreated",
+        payload: {
+          runId: "other",
+          module: "xASL_module_ASL",
+          subjectSession: "sub-ignored_01",
+          run: "01",
+        },
+        assertion: () => expect(useProcessingStore.getState().subjectStatuses).toHaveLength(1),
+      },
+      {
+        event: "LockRemoved",
+        payload: { module: "xASL_module_ASL", subjectSession: "sub-ignored_01", run: "01" },
+        assertion: () => expect(useProcessingStore.getState().subjectStatuses).toHaveLength(1),
+      },
+    ]) {
+      listeners.get(row.event)?.({ payload: row.payload });
+      row.assertion();
+    }
+    listeners.get("ProcessingLifecycleSnapshot")?.({
+      payload: processingSnapshot({ runId: run.runId, revision: 2, lifecycle: "running" }),
     });
+    await vi.waitFor(() => expect(useProcessingStore.getState().processingPhase).toBe("running"));
+    listeners.get("ProcessingLifecycleSnapshot")?.({
+      payload: processingSnapshot({ runId: run.runId, revision: 1, lifecycle: "preparing" }),
+    });
+    expect(useProcessingStore.getState().snapshot?.revision).toBe(2);
 
-    // Set up processing store with population config and empty worker list
-    useProcessingStore.setState({
-      config: {
-        subjects: [],
-        modules: ["population"],
-        selectedProfileId: "profile-1",
-        workers: 1,
-      } as any,
-      workerPids: [] as number[],
-      processingPhase: "running" as any,
-      subjectStatuses: [] as any[],
+    activateProjectLease("project-2", "/other");
+    listeners.get("LockCreated")?.({
+      payload: {
+        runId: run.runId,
+        module: "xASL_module_Structural",
+        subjectSession: "sub-ignored_01",
+      },
     });
+    listeners.get("ProcessingLifecycleSnapshot")?.({
+      payload: processingSnapshot({ runId: run.runId, revision: 3, lifecycle: "finalizing" }),
+    });
+    await Promise.resolve();
+    expect(useProcessingStore.getState()).toMatchObject({
+      processingPhase: "running",
+      snapshot: { revision: 2 },
+      subjectStatuses: [expect.objectContaining({ subjectSession: "sub-001_01" })],
+    });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "[processing] Malformed run event ignored",
+      expect.objectContaining({ channel: "LockRemoved", runId: run.runId }),
+    );
+    cleanup();
   });
-
-  afterEach(() => {
-    useProcessingStore.setState({
-      config: null,
-      workerPids: [],
-      processingPhase: "idle" as any,
-      subjectStatuses: [],
-    });
-    useProjectStore.setState({ project: null });
+  it("normalizes lock scans", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce([
+      {
+        subjectSession: "sub-001_01",
+        module: "xASL_module_ASL",
+        run: "01",
+        status: "pending",
+        completedSteps: [],
+        locked: true,
+      },
+    ]);
+    await expect(loadLockStatus("/project")).resolves.toMatchObject([{ module: "asl", run: "1" }]);
   });
-
-  it("calls read_population_ready_mtime after all workers exit with population completion", async () => {
-    // Capture the WorkerExited callback from listen
-    const listeners: Record<string, (event: any) => void> = {};
-    vi.mocked(listen).mockImplementation(async (eventName: string, callback: any) => {
-      listeners[eventName] = callback;
-      return () => {};
-    });
-
-    await setupProcessingListeners();
-
-    // Verify listener was registered
-    expect(listen).toHaveBeenCalledWith("WorkerExited", expect.any(Function));
-
-    // Set a worker PID that will be removed
-    useProcessingStore.setState({ workerPids: [99] });
-
-    // Trigger WorkerExited for the last worker
-    const workerExitedCb = listeners["WorkerExited"];
-    expect(workerExitedCb).toBeDefined();
-
-    await workerExitedCb({
-      payload: { pid: 99, exitCode: 0 },
-    });
-
-    expect(invoke).toHaveBeenCalledWith("read_population_ready_mtime", {
-      projectRoot: "/test/project_root",
-    });
-
-    expect(
-      useProjectStore.getState().project?.uiState?.processing?.population?.lastRun?.Mtime,
-    ).toBe(1700000000000);
-  });
-
-  it("falls back to null when read_population_ready_mtime throws", async () => {
-    vi.mocked(invoke).mockImplementation((cmd: string) => {
-      if (cmd === "read_population_ready_mtime") return Promise.reject(new Error("fs error"));
-      if (cmd === "stop_watch_lock_dir") return Promise.resolve(undefined);
-      if (cmd === "clear_stale_locks") return Promise.resolve(undefined);
-      if (cmd === "read_lock_status") return Promise.resolve([COMPLETED_POPULATION_STATUS]);
-      return Promise.resolve([1234]);
-    });
-
-    const listeners: Record<string, (event: any) => void> = {};
-    vi.mocked(listen).mockImplementation(async (eventName: string, callback: any) => {
-      listeners[eventName] = callback;
-      return () => {};
-    });
-
-    // Re-setup with the new invoke mock
-    useProcessingStore.setState({
-      config: {
-        subjects: [],
-        modules: ["population"],
-        selectedProfileId: "profile-1",
-        workers: 1,
-      } as any,
-      workerPids: [99],
-      processingPhase: "running" as any,
-      subjectStatuses: [],
-    });
-
-    await setupProcessingListeners();
-
-    const workerExitedCb = listeners["WorkerExited"];
-    await workerExitedCb({ payload: { pid: 99, exitCode: 0 } });
-
-    expect(
-      useProjectStore.getState().project?.uiState?.processing?.population?.lastRun?.Mtime,
-    ).toBeNull();
+  it("warns once per malformed attached-run channel, never dumps payloads or warns on foreign/stale events", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const run = processingSnapshot();
+    useProcessingStore.getState().bindRunSnapshot(run);
+    const cleanup = await setupProcessingListeners(run.runId);
+    const malformed = { runId: run.runId, secret: "study data" };
+    for (const channel of listeners.keys()) {
+      listeners.get(channel)!({ payload: { ...malformed, runId: "foreign" } });
+    }
+    expect(warn).not.toHaveBeenCalled();
+    for (const channel of listeners.keys()) {
+      listeners.get(channel)!({ payload: malformed });
+      listeners.get(channel)!({ payload: malformed });
+    }
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenCalledWith(
+      "[processing] Malformed run event ignored",
+      expect.objectContaining({
+        runId: run.runId,
+        projectGeneration: 1,
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: expect.any(String), path: expect.any(Array) }),
+        ]),
+      }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("study data");
+    cleanup();
+    const nextCleanup = await setupProcessingListeners(run.runId);
+    listeners.get("LockCreated")!({ payload: malformed });
+    expect(warn).toHaveBeenCalledTimes(5);
+    activateProjectLease("project-2", "/other");
+    listeners.get("StatusFileCreated")!({ payload: malformed });
+    expect(warn).toHaveBeenCalledTimes(5);
+    nextCleanup();
   });
 });

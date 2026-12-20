@@ -1,137 +1,18 @@
-import { afterEach, vi } from "vitest";
-
-// Wrap global/window timers to track and clean them up after each test.
-// This prevents React 19 scheduler and Mantine transitions from triggering
-// asynchronous callbacks after the JSDOM window object has been torn down.
-const activeTimeouts = new Set<any>();
-const activeIntervals = new Set<any>();
-const activeRays = new Set<any>();
-
-const originalSetTimeout = globalThis.setTimeout;
-const originalClearTimeout = globalThis.clearTimeout;
-const originalSetInterval = globalThis.setInterval;
-const originalClearInterval = globalThis.clearInterval;
-
-globalThis.setTimeout = function (cb: (...args: any[]) => void, delay?: number, ...args: any[]) {
-  let timerId: any = null;
-  const wrappedCb = (...callbackArgs: any[]) => {
-    activeTimeouts.delete(timerId);
-    cb(...callbackArgs);
-  };
-  timerId = originalSetTimeout(wrappedCb, delay, ...args);
-  activeTimeouts.add(timerId);
-  return timerId;
-} as any;
-
-globalThis.clearTimeout = function (timerId: any) {
-  activeTimeouts.delete(timerId);
-  return originalClearTimeout(timerId);
-} as any;
-
-globalThis.setInterval = function (cb: (...args: any[]) => void, delay?: number, ...args: any[]) {
-  const timerId = originalSetInterval(cb, delay, ...args);
-  activeIntervals.add(timerId);
-  return timerId;
-} as any;
-
-globalThis.clearInterval = function (timerId: any) {
-  activeIntervals.delete(timerId);
-  return originalClearInterval(timerId);
-} as any;
-
-const originalRaf = typeof window !== "undefined" ? window.requestAnimationFrame : undefined;
-const originalCaf = typeof window !== "undefined" ? window.cancelAnimationFrame : undefined;
-
-if (originalRaf && originalCaf) {
-  const wrapRaf = (raf: typeof originalRaf) => {
-    return function (cb: FrameRequestCallback) {
-      let rayId: any = null;
-      const wrappedCb = (time: number) => {
-        activeRays.delete(rayId);
-        cb(time);
-      };
-      rayId = raf(wrappedCb);
-      activeRays.add(rayId);
-      return rayId;
-    };
-  };
-
-  const wrapCaf = (caf: typeof originalCaf) => {
-    return function (rayId: any) {
-      activeRays.delete(rayId);
-      return caf(rayId);
-    };
-  };
-
-  if (typeof globalThis.requestAnimationFrame === "function") {
-    globalThis.requestAnimationFrame = wrapRaf(globalThis.requestAnimationFrame);
-  }
-  if (typeof globalThis.cancelAnimationFrame === "function") {
-    globalThis.cancelAnimationFrame = wrapCaf(globalThis.cancelAnimationFrame);
-  }
-  if (typeof window !== "undefined") {
-    window.requestAnimationFrame = wrapRaf(originalRaf);
-    window.cancelAnimationFrame = wrapCaf(originalCaf);
-  }
-}
-
-if (typeof window !== "undefined") {
-  window.setTimeout = globalThis.setTimeout;
-  window.clearTimeout = globalThis.clearTimeout;
-  window.setInterval = globalThis.setInterval;
-  window.clearInterval = globalThis.clearInterval;
-}
-
-afterEach(() => {
-  activeTimeouts.forEach((timerId) => originalClearTimeout(timerId));
-  activeTimeouts.clear();
-  activeIntervals.forEach((timerId) => originalClearInterval(timerId));
-  activeIntervals.clear();
-  if (originalCaf) {
-    activeRays.forEach((rayId) => originalCaf(rayId));
-    activeRays.clear();
-  }
-});
-
+import { vi } from "vitest";
+import { Fragment } from "react";
 import "@testing-library/jest-dom/vitest";
-import "mantine-datatable/styles.css";
 
-// ResizeObserver polyfill for mantine-datatable — must invoke the callback so rows render in jsdom
+HTMLCanvasElement.prototype.getContext = () => null;
+
+// jsdom has no layout or ResizeObserver. TestMantineProvider also respects reduced motion.
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
+if (!Element.prototype.scrollTo) {
+  Element.prototype.scrollTo = () => {};
+}
 class ResizeObserverMock {
-  private callback: ResizeObserverCallback;
-
-  constructor(callback: ResizeObserverCallback) {
-    this.callback = callback;
-  }
-
-  observe(target: Element) {
-    this.callback(
-      [
-        {
-          target,
-          contentRect: {
-            width: 800,
-            height: 600,
-            top: 0,
-            left: 0,
-            bottom: 600,
-            right: 800,
-            x: 0,
-            y: 0,
-            toJSON: () => ({}),
-          },
-          borderBoxSize: [{ inlineSize: 800, blockSize: 600 }],
-          contentBoxSize: [{ inlineSize: 800, blockSize: 600 }],
-          devicePixelContentBoxSize: [],
-        } as ResizeObserverEntry,
-      ],
-      this,
-    );
-  }
-
+  observe() {}
   unobserve() {}
   disconnect() {}
 }
@@ -139,8 +20,9 @@ class ResizeObserverMock {
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
-  value: vi.fn().mockImplementation((query: string) => ({
-    matches: false,
+  value: vi.fn((query: string) => ({
+    // Only unrestricted columns and reduced motion match; browser tests cover layout.
+    matches: query.trim() === "" || query === "(prefers-reduced-motion: reduce)",
     media: query,
     onchange: null,
     addListener: vi.fn(),
@@ -157,33 +39,147 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (cmd) {
       case "walk_directory":
         return Promise.resolve([]);
-      case "create_symlink_tree":
-        return Promise.resolve(null);
       case "which_matlab":
         return Promise.resolve([]);
       case "which_apptainer":
         return Promise.resolve([]);
       case "is_writable":
         return Promise.resolve(true);
-      case "run_import_pipeline":
-        return Promise.resolve(12345);
-      case "stop_import":
-      case "stop_active_import":
-      case "clean_import_status":
-      case "move_import_output":
-      case "copy_lock_files":
+      case "get_active_import_run":
+        return Promise.resolve(null);
+      case "reserve_import_run":
+      case "attach_import_run":
+      case "launch_import_run":
+      case "cancel_import_run": {
+        const args = _args ?? {};
+        const lifecycle =
+          cmd === "reserve_import_run"
+            ? "preparing"
+            : cmd === "cancel_import_run"
+              ? "cancelled"
+              : "running";
+        return Promise.resolve({
+          runId: (args.runId as string | undefined) ?? "test-import-run",
+          lifecycle,
+          ownershipGeneration: 1,
+          profileId: "test-profile",
+          selectedSubjects: (args.subjectList as string[] | undefined) ?? [],
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          subjectOutcomes: [],
+          confirmationRequired: false,
+          ...(lifecycle === "cancelled" ? { terminalResult: "cancelled" } : {}),
+        });
+      }
+      case "get_active_run":
+        return Promise.resolve(null);
+      case "reserve_processing_run":
+      case "run_pipeline":
+      case "attach_run":
+      case "kill_pipeline": {
+        const args = _args ?? {};
+        const lifecycle =
+          cmd === "reserve_processing_run"
+            ? "preparing"
+            : cmd === "kill_pipeline"
+              ? "cancelled"
+              : "running";
+        return Promise.resolve({
+          runId: (args.runId as string | undefined) ?? "test-processing-run",
+          lifecycle,
+          projectRoot: "/test/project",
+          selectedModules: (args.selectedModules as string[] | undefined) ?? [],
+          selectedSubjectSessions: (args.selectedSubjectSessions as string[] | undefined) ?? [],
+          startTime: 1,
+          revision: 1,
+          requestId: "12345678-1234-4234-8234-123456789002",
+          expectedTargets: [],
+          logicalExits: [],
+          workerCount: 1,
+          error: null,
+          availableAction: lifecycle === "cancelled" ? "acknowledge" : "stop",
+          terminalSummary:
+            lifecycle === "cancelled"
+              ? {
+                  result: "cancelled",
+                  executionCommitted: true,
+                  populationCompleted: false,
+                  profileId: "test-profile",
+                  exploreAslVersion: null,
+                }
+              : null,
+          terminalRevision: lifecycle === "cancelled" ? 1 : null,
+          executionCommitted: true,
+          populationExecutionCommitted: false,
+          versions: null,
+          populationReadyMtimeMs: null,
+          ...(lifecycle === "cancelled" ? { terminalResult: lifecycle } : {}),
+        });
+      }
+      case "preflight_staging_plan":
+        return Promise.resolve({ valid: true, issues: [] });
+      case "plan_import_relocation":
+        return Promise.resolve({
+          planId: "test-relocation-plan",
+          subjects: [],
+          fingerprint: "test",
+        });
+      case "validate_execution_profile":
+        return Promise.resolve({
+          id: (_args as { executionProfile: { id: string } }).executionProfile.id,
+          valid: false,
+          errors: [],
+        });
       case "validate_all_execution_profiles":
+      case "read_data_columns":
       case "read_import_status":
       case "list_subject_reports":
+      case "list_module_logs":
+      case "get_subject_session_qc":
       case "read_report_image":
       case "read_lock_status":
       case "list_subjects":
       case "list_stats_files":
         return Promise.resolve([]);
+      case "read_module_logs":
+        return Promise.resolve({});
       case "scan_bids_sidecars":
         return Promise.resolve({ groups: [], skipped: [] });
       case "check_bids_dataset":
         return Promise.resolve({ isBids: true });
+      case "preflight_bids_project_mutations":
+        return Promise.resolve({
+          planId: "test-setup-plan",
+          rootPath: (_args?.rootPath as string | undefined) ?? "/test/project",
+          mode: (_args?.mode as string | undefined) ?? "bids",
+          operations: [],
+          warnings: [],
+          conflicts: [],
+          projectSummary: null,
+          preservesReadme: true,
+          temporaryArtifacts: [],
+        });
+      case "commit_bids_project_mutations":
+        return Promise.resolve({ directorySyncSupported: true });
+      case "preflight_bids_setup_repair":
+        return Promise.resolve({
+          planId: "test-repair-plan",
+          rootPath: "/test/project",
+          mode: "repair",
+          operations: [],
+          warnings: [],
+          conflicts: [],
+          projectSummary: null,
+          preservesReadme: true,
+          temporaryArtifacts: [],
+        });
+      case "shutdown_project_runtime":
+        return Promise.resolve({
+          success: true,
+          importProcess: { success: true },
+          processingWorkers: { success: true },
+          lockWatcher: { success: true },
+        });
       default:
         return Promise.resolve(null);
     }
@@ -195,11 +191,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 const mockDestroy = vi.fn(() => Promise.resolve());
-const mockOnCloseRequested = vi.fn((cb) => {
-  (window as any).__mockCloseRequestedListener = cb;
+const mockWindowEmitTo = vi.fn(() => Promise.resolve());
+const mockWindowListen = vi.fn((event, cb) => {
+  if (event !== "app-close-requested") return Promise.resolve(() => {});
+  (window as any).__mockNativeCloseRequestedListener = cb;
   return Promise.resolve(() => {
-    if ((window as any).__mockCloseRequestedListener === cb) {
-      (window as any).__mockCloseRequestedListener = null;
+    if ((window as any).__mockNativeCloseRequestedListener === cb) {
+      (window as any).__mockNativeCloseRequestedListener = null;
     }
   });
 });
@@ -207,7 +205,8 @@ const mockOnCloseRequested = vi.fn((cb) => {
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: vi.fn(() => ({
     destroy: mockDestroy,
-    onCloseRequested: mockOnCloseRequested,
+    listen: mockWindowListen,
+    emitTo: mockWindowEmitTo,
   })),
 }));
 
@@ -227,12 +226,6 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
-}));
-
-vi.mock("@tauri-apps/plugin-opener", () => ({
-  openPath: vi.fn(),
-  openUrl: vi.fn(),
-  revealItemInDir: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-store", () => {
@@ -269,9 +262,11 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
 
 vi.mock("@mantine/notifications", () => ({
   Notifications: () => null,
+  notificationsStore: {},
   notifications: {
     show: vi.fn(),
     update: vi.fn(),
+    updateState: vi.fn(),
     hide: vi.fn(),
   },
 }));
@@ -293,7 +288,9 @@ vi.mock("react-virtuoso", () => ({
     itemContent: (index: number, line: string) => React.ReactNode;
   }) => (
     <div data-testid="virtuoso">
-      {data?.map((item: string, index: number) => itemContent(index, item))}
+      {data?.map((item: string, index: number) => (
+        <Fragment key={index}>{itemContent(index, item)}</Fragment>
+      ))}
     </div>
   ),
   TableVirtuoso: ({

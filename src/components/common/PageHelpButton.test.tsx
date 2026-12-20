@@ -1,9 +1,10 @@
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useImportStore } from "../../stores/importStore";
-import { useVisualizationStore } from "../../stores/visualizationStore";
+import { useProjectStore } from "../../stores/projectStore";
+import { projectFixture } from "../../test/projectFixtures";
 import PageHelpButton from "./PageHelpButton";
 
 const mockNavigate = vi.fn();
@@ -20,6 +21,8 @@ describe("PageHelpButton", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useImportStore.getState().resetImport();
+    useProjectStore.setState(useProjectStore.getInitialState(), true);
+    useProjectStore.getState().acceptSnapshot(projectFixture());
   });
 
   afterEach(() => {
@@ -28,7 +31,7 @@ describe("PageHelpButton", () => {
 
   const renderComponent = (initialPath: string) => {
     return render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <MemoryRouter initialEntries={[initialPath]}>
           <Routes>
             <Route path="/project/:id/:phase" element={<PageHelpButton />} />
@@ -41,7 +44,7 @@ describe("PageHelpButton", () => {
 
   it("does not render when not on a project route", () => {
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <MemoryRouter initialEntries={["/"]}>
           <Routes>
             <Route path="/" element={<PageHelpButton />} />
@@ -53,7 +56,6 @@ describe("PageHelpButton", () => {
   });
 
   it("renders on project import route and displays step 1 help", async () => {
-    useImportStore.setState({ activeStep: 0 });
     renderComponent("/project/proj1/import");
 
     const helpBtn = screen.getByTestId("page-help-btn");
@@ -70,12 +72,14 @@ describe("PageHelpButton", () => {
       expect(screen.getByTestId("page-help-modal")).toBeInTheDocument();
       expect(screen.getByText("Ingest DICOMs")).toBeInTheDocument();
       expect(screen.getByText(/Scan a local raw data directory/i)).toBeInTheDocument();
-      expect(screen.getByText(/Click 'Select Source Directory'/i)).toBeInTheDocument();
+      expect(screen.getByText(/Click Browse and choose the source folder/i)).toBeInTheDocument();
     });
   });
 
   it("renders step 3 help on import route when activeStep is 2", async () => {
-    useImportStore.setState({ activeStep: 2 });
+    const snapshot = projectFixture();
+    snapshot.document.uiState.import = { mostRecentConfig: null, activeStep: 2 };
+    useProjectStore.getState().acceptSnapshot(snapshot);
     renderComponent("/project/proj1/import");
 
     const helpBtn = screen.getByTestId("page-help-btn");
@@ -86,7 +90,9 @@ describe("PageHelpButton", () => {
       expect(
         screen.getByText(/Map raw scanner labels to standardized BIDS modalities/i),
       ).toBeInTheDocument();
-      expect(screen.getByText(/Subject Rename: Click to rename subjects/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/In Subjects, check for invalid or duplicate output IDs/i),
+      ).toBeInTheDocument();
     });
   });
 
@@ -99,10 +105,10 @@ describe("PageHelpButton", () => {
     await waitFor(() => {
       expect(screen.getByText("Configure Pipeline Parameters")).toBeInTheDocument();
       expect(
-        screen.getByText(/Fine-tune and customize the processing options/i),
+        screen.getByText(/Choose processing settings that match your acquisition protocol/i),
       ).toBeInTheDocument();
       expect(
-        screen.getByText(/Navigate through the tabs: Structural, ASL, Population/i),
+        screen.getByText(/Under Study, calibration & atlases, review processing quality/i),
       ).toBeInTheDocument();
     });
   });
@@ -116,13 +122,12 @@ describe("PageHelpButton", () => {
     await waitFor(() => {
       expect(screen.getByText("Run Processing Pipeline")).toBeInTheDocument();
       expect(
-        screen.getByText(/Select subjects and execute the main ExploreASL processing modules/i),
+        screen.getByText(/Process selected visits, then run Population analysis separately/i),
       ).toBeInTheDocument();
     });
   });
 
   it("navigates to overview page when clicking overview button in modal", async () => {
-    useImportStore.setState({ activeStep: 0 });
     renderComponent("/project/proj1/import");
 
     const helpBtn = screen.getByTestId("page-help-btn");
@@ -146,7 +151,11 @@ describe("PageHelpButton", () => {
   });
 
   it("renders selectData help on visualization route", async () => {
-    useVisualizationStore.setState({ stage: "selectData" });
+    useProjectStore.getState().acceptSnapshot(
+      projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { stage: "selectData" } },
+      }),
+    );
     renderComponent("/project/proj1/visualization");
 
     const helpBtn = screen.getByTestId("page-help-btn");
@@ -155,13 +164,19 @@ describe("PageHelpButton", () => {
     await waitFor(() => {
       expect(screen.getByText("Select Data Source")).toBeInTheDocument();
       expect(
-        screen.getByText(/Choose a qCBF stats file and optionally join external covariates/i),
+        screen.getByText(
+          /Choose a Population statistics table and optionally join external covariates/i,
+        ),
       ).toBeInTheDocument();
     });
   });
 
   it("renders columnTypes help on visualization route", async () => {
-    useVisualizationStore.setState({ stage: "columnTypes" });
+    useProjectStore.getState().acceptSnapshot(
+      projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { stage: "columnTypes" } },
+      }),
+    );
     renderComponent("/project/proj1/visualization");
 
     const helpBtn = screen.getByTestId("page-help-btn");
@@ -176,7 +191,11 @@ describe("PageHelpButton", () => {
   });
 
   it("renders levelOrdering help on visualization route", async () => {
-    useVisualizationStore.setState({ stage: "levelOrdering" });
+    useProjectStore.getState().acceptSnapshot(
+      projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { stage: "levelOrdering" } },
+      }),
+    );
     renderComponent("/project/proj1/visualization");
 
     const helpBtn = screen.getByTestId("page-help-btn");
@@ -189,7 +208,11 @@ describe("PageHelpButton", () => {
   });
 
   it("renders visualize help on visualization route", async () => {
-    useVisualizationStore.setState({ stage: "visualize" });
+    useProjectStore.getState().acceptSnapshot(
+      projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { stage: "visualize" } },
+      }),
+    );
     renderComponent("/project/proj1/visualization");
 
     const helpBtn = screen.getByTestId("page-help-btn");

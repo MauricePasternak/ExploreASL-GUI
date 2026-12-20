@@ -1,4 +1,4 @@
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,11 +7,27 @@ import type { SubjectModuleStatus } from "../../schemas/processingSchemas";
 import { findCompletedSubjects } from "./ControlButton.helpers";
 
 const mockKillProcessing = vi.fn();
-const mockStartProcessing = vi.fn();
-const mockClearPendingRawdataWarning = vi.fn();
-let mockPendingRawdataWarning: string | null = null;
+const mockStartProcessing = vi.fn().mockResolvedValue(undefined);
+const mockConfirmProcessingStopped = vi.fn();
+const mockClearBidsCompatibilityError = vi.fn();
+const mockPreflightBidsSetupRepair = vi.fn();
+const mockCommitBidsProjectMutations = vi.fn();
+let mockBidsCompatibilityError: string | null = null;
+let mockActiveRunId: string | null = "processing-run-1";
+let mockTerminalRunId: string | null = null;
+let mockAvailableAction = "stop";
+let mockActionPending = false;
 
-let mockPhase: "idle" | "preparing" | "running" | "completed" | "failed" | "cancelled" = "running";
+let mockPhase:
+  | "idle"
+  | "preparing"
+  | "running"
+  | "finalizing"
+  | "cancelling"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted" = "running";
 
 let mockConfig: {
   subjects: string[];
@@ -30,44 +46,96 @@ vi.mock("../../stores/processingStore", () => ({
         processingPhase: mockPhase,
         startProcessing: mockStartProcessing,
         killProcessing: mockKillProcessing,
+        confirmProcessingStopped: mockConfirmProcessingStopped,
+        availableAction: mockAvailableAction,
+        actionPending: mockActionPending,
+        activeRunId: mockActiveRunId,
+        terminalRunId: mockTerminalRunId,
         config: mockConfig,
         subjectStatuses: mockSubjectStatuses,
-        pendingRawdataWarning: mockPendingRawdataWarning,
-        clearPendingRawdataWarning: mockClearPendingRawdataWarning,
+        bidsCompatibilityError: mockBidsCompatibilityError,
+        clearBidsCompatibilityError: mockClearBidsCompatibilityError,
       }),
     {
       getState: () => ({
         processingPhase: mockPhase,
         startProcessing: mockStartProcessing,
         killProcessing: mockKillProcessing,
+        confirmProcessingStopped: mockConfirmProcessingStopped,
+        availableAction: mockAvailableAction,
+        actionPending: mockActionPending,
+        activeRunId: mockActiveRunId,
+        terminalRunId: mockTerminalRunId,
         config: mockConfig,
         subjectStatuses: mockSubjectStatuses,
-        pendingRawdataWarning: mockPendingRawdataWarning,
-        clearPendingRawdataWarning: mockClearPendingRawdataWarning,
+        bidsCompatibilityError: mockBidsCompatibilityError,
+        clearBidsCompatibilityError: mockClearBidsCompatibilityError,
       }),
     },
   ),
+}));
+
+vi.mock("../../stores/projectStore", () => ({
+  useProjectStore: Object.assign(
+    (selector: (state: unknown) => unknown) =>
+      selector({
+        project: {
+          projectMeta: { rootPath: "/test/bids" },
+          uiState: { processing: { config: mockConfig } },
+        },
+      }),
+    {
+      getState: () => ({
+        flushEdits: () => Promise.resolve(),
+        project: { uiState: { processing: { config: mockConfig } } },
+      }),
+    },
+  ),
+}));
+
+vi.mock("../../lib/bids/setup", () => ({
+  preflightBidsSetupRepair: mockPreflightBidsSetupRepair,
+  commitBidsProjectMutations: mockCommitBidsProjectMutations,
 }));
 
 const { default: ControlButtons } = await import("./ControlButtons");
 
 function renderButtons(props?: { startDisabled?: boolean }) {
   return render(
-    <MantineProvider>
-      <ControlButtons startDisabled={props?.startDisabled} />
+    <MantineProvider env="test">
+      <ControlButtons
+        startDisabled={props?.startDisabled}
+        getStartAttempt={() => ({
+          subjects: [],
+          statuses: mockSubjectStatuses,
+          isCurrent: () => true,
+        })}
+      />
     </MantineProvider>,
   );
 }
+
+afterEach(() => {
+  mockTerminalRunId = null;
+});
 
 describe("ControlButtons kill confirmation", () => {
   afterEach(() => {
     cleanup();
     mockPhase = "running";
+    mockActiveRunId = "processing-run-1";
+    mockTerminalRunId = null;
+    mockAvailableAction = "stop";
+    mockActionPending = false;
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockPhase = "running";
+    mockActiveRunId = "processing-run-1";
+    mockTerminalRunId = null;
+    mockAvailableAction = "stop";
+    mockActionPending = false;
   });
 
   it("does not call killProcessing immediately when kill button clicked", async () => {
@@ -85,8 +153,8 @@ describe("ControlButtons kill confirmation", () => {
 
     await user.click(screen.getByTestId("stop-btn"));
 
-    expect(await screen.findByText("Stop Processing")).toBeInTheDocument();
-    expect(await screen.findByText(/stop all running processing jobs/i)).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Stop processing" })).toBeInTheDocument();
+    expect(await screen.findByText(/stop this run/i)).toBeInTheDocument();
   });
 
   it("calls killProcessing when confirm button clicked", async () => {
@@ -110,16 +178,127 @@ describe("ControlButtons kill confirmation", () => {
   });
 });
 
+describe("ControlButtons native lifecycle controls", () => {
+  afterEach(() => {
+    cleanup();
+    mockActiveRunId = "processing-run-1";
+    mockAvailableAction = "stop";
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockActionPending = false;
+  });
+
+  it("disables Stop unless the attached native run permits it", () => {
+    mockPhase = "running";
+    mockAvailableAction = "none";
+    renderButtons();
+    expect(screen.getByTestId("stop-btn")).toBeDisabled();
+  });
+
+  it.each([
+    ["preparing", null],
+    ["finalizing", null],
+    ["cancelling", null],
+  ] as const)(
+    "locks control while native run is %s without a retry for its active run",
+    (phase, _retryRunId) => {
+      mockPhase = phase;
+      mockAvailableAction = "none";
+      renderButtons();
+      const control = screen.getByRole("button");
+      expect(control).toBeDisabled();
+      if (phase === "cancelling") expect(control).toHaveTextContent("Cancelling");
+    },
+  );
+
+  it.each(["completed", "failed", "cancelled"] as const)("allows terminal %s restart", (phase) => {
+    mockPhase = phase;
+    renderButtons();
+    expect(screen.getByTestId("start-btn")).toBeEnabled();
+    mockTerminalRunId = "processing-run-1";
+    cleanup();
+    renderButtons();
+    expect(screen.getByTestId("start-btn")).toBeDisabled();
+  });
+
+  it("locks an interrupted run until external stop confirmation", () => {
+    mockPhase = "interrupted";
+    mockAvailableAction = "confirmStopped";
+    renderButtons();
+    expect(screen.getByTestId("stop-btn")).toBeDisabled();
+  });
+
+  it("sends external-stop confirmation once and disables it while pending", async () => {
+    const user = userEvent.setup();
+    mockPhase = "interrupted";
+    mockAvailableAction = "confirmStopped";
+    renderButtons();
+
+    const confirm = screen.getByTestId("confirm-processing-stopped-btn");
+    await user.click(confirm);
+
+    expect(mockConfirmProcessingStopped).toHaveBeenCalledOnce();
+    mockActionPending = true;
+    cleanup();
+    renderButtons();
+    expect(screen.getByTestId("confirm-processing-stopped-btn")).toBeDisabled();
+  });
+
+  it.each(["cancelling", "finalizing"] as const)(
+    "enables exact-run cleanup retry while %s",
+    async (phase) => {
+      mockPhase = phase;
+      mockAvailableAction = "retryCleanup";
+      const user = userEvent.setup();
+      renderButtons();
+
+      const retry = screen.getByTestId("stop-btn");
+      expect(retry).toBeEnabled();
+      expect(retry).toHaveTextContent("Retry cleanup");
+      await user.click(retry);
+      await user.click(await screen.findByTestId("stop-confirm-btn"));
+
+      expect(mockKillProcessing).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
 describe("ControlButtons Start button disabled state", () => {
   afterEach(() => {
     cleanup();
     mockPhase = "running";
-    mockPendingRawdataWarning = null;
+    mockBidsCompatibilityError = null;
+    mockPreflightBidsSetupRepair.mockResolvedValue({
+      planId: "repair-plan",
+      rootPath: "/test/bids",
+      mode: "repair",
+      operations: [
+        {
+          path: "rawdata/",
+          operation: "create",
+          textPreview: null,
+        },
+      ],
+      warnings: [],
+      conflicts: [],
+      projectSummary: null,
+      preservesReadme: true,
+      temporaryArtifacts: [],
+    });
+    mockCommitBidsProjectMutations.mockResolvedValue({
+      outcome: "committed",
+      projectPath: null,
+      canonicalProjectBytes: null,
+      directorySyncSupported: true,
+    });
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockPhase = "idle";
+    mockAvailableAction = "stop";
+    mockActionPending = false;
   });
 
   it("enables Start button when startDisabled is false", () => {
@@ -182,7 +361,7 @@ describe("ControlButtons re-process confirmation", () => {
     mockPhase = "idle";
     mockConfig = null;
     mockSubjectStatuses = [];
-    mockPendingRawdataWarning = null;
+    mockBidsCompatibilityError = null;
   });
 
   beforeEach(() => {
@@ -214,11 +393,16 @@ describe("ControlButtons re-process confirmation", () => {
     await user.click(screen.getByTestId("start-btn"));
 
     expect(
-      await screen.findByText(/re-processing will overwrite their existing output/i),
+      await screen.findByText(/starting again will overwrite their existing results/i),
     ).toBeInTheDocument();
     expect(screen.getByText("sub-001_01")).toBeInTheDocument();
     expect(screen.getByTestId("confirm-reprocess-cancel")).toBeInTheDocument();
     expect(screen.getByTestId("confirm-reprocess-confirm")).toBeInTheDocument();
+    await user.click(screen.getByTestId("confirm-reprocess-cancel"));
+    expect(mockStartProcessing).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("start-btn"));
+    await user.click(await screen.findByTestId("confirm-reprocess-confirm"));
+    expect(mockStartProcessing).toHaveBeenCalled();
   });
 
   it("does not show confirmation when only pending subjects are selected", async () => {
@@ -260,44 +444,6 @@ describe("ControlButtons re-process confirmation", () => {
     expect(
       screen.queryByText(/re-processing will overwrite their existing output/i),
     ).not.toBeInTheDocument();
-    expect(mockStartProcessing).toHaveBeenCalled();
-  });
-
-  it("cancel prevents processing start when confirmation dialog is dismissed", async () => {
-    const user = userEvent.setup();
-    mockSubjectStatuses = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    renderButtons();
-
-    await user.click(screen.getByTestId("start-btn"));
-    await user.click(await screen.findByTestId("confirm-reprocess-cancel"));
-
-    expect(mockStartProcessing).not.toHaveBeenCalled();
-  });
-
-  it("confirm proceeds with processing", async () => {
-    const user = userEvent.setup();
-    mockSubjectStatuses = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    renderButtons();
-
-    await user.click(screen.getByTestId("start-btn"));
-    await user.click(await screen.findByTestId("confirm-reprocess-confirm"));
-
     expect(mockStartProcessing).toHaveBeenCalled();
   });
 
@@ -378,40 +524,53 @@ describe("findCompletedSubjects", () => {
     expect(result).toEqual([]);
   });
 
-  it("finds subjects complete for structural module", () => {
-    const statuses: SubjectModuleStatus[] = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    const result = findCompletedSubjects(["sub-001_01"], ["structural"], statuses);
-    expect(result).toEqual([{ subjectSession: "sub-001_01", modules: ["structural"] }]);
-  });
-
-  it("finds subjects complete for both modules", () => {
-    const statuses: SubjectModuleStatus[] = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-      {
-        subjectSession: "sub-001_01",
-        module: "asl",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-    ];
-    const result = findCompletedSubjects(["sub-001_01"], ["structural", "asl"], statuses);
-    expect(result).toEqual([{ subjectSession: "sub-001_01", modules: ["structural", "asl"] }]);
-  });
+  it.each(["incomplete", "complete"] as const)(
+    "finds completed selected modules with %s ASL run first",
+    (firstStatus) => {
+      const statuses: SubjectModuleStatus[] = [
+        {
+          subjectSession: "sub-001_01",
+          module: "structural",
+          status: "complete",
+          completedSteps: ["999_ready"],
+          locked: false,
+        },
+        {
+          subjectSession: "sub-001_01",
+          module: "asl",
+          run: "1",
+          status: firstStatus,
+          completedSteps: [],
+          locked: false,
+        },
+        {
+          subjectSession: "sub-001_01",
+          module: "asl",
+          run: "2",
+          status: firstStatus === "incomplete" ? "complete" : "incomplete",
+          completedSteps: [],
+          locked: false,
+        },
+        {
+          subjectSession: "sub-002_01",
+          module: "structural",
+          status: "pending",
+          completedSteps: [],
+          locked: false,
+        },
+      ];
+      const selected = ["sub-001_01", "sub-002_01"];
+      expect(findCompletedSubjects(selected, ["structural"], statuses)).toEqual([
+        { subjectSession: "sub-001_01", modules: ["structural"] },
+      ]);
+      expect(findCompletedSubjects(selected, ["asl"], statuses)).toEqual([
+        { subjectSession: "sub-001_01", modules: ["asl"] },
+      ]);
+      expect(findCompletedSubjects(selected, ["structural", "asl"], statuses)).toEqual([
+        { subjectSession: "sub-001_01", modules: ["structural", "asl"] },
+      ]);
+    },
+  );
 
   it("excludes subjects with outdated status", () => {
     const statuses: SubjectModuleStatus[] = [
@@ -440,84 +599,65 @@ describe("findCompletedSubjects", () => {
     const result = findCompletedSubjects(["sub-001_01"], ["structural"], statuses);
     expect(result).toEqual([]);
   });
-
-  it("returns only subjects that have at least one completed module", () => {
-    const statuses: SubjectModuleStatus[] = [
-      {
-        subjectSession: "sub-001_01",
-        module: "structural",
-        status: "complete",
-        completedSteps: ["999_ready"],
-        locked: false,
-      },
-      {
-        subjectSession: "sub-002_01",
-        module: "structural",
-        status: "pending",
-        completedSteps: [],
-        locked: false,
-      },
-    ];
-    const result = findCompletedSubjects(["sub-001_01", "sub-002_01"], ["structural"], statuses);
-    expect(result).toEqual([{ subjectSession: "sub-001_01", modules: ["structural"] }]);
-  });
 });
 
-describe("ControlButtons rawdata warning modal (Phase 8.2)", () => {
+describe("ControlButtons BIDS compatibility repair", () => {
   afterEach(() => {
     cleanup();
     mockPhase = "idle";
-    mockPendingRawdataWarning = null;
+    mockBidsCompatibilityError = null;
     vi.clearAllMocks();
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockPhase = "idle";
-    mockPendingRawdataWarning = null;
+    mockBidsCompatibilityError = null;
   });
 
-  it("does not render the rawdata warning modal when no warning is pending", () => {
+  it("does not render setup repair error when no verification error is pending", () => {
     renderButtons();
     // Mantine 9 always renders the Modal root container in the DOM; the modal
     // is treated as closed when its inner content is absent.
-    expect(screen.queryByTestId("bids-rawdata-warning-text")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("bids-rawdata-warning-confirm-btn")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("bids-rawdata-warning-cancel-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("bids-compatibility-error-text")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("bids-repair-preflight-btn")).not.toBeInTheDocument();
   });
 
-  it("renders the rawdata warning modal with text and Proceed/Cancel buttons when warning set", () => {
-    mockPendingRawdataWarning = "rawdata/ already contains 5 sub-directories";
+  it("renders a repair action for a verification failure", () => {
+    mockBidsCompatibilityError = "BIDS compatibility directory is missing";
     renderButtons();
-    expect(screen.getByTestId("bids-rawdata-warning-modal")).toBeInTheDocument();
-    expect(screen.getByTestId("bids-rawdata-warning-text")).toHaveTextContent(
-      "rawdata/ already contains 5 sub-directories",
+    expect(screen.getByTestId("bids-compatibility-error-modal")).toBeInTheDocument();
+    expect(screen.getByTestId("bids-compatibility-error-text")).toHaveTextContent(
+      "BIDS compatibility directory is missing",
     );
-    expect(screen.getByTestId("bids-rawdata-warning-confirm-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("bids-rawdata-warning-cancel-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("bids-repair-preflight-btn")).toBeInTheDocument();
   });
 
-  it("calls clearPendingRawdataWarning when Cancel is clicked (does NOT call startProcessing)", async () => {
+  it("clears verification error when Close is clicked", async () => {
     const user = userEvent.setup();
-    mockPendingRawdataWarning = "rawdata/ already contains 5 sub-directories";
+    mockBidsCompatibilityError = "BIDS compatibility directory is missing";
     renderButtons();
 
-    await user.click(screen.getByTestId("bids-rawdata-warning-cancel-btn"));
+    await user.click(screen.getByTestId("bids-compatibility-error-close-btn"));
 
-    expect(mockClearPendingRawdataWarning).toHaveBeenCalledTimes(1);
+    expect(mockClearBidsCompatibilityError).toHaveBeenCalledTimes(1);
     expect(mockStartProcessing).not.toHaveBeenCalled();
   });
 
-  it("calls startProcessing(true) when Proceed is clicked (explicit confirmation)", async () => {
+  it("opens a read-only repair review and commits only its opaque plan after confirmation", async () => {
     const user = userEvent.setup();
-    mockPendingRawdataWarning = "rawdata/ already contains 5 sub-directories";
+    mockBidsCompatibilityError = "BIDS compatibility directory is missing";
     renderButtons();
 
-    await user.click(screen.getByTestId("bids-rawdata-warning-confirm-btn"));
+    await user.click(screen.getByTestId("bids-repair-preflight-btn"));
+    expect(mockPreflightBidsSetupRepair).toHaveBeenCalledWith("/test/bids");
+    expect(await screen.findByTestId("bids-repair-operation-rawdata-")).toHaveTextContent(
+      "rawdata/",
+    );
+    expect(mockCommitBidsProjectMutations).not.toHaveBeenCalled();
 
-    expect(mockStartProcessing).toHaveBeenCalledWith(true);
-    // Should NOT clear warning locally — the store clears it once the
-    // explicit-confirm proceed invocation completes successfully.
-    expect(mockClearPendingRawdataWarning).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("bids-repair-confirm-btn"));
+    expect(mockCommitBidsProjectMutations).toHaveBeenCalledWith("repair-plan");
+    expect(mockClearBidsCompatibilityError).toHaveBeenCalled();
   });
 });

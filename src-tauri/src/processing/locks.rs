@@ -1,16 +1,29 @@
-use super::types::SubjectModuleStatus;
-use super::utils::{
-    check_log_for_error, determine_status, exploreasl_log_dirs, find_asl_runs_from_logs,
-    get_asl_completion_time, get_structural_completion_time, module_index_to_name,
-    normalize_asl_run_id,
+//! ExploreASL processing lock status and watcher path parsing.
+use super::completion::{
+    get_asl_completion_time, get_population_completion_time, get_structural_completion_time,
 };
+use super::identifiers::normalize_asl_run_id;
+use super::logs::index_asl_runs_from_logs;
+use super::types::{LockCreated, ParsedLockComponents, StatusFileCreated, SubjectModuleStatus};
+use crate::error::{CommandError, IntoCommandResult};
 use crate::tracing::CommandTrace;
-use std::fs;
+use anyhow::{Context, Result as AnyResult};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 #[tauri::command]
-pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>, String> {
+#[specta::specta]
+pub async fn read_lock_status(
+    project_root: String,
+) -> Result<Vec<SubjectModuleStatus>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_lock_status_impl(project_root).into_command_result()
+    })
+    .await
+    .map_err(|error| CommandError::from(anyhow::Error::from(error)))?
+}
+
+fn read_lock_status_impl(project_root: String) -> AnyResult<Vec<SubjectModuleStatus>> {
     let trace = CommandTrace::new("read_lock_status");
     trace.arg("project_root", &project_root);
 
@@ -27,10 +40,10 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
     // Structural module
     let structural_lock = lock_root.join("xASL_module_Structural");
     if structural_lock.exists() {
-        for entry in std::fs::read_dir(&structural_lock)
-            .map_err(|e| format!("Failed to read structural lock: {}", e))?
+        for entry in
+            std::fs::read_dir(&structural_lock).context("Failed to read structural lock")?
         {
-            let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
+            let entry = entry.context("Failed to read entry")?;
             if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                 continue;
             }
@@ -60,10 +73,8 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
     // ASL module
     let asl_lock = lock_root.join("xASL_module_ASL");
     if asl_lock.exists() {
-        for entry in
-            std::fs::read_dir(&asl_lock).map_err(|e| format!("Failed to read ASL lock: {}", e))?
-        {
-            let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
+        for entry in std::fs::read_dir(&asl_lock).context("Failed to read ASL lock")? {
+            let entry = entry.context("Failed to read entry")?;
             if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                 continue;
             }
@@ -71,6 +82,8 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
             subject_sessions.insert(subject_session);
         }
     }
+
+    let runs_from_logs = index_asl_runs_from_logs(&root, &subject_sessions);
 
     // Check ASL status for all subject sessions
     for subject_session in &subject_sessions {
@@ -117,13 +130,12 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
         }
 
         // Discover runs from logs that might have been cleared
-        let runs_from_logs = find_asl_runs_from_logs(&root, subject_session);
-        for run in runs_from_logs {
-            if processed_runs.contains(&run) {
+        for run in runs_from_logs.get(subject_session).into_iter().flatten() {
+            if processed_runs.contains(run) {
                 continue;
             }
             if let Some(st) = structural_time
-                && let Some(at) = get_asl_completion_time(&root, subject_session, &run)
+                && let Some(at) = get_asl_completion_time(&root, subject_session, run)
                 && st > at
             {
                 let bids2legacy_exists = lock_root
@@ -133,7 +145,7 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
                 statuses.push(SubjectModuleStatus {
                     subject_session: subject_session.clone(),
                     module_name: "xASL_module_ASL".to_string(),
-                    run: Some(run),
+                    run: Some(run.clone()),
                     status: "outdated".to_string(),
                     completed_steps: Vec::new(),
                     locked: false,
@@ -160,30 +172,7 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
     }
 
     // Check if Population is outdated
-    let mut pop_time = None;
-    let pop_ready_file = lock_root
-        .join("xASL_module_Population")
-        .join("xASL_module_Population")
-        .join("999_ready.status");
-    if let Ok(metadata) = std::fs::metadata(&pop_ready_file)
-        && let Ok(mtime) = metadata.modified()
-    {
-        pop_time = Some(mtime);
-    }
-    if pop_time.is_none() {
-        let log_dirs = exploreasl_log_dirs(&root);
-        for log_dir in log_dirs {
-            let log_file = log_dir.join("xASL_module_Population.log");
-            if log_file.is_file()
-                && !check_log_for_error(&log_file)
-                && let Ok(metadata) = std::fs::metadata(&log_file)
-                && let Ok(mtime) = metadata.modified()
-            {
-                pop_time = Some(mtime);
-                break;
-            }
-        }
-    }
+    let pop_time = get_population_completion_time(&root);
 
     if let Some(pt) = pop_time {
         let mut is_outdated = false;
@@ -194,8 +183,7 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
                 is_outdated = true;
                 break;
             }
-            let runs = find_asl_runs_from_logs(&root, ss);
-            let mut all_runs = runs;
+            let mut all_runs = runs_from_logs.get(ss).cloned().unwrap_or_default();
             let asl_subject_dir = lock_root.join("xASL_module_ASL").join(ss);
             if let Ok(entries) = std::fs::read_dir(&asl_subject_dir) {
                 for entry in entries.flatten() {
@@ -241,222 +229,126 @@ pub fn read_lock_status(project_root: String) -> Result<Vec<SubjectModuleStatus>
     Ok(statuses)
 }
 
-pub(crate) fn clear_stale_lock_dirs(lock_root: &Path, b_process: &[bool]) -> Result<(), String> {
-    for (i, &enabled) in b_process.iter().enumerate() {
-        if !enabled {
-            continue;
-        }
-        clear_module_locked_dirs(lock_root, module_index_to_name(i))?;
-    }
-    Ok(())
-}
+pub(crate) fn determine_status(dir: &Path) -> (String, Vec<String>, bool) {
+    let mut has_status = false;
+    let mut has_ready = false;
+    let mut locked = false;
+    let mut completed_steps = Vec::new();
 
-fn clear_module_locked_dirs(lock_root: &Path, module_name: &str) -> Result<(), String> {
-    let module_lock = lock_root.join(module_name);
-    if !module_lock.exists() {
-        return Ok(());
-    }
-    for entry in WalkDir::new(&module_lock).min_depth(1) {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        if entry.file_type().is_dir() {
-            let path = entry.path();
-            if path.file_name().and_then(|n| n.to_str()) == Some("locked")
-                && let Err(e) = fs::remove_dir_all(path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(format!(
-                    "Failed to clear stale locked dir {}: {}",
-                    path.display(),
-                    e
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn clear_stale_locks(project_root: String) -> Result<(), String> {
-    let lock_root = PathBuf::from(&project_root)
-        .join("derivatives")
-        .join("ExploreASL")
-        .join("lock");
-    if !lock_root.exists() {
-        return Ok(());
-    }
-    for module_name in &[
-        "xASL_module_Structural",
-        "xASL_module_ASL",
-        "xASL_module_Population",
-    ] {
-        clear_module_locked_dirs(&lock_root, module_name)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn delete_bids2legacy_locks(
-    project_root: &Path,
-    subject_regexp: &str,
-) -> Result<(), String> {
-    let lock_root = project_root
-        .join("derivatives")
-        .join("ExploreASL")
-        .join("lock");
-    let bids2legacy_dir = lock_root.join("xASL_module_BIDS2Legacy");
-    if !bids2legacy_dir.exists() {
-        return Ok(());
+    if dir.join("locked").exists() {
+        locked = true;
     }
 
-    let subject_re = if subject_regexp.is_empty() {
-        None
-    } else {
-        Some(
-            regex::Regex::new(subject_regexp)
-                .map_err(|e| format!("Invalid subject regexp '{}': {}", subject_regexp, e))?,
-        )
-    };
-
-    for entry in fs::read_dir(&bids2legacy_dir).map_err(|e| {
-        format!(
-            "Failed to read BIDS2Legacy lock dir {}: {}",
-            bids2legacy_dir.display(),
-            e
-        )
-    })? {
-        let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
-        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            continue;
-        }
-        let subject_session_name = entry.file_name().to_string_lossy().to_string();
-
-        if let Some(ref re) = subject_re
-            && !re.is_match(&subject_session_name)
-        {
-            continue;
-        }
-
-        if let Err(e) = fs::remove_dir_all(entry.path())
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(format!(
-                "Failed to delete BIDS2Legacy lock dir {}: {}",
-                entry.path().display(),
-                e
-            ));
-        }
-    }
-
-    Ok(())
-}
-
-pub(crate) fn delete_status_files_for_modules(
-    project_root: &Path,
-    b_process: &[bool],
-    subject_regexp: &str,
-) -> Result<(), String> {
-    let lock_root = project_root
-        .join("derivatives")
-        .join("ExploreASL")
-        .join("lock");
-    if !lock_root.exists() {
-        return Ok(());
-    }
-
-    let subject_re = if subject_regexp.is_empty() {
-        None
-    } else {
-        Some(
-            regex::Regex::new(subject_regexp)
-                .map_err(|e| format!("Invalid subject regexp '{}': {}", subject_regexp, e))?,
-        )
-    };
-
-    for (i, &enabled) in b_process.iter().enumerate() {
-        if !enabled {
-            continue;
-        }
-        let module_name = module_index_to_name(i);
-        let module_lock_dir = lock_root.join(module_name);
-        if !module_lock_dir.exists() {
-            continue;
-        }
-
-        if module_name == "xASL_module_Population" {
-            let pop_dir = module_lock_dir.join(module_name);
-            if pop_dir.exists() {
-                delete_status_files_in_dir(&pop_dir)?;
-            }
-            continue;
-        }
-
-        for entry in fs::read_dir(&module_lock_dir).map_err(|e| {
-            format!(
-                "Failed to read lock dir {}: {}",
-                module_lock_dir.display(),
-                e
-            )
-        })? {
-            let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
-            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-                continue;
-            }
-            let subject_name = entry.file_name().to_string_lossy().to_string();
-
-            if let Some(ref re) = subject_re
-                && !re.is_match(&subject_name)
-            {
-                continue;
-            }
-
-            if module_name == "xASL_module_ASL" {
-                for run_entry in fs::read_dir(entry.path())
-                    .map_err(|e| format!("Failed to read ASL subject lock dir: {}", e))?
-                {
-                    let run_entry =
-                        run_entry.map_err(|e| format!("Failed to read run entry: {}", e))?;
-                    if !run_entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-                        continue;
-                    }
-                    let run_name = run_entry.file_name().to_string_lossy().to_string();
-                    if run_name.starts_with("xASL_module_ASL_ASL_") {
-                        delete_status_files_in_dir(&run_entry.path())?;
-                    }
-                }
-            } else {
-                let subject_module_dir = entry.path().join(module_name);
-                if subject_module_dir.exists() {
-                    delete_status_files_in_dir(&subject_module_dir)?;
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn delete_status_files_in_dir(dir: &Path) -> Result<(), String> {
-    for entry in WalkDir::new(dir).min_depth(1) {
-        let entry = entry.map_err(|e| format!("WalkDir error: {}", e))?;
+    for entry in WalkDir::new(dir).min_depth(1).into_iter().flatten() {
         let path = entry.path();
         if path.is_file()
             && let Some(file_name) = path.file_name().and_then(|f| f.to_str())
             && file_name.ends_with(".status")
         {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(format!(
-                        "Failed to delete status file {}: {}",
-                        path.display(),
-                        e
-                    ));
-                }
+            has_status = true;
+            let step_name = file_name.trim_end_matches(".status").to_string();
+            if step_name == "999_ready" {
+                has_ready = true;
+            } else {
+                completed_steps.push(step_name);
             }
         }
     }
-    Ok(())
+
+    if has_ready {
+        locked = false;
+    }
+
+    completed_steps.sort();
+
+    let status = if has_ready {
+        "complete".to_string()
+    } else if has_status {
+        "incomplete".to_string()
+    } else {
+        "pending".to_string()
+    };
+    (status, completed_steps, locked)
+}
+
+pub(crate) fn lock_module_roots(project_root: &Path, module: &str) -> [PathBuf; 2] {
+    [
+        project_root
+            .join("derivatives")
+            .join("ExploreASL")
+            .join("lock")
+            .join(module),
+        project_root
+            .join(".easl_staging")
+            .join("derivatives")
+            .join("ExploreASL")
+            .join("lock")
+            .join(module),
+    ]
+}
+
+fn parse_lock_components(lock_root: &Path, path: &Path) -> Option<ParsedLockComponents> {
+    let relative = path.strip_prefix(lock_root).ok()?;
+    let parts: Vec<&str> = relative.iter().map(|p| p.to_str().unwrap_or("")).collect();
+    let module = parts.first()?.to_string();
+
+    let (subject_session, run) = match module.as_str() {
+        "xASL_module_Structural" => {
+            if parts.len() < 4 {
+                return None;
+            }
+            (Some(parts[1].to_string()), None)
+        }
+        "xASL_module_ASL" => {
+            if parts.len() < 4 {
+                return None;
+            }
+            let run = parts[2]
+                .strip_prefix("xASL_module_ASL_ASL_")
+                .map(normalize_asl_run_id);
+            (Some(parts[1].to_string()), run)
+        }
+        "xASL_module_Population" => (None, None),
+        _ => return None,
+    };
+
+    Some(ParsedLockComponents {
+        module,
+        subject_session,
+        run,
+    })
+}
+
+pub(crate) fn parse_lock_path(
+    lock_root: &Path,
+    path: &Path,
+    run_id: &str,
+) -> Option<StatusFileCreated> {
+    let components = parse_lock_components(lock_root, path)?;
+    let file_name = path.file_name()?.to_str().unwrap_or("");
+    if !file_name.ends_with(".status") {
+        return None;
+    }
+
+    Some(StatusFileCreated {
+        run_id: run_id.to_string(),
+        module: components.module,
+        subject_session: components.subject_session,
+        step_code: file_name.trim_end_matches(".status").to_string(),
+        run: components.run,
+    })
+}
+
+pub(crate) fn parse_lock_dir_path(
+    lock_root: &Path,
+    path: &Path,
+    run_id: &str,
+) -> Option<LockCreated> {
+    let components = parse_lock_components(lock_root, path)?;
+    Some(LockCreated {
+        run_id: run_id.to_string(),
+        module: components.module,
+        subject_session: components.subject_session,
+        run: components.run,
+    })
 }

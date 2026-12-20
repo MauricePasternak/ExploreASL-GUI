@@ -6,626 +6,811 @@ import {
   IconPlayerPlay,
   IconPlayerStop,
 } from "@tabler/icons-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { commands, unwrap } from "../../lib/ipc";
+import type { RelocationPlan } from "../../generated/bindings";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Virtuoso } from "react-virtuoso";
 
-import { runImportPipeline, setupImportListeners, stopImportProcess } from "../../lib/importEvents";
-import { buildAllStagingMappings } from "../../lib/importPreviewUtils";
+import {
+  attachImportRun,
+  cancelImportRun,
+  confirmImportWorkerStopped,
+  getActiveImportRun,
+  launchImportRun,
+  reserveImportRun,
+  setupImportDiscoveryListeners,
+  setupImportListeners,
+} from "../../lib/importEvents";
+import { buildImportPlan, selectImportEntries } from "../../lib/importPlan";
 import { computeStaleness } from "../../lib/importStaleness";
 import { readImportStatus } from "../../lib/importStatus";
-import { assembleSourcestructure, assembleStudyPar } from "../../lib/tokenizerUtils";
+import {
+  captureProjectLease,
+  isCurrentProjectLease,
+  isProjectWorkAccepted,
+  registerProjectTask,
+} from "../../lib/projectLifecycle";
+import { reconcileImportTerminal } from "../../lib/importTerminalCoordinator";
+import { resolveLogicalSource } from "../../lib/projectPaths";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import { useGlobalStore } from "../../stores/globalStore";
-import { type ImportPhase, useImportStore } from "../../stores/importStore";
+import {
+  acceptedImportSettings,
+  EMPTY_IMPORT_SETTINGS,
+  type ImportPhase,
+  useImportStore,
+} from "../../stores/importStore";
 import { useProjectStore } from "../../stores/projectStore";
 import HeaderCard from "../common/HeaderCard";
 import ProfileSelector from "../common/ProfileSelector";
 import ImportSubjectTable from "./ImportSubjectTable";
+import ImportStepLayout from "./ImportStepLayout";
+import BidsValidationPanel from "./BidsValidationPanel";
 
-const PHASE_META: Record<
-  ImportPhase,
-  { label: string; color: string; variant?: "light" | "filled" }
-> = {
+const PHASE_META: Record<ImportPhase, { label: string; color: string }> = {
   idle: { label: "Idle", color: "gray" },
   preparing: { label: "Preparing", color: "blue" },
-  running: { label: "Running", color: "blue", variant: "filled" },
+  running: { label: "Running", color: "blue" },
+  finalizing: { label: "Finalizing", color: "violet" },
   completed: { label: "Completed", color: "green" },
   failed: { label: "Failed", color: "red" },
+  cancelling: { label: "Cancelling", color: "orange" },
   cancelled: { label: "Cancelled", color: "orange" },
+  interrupted: { label: "Interrupted", color: "yellow" },
 };
 
-function ImportExecutionHeader({ phase }: { phase: ImportPhase }) {
-  const meta = PHASE_META[phase];
+type Discovery =
+  | { status: "checking-run" | "loading-history" | "ready" }
+  | { status: "run-error" | "history-error"; message: string };
 
-  return (
-    <HeaderCard
-      icon={IconPlayerPlay}
-      title="Run Import Module"
-      subtitle="Execute the ExploreASL import module and track per-subject progress."
-      color="blue"
-      dataTestId="import-execution-header"
-      rightSection={
-        <Badge
-          color={meta.color}
-          variant={meta.variant ?? "light"}
-          size="lg"
-          style={
-            phase === "running"
-              ? { boxShadow: "0 0 0 3px var(--mantine-color-blue-light)" }
-              : undefined
-          }
-        >
-          {meta.label}
-        </Badge>
-      }
-    />
-  );
-}
-
-function ImportExecutionControls({
-  phase,
-  canRun,
-  onStart,
-  onStop,
-  noProfiles,
-  selectedProfileId,
-  onProfileChange,
-  hasSelectedSubjects,
-  profileError,
-}: {
-  phase: ImportPhase;
-  canRun: boolean;
-  onStart: () => void;
-  onStop: () => void;
-  noProfiles: boolean;
-  selectedProfileId: string;
-  onProfileChange: (id: string) => void;
-  hasSelectedSubjects: boolean;
-  profileError: string | null;
-}) {
-  return (
-    <Stack gap="sm" data-testid="import-execution-controls">
-      <Group align="flex-end">
-        <ProfileSelector
-          value={selectedProfileId}
-          onChange={onProfileChange}
-          disabled={phase === "running"}
-          minWidth={300}
-        />
-        <Button
-          leftSection={<IconPlayerPlay size={16} />}
-          disabled={phase === "running" || !canRun || !hasSelectedSubjects || noProfiles}
-          onClick={onStart}
-          data-testid="start-import-btn"
-        >
-          Start Import
-        </Button>
-        <Button
-          leftSection={<IconPlayerStop size={16} />}
-          color="red"
-          variant="light"
-          disabled={phase !== "running"}
-          onClick={onStop}
-          data-testid="stop-import-btn"
-        >
-          Stop
-        </Button>
-      </Group>
-      {noProfiles ? (
-        <Alert
-          color="red"
-          icon={<IconAlertTriangle size={16} />}
-          p="xs"
-          data-testid="no-profiles-alert"
-        >
-          <Text size="sm">No execution profiles configured. Add one in Settings.</Text>
-        </Alert>
-      ) : null}
-      {profileError ? (
-        <Alert
-          color="red"
-          icon={<IconAlertTriangle size={16} />}
-          p="xs"
-          data-testid="profile-error-alert"
-        >
-          <Text size="sm">{profileError}</Text>
-        </Alert>
-      ) : null}
-    </Stack>
-  );
+function importPlan(projectRoot: string) {
+  const store = acceptedImportSettings();
+  const sourceRoot = resolveLogicalSource(projectRoot, store.sourceDataPath, "dicom");
+  return buildImportPlan({
+    rawPaths: store.rawPaths,
+    sourceRoot,
+    pathPatterns: store.pathPatterns,
+    tokenizerConfigs: store.tokenizerConfigs,
+    subjectRenames: store.subjectRenames,
+    sessionAliases: store.sessionAliases,
+    runAliases: store.runAliases,
+    modalityAliases: store.modalityAliases,
+    tokenSubDelimiters: useGlobalStore.getState().settings.tokenSubDelimiters,
+    bMatchDirectories: store.bMatchDirectories,
+    metadataGroups: store.metadataGroups,
+    subjectRows: store.subjectRows,
+  });
 }
 
 function ImportLogPanel({ lines }: { lines: string[] }) {
   const [copied, setCopied] = useState(false);
-
-  const handleCopy = useCallback(async () => {
+  const copy = useCallback(async () => {
     const text = lines.join("\n");
     try {
-      const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
     } catch {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
     }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
   }, [lines]);
 
-  if (lines.length === 0) {
-    return (
-      <Paper withBorder p="md" data-testid="import-log-empty">
-        <Stack gap="xs">
-          <Group justify="space-between">
-            <Text fw={600}>Import log</Text>
-            <Button
-              variant="subtle"
-              size="compact-sm"
-              leftSection={<IconCopy size={14} />}
-              disabled
-            >
-              Copy
-            </Button>
-          </Group>
-          <Text c="dimmed" size="sm">
-            Waiting for import output...
-          </Text>
-        </Stack>
-      </Paper>
-    );
-  }
-
   return (
-    <Paper withBorder p="md" data-testid="import-log-panel">
-      <Stack gap="xs">
-        <Group justify="space-between">
-          <Text fw={600}>Import log</Text>
-          <Button
-            variant="subtle"
-            size="compact-sm"
-            leftSection={<IconCopy size={14} />}
-            onClick={handleCopy}
-          >
-            {copied ? "Copied" : "Copy"}
-          </Button>
-        </Group>
-        <div style={{ height: 300 }}>
+    <Paper withBorder p="sm" data-testid="import-log-panel">
+      <Group justify="space-between">
+        <Text fw={600}>Import log</Text>
+        <Button
+          variant="subtle"
+          size="compact-sm"
+          leftSection={<IconCopy size={14} />}
+          onClick={() => void copy()}
+          disabled={lines.length === 0}
+          data-testid="copy-import-log"
+        >
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </Group>
+      {lines.length === 0 ? (
+        <Text c="dimmed" size="sm" data-testid="import-log-empty">
+          Waiting for import output…
+        </Text>
+      ) : (
+        <div style={{ height: 300 }} data-testid="import-log-lines">
           <Virtuoso
             data={lines}
-            followOutput="smooth"
+            followOutput={
+              window.matchMedia("(prefers-reduced-motion: reduce)").matches ? true : "smooth"
+            }
             itemContent={(_index, line) => (
-              <div
-                style={{
-                  fontFamily: "var(--mantine-font-family-monospace)",
-                  fontSize: "var(--mantine-font-size-xs)",
-                  lineHeight: 1.4,
-                  whiteSpace: "pre",
-                  minHeight: "1.4em",
-                }}
-              >
-                {line || "\u00A0"}
-              </div>
+              <Text size="xs" ff="monospace" style={{ whiteSpace: "pre" }}>
+                {line || "\u00a0"}
+              </Text>
             )}
           />
         </div>
-      </Stack>
+      )}
     </Paper>
   );
 }
 
-function ConfirmReimportDialog({
-  opened,
-  onClose,
-  onConfirm,
-  subjects,
-}: {
-  opened: boolean;
-  onClose: () => void;
-  onConfirm: () => void;
-  subjects: string[];
-}) {
-  return (
-    <Modal
-      opened={opened}
-      onClose={onClose}
-      title="Re-import completed subject?"
-      data-testid="confirm-reimport-dialog"
-    >
-      <Text size="sm">
-        The following subjects appear to have completed successfully. Re-importing will overwrite
-        their existing output.
-      </Text>
-      <ul>
-        {subjects.map((subject) => (
-          <li key={subject}>{subject}</li>
-        ))}
-      </ul>
-      <Group justify="flex-end" mt="md">
-        <Button variant="default" onClick={onClose} data-testid="confirm-reimport-cancel">
-          Cancel
-        </Button>
-        <Button color="orange" onClick={onConfirm} data-testid="confirm-reimport-confirm">
-          Re-import anyway
-        </Button>
-      </Group>
-    </Modal>
-  );
+export default function ImportExecution() {
+  const generation = useProjectStore((s) => s.project?.activationGeneration);
+  return <ImportExecutionContent key={generation} generation={generation} />;
 }
 
-export default function ImportExecution() {
+function ImportExecutionContent({ generation }: { generation: number | undefined }) {
   const navigate = useNavigate();
-  const importPhase = useImportStore((state) => state.importPhase);
-  const importProgress = useImportStore((state) => state.importProgress);
-  const importLog = useImportStore((state) => state.importLog);
-  const subjectRows = useImportStore((state) => state.subjectRows);
-  const selectedProfileId = useImportStore((state) => state.selectedProfileId);
-  const setSelectedProfileId = useImportStore((state) => state.setSelectedProfileId);
-  const autoSelectProfile = useImportStore((state) => state.autoSelectProfile);
-  const profileError = useImportStore((state) => state.profileError);
-  const clearProfileError = useImportStore((state) => state.clearProfileError);
-  const setActiveStep = useImportStore((state) => state.setActiveStep);
-  const startImport = useImportStore((state) => state.startImport);
-  const cancelImportAction = useImportStore((state) => state.cancelImport);
-  const resetImportPhase = useImportStore((state) => state.resetImportPhase);
-  const addLogLine = useImportStore((state) => state.addLogLine);
-  const failImport = useImportStore((state) => state.failImport);
-  const executionProfiles = useGlobalStore((state) => state.settings.executionProfiles);
-  const profileValidationState = useGlobalStore((state) => state.profileValidationState);
-  const backLocked = importPhase === "running";
-  const progressRows = Object.values(importProgress).sort((left, right) =>
-    left.subject.localeCompare(right.subject),
+  const phase = useImportStore((state) => state.importPhase);
+  const progress = useImportStore((state) => state.importProgress);
+  const log = useImportStore((state) => state.importLog);
+  const activeRunId = useImportStore((state) => state.activeRunId);
+  const terminalRunId = useImportStore((state) => state.terminalRunId);
+  const confirmationRequired = useImportStore((state) => state.confirmationRequired);
+  const runError = useImportStore((state) => state.importRunError);
+  const summary = useImportStore((state) => state.importSummary);
+  const stagingIssues = useImportStore((state) => state.stagingPreflight.issues);
+  const subjectRows = useProjectStore(
+    (s) => s.project?.mappingState.subjectRows ?? EMPTY_IMPORT_SETTINGS.subjectRows,
   );
-  const hasSubjects = subjectRows.length > 0;
-  const selectedId = selectedProfileId ?? "";
-  const selectedProfileValid =
-    selectedId.length > 0 && profileValidationState[selectedId]?.valid === true;
-  const noProfiles = executionProfiles.length === 0;
-  const canRun = selectedProfileValid && hasSubjects;
-
-  const [prevImportProgress, setPrevImportProgress] = useState(importProgress);
-  const [prevImportPhase, setPrevImportPhase] = useState(importPhase);
-  const [selectedSubjects, setSelectedSubjects] = useState<string[]>(() => {
-    const subjects = Object.values(importProgress);
-    if (subjects.length === 0) return [];
-    if (importPhase === "idle" || importPhase === "failed" || importPhase === "cancelled") {
-      const hasCompleted = subjects.some((s) => s.status === "completed");
-      if (!hasCompleted) {
-        return subjects.map((s) => s.subject);
-      }
-      const toSelect = subjects
-        .filter(
-          (s) =>
-            s.stale ||
-            s.status === "failed" ||
-            s.status === "pending" ||
-            s.status === "running" ||
-            s.status === "cancelled",
-        )
-        .map((s) => s.subject);
-      return toSelect.length > 0 ? toSelect : subjects.map((s) => s.subject);
-    }
-    return [];
-  });
-  const [confirmSubjects, setConfirmSubjects] = useState<string[] | null>(null);
-
-  if (importProgress !== prevImportProgress || importPhase !== prevImportPhase) {
-    setPrevImportProgress(importProgress);
-    setPrevImportPhase(importPhase);
-
-    const subjects = Object.values(importProgress);
-    if (subjects.length > 0) {
-      if (importPhase === "idle" || importPhase === "failed" || importPhase === "cancelled") {
-        const hasCompleted = subjects.some((s) => s.status === "completed");
-
-        if (!hasCompleted) {
-          setSelectedSubjects(subjects.map((s) => s.subject));
-        } else {
-          const toSelect = subjects
-            .filter(
-              (s) =>
-                s.stale ||
-                s.status === "failed" ||
-                s.status === "pending" ||
-                s.status === "running" ||
-                s.status === "cancelled",
-            )
-            .map((s) => s.subject);
-          setSelectedSubjects(toSelect.length > 0 ? toSelect : subjects.map((s) => s.subject));
-        }
-      }
-    }
-  }
-
-  useEffect(() => {
-    autoSelectProfile();
-  }, [autoSelectProfile, executionProfiles, profileValidationState]);
-
-  useEffect(() => {
-    clearProfileError();
-  }, [selectedProfileId, clearProfileError]);
-
-  const pidRef = useRef<number | null>(null);
+  const selectedProfileId = useProjectStore(
+    (s) => s.project?.uiState.import?.selectedProfileId ?? null,
+  );
+  const setSelectedProfileId = useImportStore((state) => state.setSelectedProfileId);
+  const profileError = useImportStore((state) => state.profileError);
+  const sourceAvailability = useImportStore((state) => state.sourceAvailability);
+  const setActiveStep = useImportStore((state) => state.setActiveStep);
+  const validation = useGlobalStore((state) => state.profileValidationState);
+  const executionProfiles = useGlobalStore((state) => state.settings.executionProfiles);
+  const effectiveProfileId =
+    selectedProfileId ??
+    executionProfiles.find((profile) => validation[profile.id]?.valid)?.id ??
+    null;
+  const [discovery, setDiscovery] = useState<Discovery>(() => ({
+    status: generation !== undefined && captureProjectLease() ? "checking-run" : "ready",
+  }));
+  const [selectedSubjectOverride, setSelectedSubjectOverride] = useState<string[] | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const confirmingStoppedRunId = useImportStore((state) => state.confirmingStoppedRunId);
+  const confirmingStoppedGeneration = useImportStore((state) => state.confirmingStoppedGeneration);
+  const [pendingConfirmation, setPendingConfirmation] = useState<{
+    subjects: string[];
+    plan: RelocationPlan;
+  } | null>(null);
+  const rows = useMemo(
+    () => Object.values(progress).sort((a, b) => a.subject.localeCompare(b.subject)),
+    [progress],
+  );
+  const selectedSubjects = useMemo(
+    () =>
+      selectedSubjectOverride ??
+      (rows.length > 0
+        ? rows
+            .filter((row) => row.status !== "completed" || row.stale === true)
+            .map((row) => row.subject)
+        : [...new Set(subjectRows.map((row) => row.subject))]),
+    [rows, selectedSubjectOverride, subjectRows],
+  );
   const cleanupRef = useRef<(() => void) | null>(null);
-  const isMountedRef = useRef(true);
 
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
+  const bindListeners = useCallback(async (runId: string) => {
+    cleanupRef.current?.();
+    const cleanup = await setupImportListeners(runId);
+    cleanupRef.current = cleanup;
+    return cleanup;
   }, []);
 
   useEffect(() => {
-    return () => {
-      cleanupRef.current?.();
-      cleanupRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (importPhase === "running" || importPhase === "preparing") {
-      return;
-    }
-
-    let cancelled = false;
-    const projectRoot = useProjectStore.getState().project?.projectMeta.rootPath;
-    if (!projectRoot) return;
-
-    const store = useImportStore.getState();
-    const subjects = [...new Set(store.subjectRows.map((r) => r.subject))];
-    if (subjects.length === 0) return;
-
-    readImportStatus(projectRoot)
-      .then((statuses) => {
-        if (cancelled) return;
-        const currentStore = useImportStore.getState();
-        if (currentStore.importPhase === "running" || currentStore.importPhase === "preparing")
-          return;
-        const staleness = computeStaleness(currentStore, currentStore.mostRecentConfig);
-        currentStore.reconstructProgressFromLockFiles(statuses, subjects, staleness);
-      })
-      .catch((err) => {
-        console.debug(
-          "[ImportExecution] readImportStatus failed (stale reconstruction is best-effort):",
-          err,
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [importPhase]);
-
-  const doRunImport = useCallback(
-    async (subjectsToImport: string[]) => {
-      const previousPhase = importPhase;
-
-      const allProgress = Object.values(useImportStore.getState().importProgress);
-      const succeededForRetry = allProgress
-        .filter(
-          (progress) =>
-            progress.status === "completed" && !subjectsToImport.includes(progress.subject),
-        )
-        .map((progress) => progress.subject);
-
-      if (previousPhase === "failed" || previousPhase === "cancelled") {
-        resetImportPhase();
-      }
-      startImport();
-
-      const projectRoot = useProjectStore.getState().project?.projectMeta.rootPath ?? "";
-      const stagingRoot = `${projectRoot}/.easl_staging`;
-
-      cleanupRef.current?.();
-      cleanupRef.current = null;
-
-      try {
-        const cleanup = await setupImportListeners(stagingRoot, projectRoot, subjectsToImport);
-        if (!isMountedRef.current) {
-          cleanup();
-          return;
-        }
-        cleanupRef.current = cleanup;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "Failed to set up import listeners";
-        addLogLine(message);
-        failImport();
+    let disposed = false;
+    const lease = captureProjectLease();
+    if (!lease || generation === undefined) return;
+    const isCurrent = () => !disposed && isCurrentProjectLease(lease);
+    let stopWaitingForRun: (() => void) | undefined;
+    const loadHistory = async () => {
+      if (!isCurrent()) return;
+      const before = useImportStore.getState();
+      if (before.activeRunId || before.terminalRunId) {
+        stopWaitingForRun = useImportStore.subscribe((state) => {
+          if (state.activeRunId || state.terminalRunId) return;
+          stopWaitingForRun?.();
+          stopWaitingForRun = undefined;
+          void loadHistory();
+        });
         return;
       }
-
-      try {
-        const store = useImportStore.getState();
-        const globalSettings = useGlobalStore.getState().settings;
-        const globalState = useGlobalStore.getState();
-        const profileId = store.selectedProfileId;
-        const executionProfile = profileId ? globalState.getProfileById(profileId) : undefined;
-        if (!executionProfile) {
-          throw new Error("No execution profile selected.");
-        }
-
-        const subjectRenamesMap = Object.fromEntries(
-          store.subjectRenames.map((r) => [r.original, r.target]),
+      const result = await readImportStatus(generation).then(
+        (statuses) => ({ statuses }),
+        (error: unknown) => ({ error }),
+      );
+      if (!isCurrent()) return;
+      const current = useImportStore.getState();
+      if (
+        current.activeRunId ||
+        current.terminalRunId ||
+        current.importProgress !== before.importProgress
+      ) {
+        // An intervening run may already have been acknowledged. Its snapshot
+        // covers only selected subjects; re-audit before allowing another Start.
+        void loadHistory();
+        return;
+      }
+      if ("error" in result) {
+        const { error } = result;
+        console.error(
+          "[import] History audit failed",
+          { projectGeneration: lease.generation },
+          error,
         );
-        const mappings = buildAllStagingMappings(
-          store.rawPaths,
-          store.sourceDataPath,
-          store.pathPatterns,
-          store.tokenizerConfigs,
-          subjectRenamesMap,
-          store.sessionAliases,
-          store.modalityAliases,
-          globalSettings.tokenSubDelimiters,
-        );
-        const stagingEntries = mappings.flatMap((m) => m.entries);
-
-        const sourcestructureJson = assembleSourcestructure(
-          store.sessionAliases,
-          store.runAliases,
-          store.modalityAliases,
-          store.bMatchDirectories,
-        ) as Record<string, unknown>;
-
-        const studyparJson = assembleStudyPar(store.metadataGroups, store.subjectRows) as Record<
-          string,
-          unknown
-        >;
-
-        const subjectList = subjectsToImport;
-
-        if (succeededForRetry.length > 0) {
-          addLogLine(
-            `Preserving lock files for previously-completed subjects: ${succeededForRetry.join(", ")}`,
-          );
-        }
-
-        const pid = await runImportPipeline({
-          projectRoot,
-          stagingEntries,
-          sourcestructureJson,
-          studyparJson,
-          executionProfile,
-          subjectList,
-          subjectsToPreserve: succeededForRetry.length > 0 ? succeededForRetry : undefined,
+        setDiscovery({
+          status: "history-error",
+          message: error instanceof Error ? error.message : String(error),
         });
+        return;
+      }
+      const settings = acceptedImportSettings();
+      const subjects = [...new Set(settings.subjectRows.map((row) => row.subject))];
+      const lastConfig = useProjectStore.getState().project?.uiState.import?.mostRecentConfig;
+      current.reconstructProgressFromLockFiles(
+        result.statuses,
+        subjects,
+        computeStaleness(settings, lastConfig ?? null),
+      );
+      setDiscovery({ status: "ready" });
+    };
+    const context = {
+      operation: "setup_discovery_listeners",
+      runId: null as string | null,
+      phase: useImportStore.getState().importPhase,
+      projectGeneration: lease.generation,
+    };
+    const discover = async () => {
+      try {
+        const listeners = await setupImportDiscoveryListeners(lease);
+        if (!isCurrent()) {
+          listeners.cleanup();
+          return;
+        }
+        cleanupRef.current = listeners.cleanup;
+        context.operation = "get_active_import_run";
+        const run = await getActiveImportRun();
+        if (!isCurrent()) return;
+        if (run) {
+          context.runId = run.runId;
+          context.phase = run.lifecycle;
+          useImportStore.getState().bindImportRunSnapshot(run);
+          listeners.bindRun(run.runId);
+          context.operation = "attach_import_run";
+          const attached = await attachImportRun(run.runId);
+          if (!isCurrent()) {
+            listeners.cleanup();
+            return;
+          }
+          useImportStore.getState().reconcileImportRunSnapshot(attached, lease);
+          console.info("[import] Recovered run attachment", {
+            ...context,
+            phase: attached.lifecycle,
+          });
+          if (["completed", "failed", "cancelled", "interrupted"].includes(attached.lifecycle)) {
+            void reconcileImportTerminal(attached.runId, lease).catch(() => undefined);
+          }
+        } else {
+          setDiscovery({ status: "loading-history" });
+          await loadHistory();
+          return;
+        }
+        setDiscovery({ status: "ready" });
+      } catch (error) {
+        if (!isCurrent()) return;
+        console.error("[import] Run discovery failed", context, error);
+        setDiscovery({
+          status: "run-error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    void discover();
+    return () => {
+      disposed = true;
+      stopWaitingForRun?.();
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, [generation]);
 
-        pidRef.current = pid;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "Failed to start import";
-        addLogLine(message);
-        failImport();
+  const navigationLocked =
+    discovery.status === "checking-run" ||
+    discovery.status === "run-error" ||
+    activeRunId !== null ||
+    isActiveRunPhase(phase);
+  const runAdmissionLocked =
+    navigationLocked || terminalRunId !== null || discovery.status !== "ready";
+
+  const startAttempt = useCallback(
+    async (confirmed?: { subjects: string[]; plan: RelocationPlan }) => {
+      if (starting || runAdmissionLocked) return;
+      const lease = captureProjectLease();
+      if (!lease || !isCurrentProjectLease(lease) || !isProjectWorkAccepted()) return;
+      if (!useProjectStore.getState().project?.uiState.import?.selectedProfileId) {
+        useImportStore.getState().autoSelectProfile();
+      }
+      const profile = effectiveProfileId
+        ? useGlobalStore.getState().getProfileById(effectiveProfileId)
+        : undefined;
+      if (!profile || !validation[profile.id]?.valid) return;
+      const projectRoot = useProjectStore.getState().project?.projectMeta.rootPath;
+      if (!projectRoot) return;
+      const subjects =
+        confirmed?.subjects ??
+        (selectedSubjects.length > 0
+          ? selectedSubjects
+          : [...new Set(subjectRows.map((row) => row.subject))]);
+      if (subjects.length === 0) return;
+      const context = {
+        operation: "save_project",
+        runId: null as string | null,
+        phase: useImportStore.getState().importPhase,
+        projectGeneration: lease.generation,
+      };
+      console.info("[import] Start requested", { ...context, confirmed: Boolean(confirmed) });
+      setStarting(true);
+      try {
+        await useProjectStore.getState().saveProject();
+        if (!isCurrentProjectLease(lease)) return;
+        context.operation = "validate_profile";
+        const global = useGlobalStore.getState();
+        const acceptedProfileId =
+          useProjectStore.getState().project?.uiState.import?.selectedProfileId;
+        const profile = acceptedProfileId ? global.getProfileById(acceptedProfileId) : undefined;
+        if (!profile || !global.profileValidationState[profile.id]?.valid) {
+          throw new Error("Select a valid execution profile before running import.");
+        }
+        context.operation = "build_import_plan";
+        const plan = importPlan(projectRoot);
+        if (plan.localIssues.length > 0) {
+          throw new Error(plan.localIssues.map((issue) => issue.message).join("\n"));
+        }
+        context.operation = "plan_import_relocation";
+        const relocation =
+          confirmed?.plan ?? (await unwrap(commands.planImportRelocation(subjects)));
+        if (!isCurrentProjectLease(lease)) return;
+        const selectedFreshSubject = subjects.some((subject) => {
+          const entry = useImportStore.getState().importProgress[subject];
+          return entry?.status === "completed" && entry.stale !== true;
+        });
+        if (
+          !confirmed &&
+          (selectedFreshSubject || relocation.subjects.some((subject) => subject.fileCount > 0))
+        ) {
+          console.info("[import] Replacement confirmation required", { ...context });
+          setPendingConfirmation({ subjects: [...subjects], plan: relocation });
+          return;
+        }
+        const preservedSubjects = Object.values(useImportStore.getState().importProgress)
+          .filter((entry) => entry.status === "completed" && !subjects.includes(entry.subject))
+          .map((entry) => entry.subject);
+        context.operation = "reserve_import_run";
+        const reserved = await reserveImportRun({
+          subjectList: subjects,
+          relocationPlanId: relocation.planId,
+          profileId: profile.id,
+          subjectsToPreserve: preservedSubjects,
+          preserveStaging: useGlobalStore.getState().settings.import.preserveStagingDir,
+        });
+        context.runId = reserved.runId;
+        context.phase = reserved.lifecycle;
+        if (!isCurrentProjectLease(lease)) return;
+        console.info("[import] Run reserved", { ...context });
+        useImportStore.getState().startImport(subjects);
+        useImportStore.getState().bindImportRunSnapshot(reserved);
+        context.operation = "setup_import_listeners";
+        await bindListeners(reserved.runId);
+        if (!isCurrentProjectLease(lease)) return;
+        context.operation = "attach_import_run";
+        const attached = await attachImportRun(reserved.runId);
+        if (!isCurrentProjectLease(lease)) return;
+        useImportStore.getState().reconcileImportRunSnapshot(attached);
+        context.phase = attached.lifecycle;
+        context.operation = "launch_import_run";
+        const launched = await launchImportRun({
+          runId: reserved.runId,
+          stagingEntries: selectImportEntries(plan.entries, subjects),
+          sourcestructureJson: plan.sourcestructureJson,
+          studyparJson: plan.studyparJson,
+          executionProfile: profile,
+          subjectList: subjects,
+          relocationPlanId: relocation.planId,
+        });
+        if (!isCurrentProjectLease(lease)) return;
+        useImportStore.getState().reconcileImportRunSnapshot(launched);
+        if (["completed", "failed", "cancelled", "interrupted"].includes(launched.lifecycle)) {
+          void reconcileImportTerminal(launched.runId, lease).catch(() => undefined);
+        }
+      } catch (error) {
+        // Persistence owns its diagnostics; native failed snapshots own run failures.
+        if (context.operation !== "save_project")
+          console.error("[import] Start request failed", context, error);
+        if (!isCurrentProjectLease(lease)) return;
+        useImportStore.setState({
+          importRunError: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        if (isCurrentProjectLease(lease)) setStarting(false);
       }
     },
-    [importPhase, resetImportPhase, startImport, addLogLine, failImport],
+    [
+      bindListeners,
+      effectiveProfileId,
+      runAdmissionLocked,
+      selectedSubjects,
+      starting,
+      subjectRows,
+      validation,
+    ],
   );
 
-  const handleStartImport = useCallback(() => {
-    const progress = useImportStore.getState().importProgress;
-    const subjectsToImport =
-      selectedSubjects.length > 0
-        ? selectedSubjects
-        : [...new Set(useImportStore.getState().subjectRows.map((r) => r.subject))];
+  // Admission and launch span several awaits. Track the whole sequence so a
+  // project transition drains it before native root replacement.
+  const start = useCallback(
+    (confirmed?: { subjects: string[]; plan: RelocationPlan }) => {
+      try {
+        return registerProjectTask(() => startAttempt(confirmed));
+      } catch (error) {
+        console.error(
+          "[import] Start admission failed",
+          {
+            operation: "register_start",
+            runId: null,
+            phase: useImportStore.getState().importPhase,
+            projectGeneration: captureProjectLease()?.generation,
+          },
+          error,
+        );
+        useImportStore.setState({
+          importRunError: error instanceof Error ? error.message : String(error),
+        });
+        return Promise.resolve();
+      }
+    },
+    [startAttempt],
+  );
 
-    const freshlyCompleted = subjectsToImport.filter(
-      (s) => progress[s]?.status === "completed" && progress[s]?.stale !== true,
-    );
-
-    if (freshlyCompleted.length > 0) {
-      setConfirmSubjects(freshlyCompleted);
-    } else {
-      void doRunImport(subjectsToImport);
-    }
-  }, [selectedSubjects, doRunImport]);
-
-  const handleConfirmReimport = useCallback(() => {
-    setConfirmSubjects(null);
-    const subjectsToImport =
-      selectedSubjects.length > 0
-        ? selectedSubjects
-        : [...new Set(useImportStore.getState().subjectRows.map((r) => r.subject))];
-    void doRunImport(subjectsToImport);
-  }, [selectedSubjects, doRunImport]);
-
-  const handleCancelReimport = useCallback(() => {
-    setConfirmSubjects(null);
-  }, []);
-
-  const handleStop = useCallback(() => {
-    if (pidRef.current !== null) {
-      void stopImportProcess(pidRef.current).catch((err) => {
-        console.warn("[ImportExecution] stopImportProcess failed:", err);
+  const stop = useCallback(async () => {
+    if (!activeRunId) return;
+    const lease = captureProjectLease();
+    if (!lease || !isCurrentProjectLease(lease) || !isProjectWorkAccepted()) return;
+    const context = {
+      operation: "cancel_import_run",
+      runId: activeRunId,
+      phase: useImportStore.getState().importPhase,
+      projectGeneration: lease.generation,
+    };
+    console.info("[import] Stop requested", { ...context });
+    setStopping(true);
+    try {
+      await registerProjectTask(async () => {
+        const snapshot = await cancelImportRun(activeRunId);
+        if (!isCurrentProjectLease(lease)) return;
+        useImportStore.getState().reconcileImportRunSnapshot(snapshot, lease);
+        if (["completed", "failed", "cancelled", "interrupted"].includes(snapshot.lifecycle)) {
+          context.operation = "reconcile_import_result";
+          await reconcileImportTerminal(snapshot.runId, lease);
+        }
       });
-      pidRef.current = null;
+    } catch (error) {
+      if (context.operation !== "reconcile_import_result")
+        console.error("[import] Stop request failed", context, error);
+      if (isCurrentProjectLease(lease)) {
+        useImportStore.setState({
+          importRunError: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } finally {
+      setStopping(false);
     }
-    cancelImportAction();
-  }, [cancelImportAction]);
+  }, [activeRunId]);
 
-  const advanceToParameters = () => {
-    const project = useProjectStore.getState().project;
-    if (project) {
-      useProjectStore.getState().setPhase("parameters");
-      void useProjectStore.getState().saveProject();
-      navigate(`/project/${project.projectMeta.id}/parameters`);
+  const confirmStopped = useCallback(async () => {
+    if (!terminalRunId || !confirmationRequired) return;
+    const lease = captureProjectLease();
+    if (!lease || !isCurrentProjectLease(lease)) return;
+    const runId = terminalRunId;
+    if (confirmingStoppedRunId === runId && confirmingStoppedGeneration === lease.generation)
+      return;
+    const context = {
+      operation: "confirm_import_worker_stopped",
+      runId,
+      phase: useImportStore.getState().importPhase,
+      projectGeneration: lease.generation,
+    };
+    console.info("[import] External-stop confirmation requested", { ...context });
+    useImportStore.setState({
+      confirmingStoppedRunId: runId,
+      confirmingStoppedGeneration: lease.generation,
+    });
+    try {
+      await registerProjectTask(async () => {
+        const snapshot = await confirmImportWorkerStopped(runId);
+        if (!isCurrentProjectLease(lease)) return;
+        const current = useImportStore.getState();
+        if (current.terminalRunId !== runId || !current.confirmationRequired) return;
+        useImportStore.getState().reconcileImportRunSnapshot(snapshot, lease);
+        console.info("[import] External-stop confirmation accepted", {
+          ...context,
+          phase: snapshot.lifecycle,
+        });
+        context.operation = "reconcile_import_result";
+        await reconcileImportTerminal(snapshot.runId, lease);
+      });
+    } catch (error) {
+      if (context.operation !== "reconcile_import_result")
+        console.error("[import] External-stop confirmation failed", context, error);
+      const current = useImportStore.getState();
+      if (
+        isCurrentProjectLease(lease) &&
+        current.terminalRunId === runId &&
+        current.confirmationRequired
+      ) {
+        useImportStore.setState({
+          importRunError: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } finally {
+      const current = useImportStore.getState();
+      if (
+        current.confirmingStoppedRunId === runId &&
+        current.confirmingStoppedGeneration === lease.generation
+      ) {
+        useImportStore.setState({
+          confirmingStoppedRunId: null,
+          confirmingStoppedGeneration: null,
+        });
+      }
     }
-  };
+  }, [confirmationRequired, confirmingStoppedGeneration, confirmingStoppedRunId, terminalRunId]);
 
+  const profileValid = Boolean(effectiveProfileId && validation[effectiveProfileId]?.valid);
+  const sourceAvailable = ["available", "unconfigured"].includes(sourceAvailability.status);
+  const meta = PHASE_META[phase];
   return (
-    <Stack gap="md" data-testid="import-execution">
-      <ImportExecutionHeader phase={importPhase} />
-
-      <ImportExecutionControls
-        phase={importPhase}
-        canRun={canRun}
-        onStart={handleStartImport}
-        onStop={handleStop}
-        noProfiles={noProfiles}
-        selectedProfileId={selectedId}
-        onProfileChange={setSelectedProfileId}
-        profileError={profileError}
-        hasSelectedSubjects={
-          selectedSubjects.length > 0 ||
-          (Object.keys(importProgress).length === 0 && subjectRows.length > 0)
+    <ImportStepLayout
+      testId="import-execution"
+      navigation={
+        <Group justify="space-between" data-testid="import-execution-nav">
+          <Button
+            leftSection={<IconArrowLeft size={16} />}
+            variant="default"
+            disabled={navigationLocked}
+            onClick={() => setActiveStep(4)}
+            data-testid="import-back-btn"
+          >
+            Back: Preview
+          </Button>
+          <Button
+            disabled={navigationLocked}
+            onClick={async () => {
+              const lease = captureProjectLease();
+              const project = useProjectStore.getState().project;
+              if (project && lease && isCurrentProjectLease(lease) && isProjectWorkAccepted()) {
+                try {
+                  await useProjectStore.getState().setPhase("parameters");
+                  if (!isCurrentProjectLease(lease)) return;
+                  await useProjectStore.getState().saveProject();
+                  if (!isCurrentProjectLease(lease)) return;
+                  navigate(`/project/${project.projectMeta.id}/parameters`);
+                } catch {
+                  // Shared save status retains the error; navigation stays here.
+                }
+              }
+            }}
+            data-testid="import-next-params-btn"
+          >
+            Next: Parameters
+          </Button>
+        </Group>
+      }
+    >
+      <HeaderCard
+        icon={IconPlayerPlay}
+        title="Run Import Module"
+        subtitle="Native verification and relocation determine completion."
+        color="blue"
+        dataTestId="import-execution-header"
+        rightSection={
+          <Badge color={meta.color} size="lg" data-testid="import-lifecycle-badge">
+            {meta.label}
+          </Badge>
         }
       />
-
-      {!canRun ? (
-        <Text c="dimmed" size="sm">
-          {selectedProfileValid
-            ? "Stage at least one subject before running import."
-            : "Select a valid execution profile in Settings before running import."}
-        </Text>
+      {discovery.status === "checking-run" ? (
+        <Alert data-testid="import-discovery-loading">Checking native import work…</Alert>
       ) : null}
-
-      {subjectRows.length === 0 ? (
-        <Paper withBorder p="md">
-          <Text c="dimmed" size="sm">
-            No subjects are staged for import yet.
+      {discovery.status === "run-error" ? (
+        <Alert
+          color="red"
+          icon={<IconAlertTriangle size={16} />}
+          data-testid="import-discovery-error"
+        >
+          {discovery.message}
+        </Alert>
+      ) : null}
+      {discovery.status === "loading-history" && !activeRunId && !terminalRunId ? (
+        <Alert data-testid="import-history-loading">Checking committed import history…</Alert>
+      ) : null}
+      {discovery.status === "history-error" ? (
+        <Alert
+          color="red"
+          icon={<IconAlertTriangle size={16} />}
+          title="Could not check committed import history"
+          data-testid="import-history-error"
+        >
+          {discovery.message} Check that the project directory and its files are readable, then
+          return from Preview to try again.
+        </Alert>
+      ) : null}
+      {runError ? (
+        <Alert color="red" icon={<IconAlertTriangle size={16} />} data-testid="import-run-error">
+          {runError}
+        </Alert>
+      ) : null}
+      {stagingIssues.length > 0 ? (
+        <Alert
+          color="red"
+          icon={<IconAlertTriangle size={16} />}
+          data-testid="import-staging-issues"
+        >
+          <Stack gap={2}>
+            {stagingIssues.map((issue, index) => (
+              <Text key={`${issue.code}-${issue.entryIndex ?? index}`} size="sm">
+                {issue.field}: {issue.message}
+              </Text>
+            ))}
+          </Stack>
+        </Alert>
+      ) : null}
+      {phase === "finalizing" ? (
+        <Alert color="violet" data-testid="import-finalizing-message">
+          Verifying completion evidence and relocating output. Do not close this project.
+        </Alert>
+      ) : null}
+      {phase === "interrupted" ? (
+        <Alert color="yellow" data-testid="import-interrupted-message">
+          Previous native import was interrupted. Check operating-system process tools for MATLAB or
+          Apptainer before confirming workers stopped. Staging remains preserved.
+          {confirmationRequired ? (
+            <Button
+              mt="sm"
+              color="yellow"
+              onClick={() => void confirmStopped()}
+              disabled={
+                confirmingStoppedRunId === terminalRunId &&
+                confirmingStoppedGeneration === captureProjectLease()?.generation
+              }
+              data-testid="confirm-import-stopped-btn"
+            >
+              I confirmed worker stopped
+            </Button>
+          ) : null}
+        </Alert>
+      ) : null}
+      {summary ? (
+        <Paper withBorder p="sm" data-testid="import-terminal-summary">
+          <Text>
+            Committed: {summary.succeeded}; failed: {summary.failed}
           </Text>
         </Paper>
       ) : null}
-
+      <BidsValidationPanel />
+      <Paper withBorder p="md" data-testid="import-execution-settings">
+        <Stack gap="sm">
+          <Text fw={600}>Execution settings</Text>
+          <Text size="sm" data-testid="import-execution-selected-count">
+            {selectedSubjects.length} subjects selected · every visit for each selected subject
+          </Text>
+          <Group align="flex-end" data-testid="import-execution-controls">
+            <ProfileSelector
+              value={effectiveProfileId ?? ""}
+              onChange={setSelectedProfileId}
+              disabled={runAdmissionLocked}
+              minWidth={0}
+            />
+            <Button
+              leftSection={<IconPlayerPlay size={16} />}
+              onClick={() => void start()}
+              disabled={
+                runAdmissionLocked ||
+                starting ||
+                !profileValid ||
+                !sourceAvailable ||
+                selectedSubjects.length === 0
+              }
+              data-testid="start-import-btn"
+            >
+              Start Import
+            </Button>
+            <Button
+              leftSection={<IconPlayerStop size={16} />}
+              color="red"
+              variant="light"
+              onClick={() => void stop()}
+              disabled={phase !== "running" || stopping}
+              data-testid="stop-import-btn"
+            >
+              Stop
+            </Button>
+          </Group>
+        </Stack>
+      </Paper>
+      {profileError ? (
+        <Alert color="red" data-testid="profile-error-alert">
+          {profileError}
+        </Alert>
+      ) : null}
+      {executionProfiles.length === 0 ? (
+        <Alert color="red" icon={<IconAlertTriangle size={16} />} data-testid="no-profiles-alert">
+          No execution profiles configured. Add one in Settings.
+        </Alert>
+      ) : null}
+      {!sourceAvailable ? (
+        <Alert color="red" data-testid="import-source-unavailable-alert">
+          Saved DICOM source is unavailable. Relink it before starting import.
+        </Alert>
+      ) : null}
       <ImportSubjectTable
-        rows={progressRows}
+        rows={rows}
         selectedSubjects={selectedSubjects}
-        onSelectedSubjectsChange={setSelectedSubjects}
+        onSelectedSubjectsChange={setSelectedSubjectOverride}
+        selectionLocked={runAdmissionLocked}
       />
-      <ImportLogPanel lines={importLog} />
-
-      <ConfirmReimportDialog
-        opened={confirmSubjects !== null}
-        onClose={handleCancelReimport}
-        onConfirm={handleConfirmReimport}
-        subjects={confirmSubjects ?? []}
-      />
-
-      <Group
-        justify="space-between"
-        pos="sticky"
-        bottom={40}
-        style={{
-          zIndex: 2,
-          paddingTop: "var(--mantine-spacing-md)",
-          paddingBottom: "var(--mantine-spacing-md)",
-          backgroundColor: "var(--mantine-color-body)",
-          boxShadow: "0 -4px 6px -1px rgba(0, 0, 0, 0.06)",
-        }}
-        data-testid="import-execution-nav"
+      <ImportLogPanel lines={log} />
+      <Modal
+        opened={pendingConfirmation !== null}
+        onClose={() => setPendingConfirmation(null)}
+        title="Replace existing imported data?"
+        data-testid="confirm-reimport-dialog"
+        attributes={{ close: { "data-testid": "confirm-reimport-dialog-close" } }}
       >
-        <Button
-          leftSection={<IconArrowLeft size={16} />}
-          variant="light"
-          disabled={backLocked}
-          onClick={() => setActiveStep(4)}
-          data-testid="import-back-btn"
-        >
-          Back: Preview
-        </Button>
-        <Button
-          onClick={advanceToParameters}
-          disabled={importPhase === "running"}
-          data-testid="import-next-params-btn"
-        >
-          Next: Parameters
-        </Button>
-      </Group>
-    </Stack>
+        <Text size="sm">
+          Re-importing replaces complete selected subject output. Native verification still decides
+          which replacements commit.
+        </Text>
+        <Stack gap="xs" mt="sm" data-testid="relocation-inventory">
+          {pendingConfirmation?.plan.subjects.map((subject) => (
+            <details key={subject.subject} data-testid={`relocation-inventory-${subject.subject}`}>
+              <summary data-testid={`relocation-inventory-toggle-${subject.subject}`}>
+                {subject.subject}: {subject.fileCount} files, {subject.byteTotal} bytes
+                {subject.sessions.length > 0 ? `, ${subject.sessions.join(", ")}` : ""}
+              </summary>
+              <ul>
+                {subject.entries.map((entry) => (
+                  <li key={entry.path}>{entry.path}</li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </Stack>
+        <Group justify="flex-end" mt="md">
+          <Button
+            variant="default"
+            onClick={() => setPendingConfirmation(null)}
+            data-testid="confirm-reimport-cancel"
+          >
+            Cancel
+          </Button>
+          <Button
+            color="orange"
+            onClick={() => {
+              const confirmation = pendingConfirmation;
+              setPendingConfirmation(null);
+              if (confirmation) void start(confirmation);
+            }}
+            data-testid="confirm-reimport-confirm"
+          >
+            Replace and import
+          </Button>
+        </Group>
+      </Modal>
+    </ImportStepLayout>
   );
 }

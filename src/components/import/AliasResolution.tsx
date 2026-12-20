@@ -1,4 +1,4 @@
-import { Button, Group, Stack, Tabs, Text } from "@mantine/core";
+import { Button, Group, Tabs, Text } from "@mantine/core";
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -15,10 +15,12 @@ import { hasTokenizerTag, isAliasResolutionComplete } from "../../lib/importStep
 import { extractUniqueValues } from "../../lib/tokenizerUtils";
 import type { SessionAlias } from "../../schemas/importSchemas";
 import { useGlobalStore } from "../../stores/globalStore";
-import { useImportStore } from "../../stores/importStore";
+import { EMPTY_IMPORT_SETTINGS, useImportStore } from "../../stores/importStore";
+import { useProjectStore } from "../../stores/projectStore";
 import ModalityMappingTable from "./ModalityMappingTable";
 import OrderAliasTable from "./SessionRunOrder";
 import SubjectRenameTable from "./SubjectRenameTable";
+import ImportStepLayout from "./ImportStepLayout";
 
 function compareAlphaNumeric(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
@@ -51,14 +53,33 @@ function buildOrderAliases(
  * 4. Modality Map — map raw scan names to ExploreASL modality types
  */
 export default function AliasResolution() {
-  const sourceDataPath = useImportStore((s) => s.sourceDataPath);
-  const rawPaths = useImportStore((s) => s.rawPaths);
-  const pathPatterns = useImportStore((s) => s.pathPatterns);
-  const tokenizerConfigs = useImportStore((s) => s.tokenizerConfigs);
-  const modalityAliases = useImportStore((s) => s.modalityAliases);
-  const sessionAliases = useImportStore((s) => s.sessionAliases);
-  const runAliases = useImportStore((s) => s.runAliases);
-  const subjectRenames = useImportStore((s) => s.subjectRenames);
+  const sourceDataPath = useProjectStore((s) => s.project?.mappingState.sourceDataPath ?? "");
+  const rawPaths = useProjectStore(
+    (s) => s.project?.mappingState.rawPaths ?? EMPTY_IMPORT_SETTINGS.rawPaths,
+  );
+  const pathPatterns = useProjectStore(
+    (s) => s.project?.mappingState.pathPatterns ?? EMPTY_IMPORT_SETTINGS.pathPatterns,
+  );
+  const tokenizerConfigs = useProjectStore(
+    (s) => s.project?.mappingState.tokenizerConfigs ?? EMPTY_IMPORT_SETTINGS.tokenizerConfigs,
+  );
+  const modalityAliases = useProjectStore(
+    (s) => s.project?.mappingState.modalityAliases ?? EMPTY_IMPORT_SETTINGS.modalityAliases,
+  );
+  const acceptedSessionAliases = useProjectStore(
+    (s) => s.project?.mappingState.sessionAliases ?? EMPTY_IMPORT_SETTINGS.sessionAliases,
+  );
+  const acceptedRunAliases = useProjectStore(
+    (s) => s.project?.mappingState.runAliases ?? EMPTY_IMPORT_SETTINGS.runAliases,
+  );
+  const acceptedSubjectRenames = useProjectStore(
+    (s) => s.project?.mappingState.subjectRenames ?? EMPTY_IMPORT_SETTINGS.subjectRenames,
+  );
+  const drafts = useImportStore((s) => s.aliasDrafts);
+  const sessionAliases = drafts.sessionAliases ?? acceptedSessionAliases;
+  const runAliases = drafts.runAliases ?? acceptedRunAliases;
+  const subjectRenames = drafts.subjectRenames ?? acceptedSubjectRenames;
+  const draftErrors = useProjectStore((s) => s.draftErrors);
   const setModalityAliases = useImportStore((s) => s.setModalityAliases);
   const setSessionAliases = useImportStore((s) => s.setSessionAliases);
   const setRunAliases = useImportStore((s) => s.setRunAliases);
@@ -195,7 +216,29 @@ export default function AliasResolution() {
   }
 
   return (
-    <Stack gap="md" data-testid="alias-resolution">
+    <ImportStepLayout
+      testId="alias-resolution"
+      navigation={
+        <Group justify="space-between" data-testid="alias-nav">
+          <Button
+            leftSection={<IconArrowLeft size={16} />}
+            variant="light"
+            onClick={handleBack}
+            data-testid="alias-back-btn"
+          >
+            Back: Tokenize Paths
+          </Button>
+          <Button
+            rightSection={<IconArrowRight size={16} />}
+            onClick={handleNext}
+            disabled={!canProceed}
+            data-testid="alias-next-btn"
+          >
+            Next: Metadata
+          </Button>
+        </Group>
+      }
+    >
       <HeaderCard
         icon={IconTags}
         title="Alias Resolution"
@@ -204,14 +247,14 @@ export default function AliasResolution() {
         dataTestId="alias-resolution-header"
       />
 
-      <Tabs defaultValue="subjects">
-        <Tabs.List>
+      <Tabs defaultValue="subjects" className="dicom-import-alias-tabs" data-testid="alias-tabs">
+        <Tabs.List data-testid="alias-tab-list">
           <Tabs.Tab
             value="subjects"
             leftSection={<IconUsers size={16} />}
             data-testid="alias-tab-subjects"
           >
-            Subject Rename
+            Subjects
           </Tabs.Tab>
           <Tabs.Tab
             value="session"
@@ -219,7 +262,7 @@ export default function AliasResolution() {
             disabled={!hasSessionToken}
             data-testid="alias-tab-session"
           >
-            Session Order
+            Sessions (visits)
           </Tabs.Tab>
           <Tabs.Tab
             value="run"
@@ -227,14 +270,14 @@ export default function AliasResolution() {
             disabled={!hasRunToken}
             data-testid="alias-tab-run"
           >
-            Run Order
+            Runs
           </Tabs.Tab>
           <Tabs.Tab
             value="modality"
             leftSection={<IconCategory size={16} />}
             data-testid="alias-tab-modality"
           >
-            Modality Map
+            Modalities
           </Tabs.Tab>
         </Tabs.List>
 
@@ -247,9 +290,10 @@ export default function AliasResolution() {
             aliases={sessionAliases}
             onAliasesChange={setSessionAliases}
             emptyMessage='No sessions detected. Assign a "Session" tag in the Path Tokenizer step, or the default "01" will be used automatically.'
-            description="Assign display aliases and chronological ordering to each captured session value."
+            description="One row per captured Session (ExploreASL Visit), shared across subjects. Assign aliases and chronological order directly."
             emptyTestId="session-order-empty"
             tableTestId="session-order-table"
+            validationField="session"
           />
         </Tabs.Panel>
 
@@ -258,9 +302,10 @@ export default function AliasResolution() {
             aliases={runAliases}
             onAliasesChange={setRunAliases}
             emptyMessage='No runs detected. Assign a "Run" tag in the Path Tokenizer step, or the default "01" will be used automatically.'
-            description="Assign ASL run aliases and chronological ordering to each captured run value."
+            description="Run means ExploreASL Session, not a longitudinal visit. Assign ASL run aliases and chronological order directly."
             emptyTestId="run-order-empty"
             tableTestId="run-order-table"
+            validationField="runAlias"
           />
         </Tabs.Panel>
 
@@ -269,42 +314,19 @@ export default function AliasResolution() {
         </Tabs.Panel>
       </Tabs>
 
+      {Object.entries(draftErrors)
+        .filter(([field]) => field.startsWith("import."))
+        .map(([field, error]) => (
+          <Text key={field} c="red" role="alert" data-testid={`alias-edit-error-${field}`}>
+            {error}
+          </Text>
+        ))}
+
       {!canProceed && modalityAliases.length > 0 && (
         <Text size="sm" c="red" data-testid="alias-modality-required">
           Map at least one modality to ASL4D or T1w before continuing.
         </Text>
       )}
-
-      <Group
-        justify="space-between"
-        pos="sticky"
-        bottom={40}
-        style={{
-          zIndex: 2,
-          paddingTop: "var(--mantine-spacing-md)",
-          paddingBottom: "var(--mantine-spacing-md)",
-          backgroundColor: "var(--mantine-color-body)",
-          boxShadow: "0 -4px 6px -1px rgba(0, 0, 0, 0.06)",
-        }}
-        data-testid="alias-nav"
-      >
-        <Button
-          leftSection={<IconArrowLeft size={16} />}
-          variant="light"
-          onClick={handleBack}
-          data-testid="alias-back-btn"
-        >
-          Back: Tokenize Paths
-        </Button>
-        <Button
-          rightSection={<IconArrowRight size={16} />}
-          onClick={handleNext}
-          disabled={!canProceed}
-          data-testid="alias-next-btn"
-        >
-          Next: Metadata
-        </Button>
-      </Group>
-    </Stack>
+    </ImportStepLayout>
   );
 }

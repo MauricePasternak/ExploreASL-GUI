@@ -1,7 +1,8 @@
 import { Alert, Badge, Group, Select, Stack, Text } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import { useMemo } from "react";
+import { comboboxTestIds } from "./comboboxTestIds";
 
+import { showErrorNotification } from "../../lib/errorNotifications";
 import type { ExecutionProfile } from "../../schemas/executionProfile";
 import { useGlobalStore } from "../../stores/globalStore";
 
@@ -65,13 +66,24 @@ export default function ProfileSelector({
     const profile = getProfileById(nextId);
     if (!profile) return;
 
-    await validateProfile(profile);
+    try {
+      await validateProfile(profile);
+    } catch (error) {
+      showErrorNotification({
+        id: `validate-execution-profile-${profile.id}`,
+        title: "Profile validation failed",
+        message: `Profile "${profile.label}" could not be checked. Try validating it again in Settings.`,
+        error,
+      });
+      return;
+    }
     const validation = useGlobalStore.getState().profileValidationState[nextId];
     if (validation && !validation.valid) {
-      notifications.show({
-        color: "orange",
+      showErrorNotification({
+        id: `validate-execution-profile-${profile.id}`,
         title: "Execution profile is invalid",
-        message: `Profile "${profile.label}" failed validation: ${validation.errors.join("; ")}`,
+        message: `Profile "${profile.label}" needs attention. Review it in Settings.`,
+        details: validation.errors.join("\n\n"),
       });
     }
   }
@@ -86,7 +98,7 @@ export default function ProfileSelector({
         onChange={(nextId) => void handleChange(nextId)}
         disabled={disabled}
         nothingFoundMessage="No profiles found"
-        data-testid="profile-selector"
+        {...comboboxTestIds("profile-selector")}
         data-profile-valid={selectedValid ? "true" : "false"}
         w="100%"
         style={{ maxWidth: 360, minWidth }}
@@ -95,7 +107,7 @@ export default function ProfileSelector({
           if (!profile) return <span>{option.label}</span>;
           const valid = profileValidationState[profile.id]?.valid === true;
           return (
-            <Group gap="xs" wrap="nowrap" data-testid={`profile-selector-option-${profile.id}`}>
+            <Group gap="xs" wrap="nowrap">
               <Text size="sm">{profile.label}</Text>
               <Badge size="xs" variant="light">
                 {profile.type === "matlab" ? "MATLAB" : "Apptainer"}

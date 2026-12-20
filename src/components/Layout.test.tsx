@@ -1,9 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { notifications } from "@mantine/notifications";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MantineProvider } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { TestMantineProvider as MantineProvider } from "../test/render";
+import { showErrorNotification } from "../lib/errorNotifications";
 import { MemoryRouter, Route, Routes } from "react-router";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { activateProjectLease, resetProjectLifecycleForTests } from "../lib/projectLifecycle";
 
 import { DEFAULT_SETTINGS } from "../schemas/globalSettings";
 import { useGlobalStore } from "../stores/globalStore";
@@ -11,12 +15,21 @@ import { useProjectStore } from "../stores/projectStore";
 import { ProjectStorageError } from "../lib/projectPersistence";
 import { useProcessingStore } from "../stores/processingStore";
 import { useImportStore } from "../stores/importStore";
+import { useVisualizationStore } from "../stores/visualizationStore";
 import ProjectPage from "../pages/ProjectPage";
 import Layout from "./Layout";
+import { projectFixture } from "../test/projectFixtures";
+import { projectView } from "../schemas/project";
+
+vi.mock("../lib/errorNotifications", () => ({ showErrorNotification: vi.fn() }));
+
+const snapshot = projectFixture("project-1", "Brain Study", "/tmp/brain-study");
+
+const realCloseProject = useProjectStore.getState().closeProject;
 
 function renderLayout(initialPath = "/") {
   return render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
           <Route element={<Layout onOpenSettings={() => undefined} />}>
@@ -38,6 +51,43 @@ describe("Layout", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
+    resetProjectLifecycleForTests();
+    activateProjectLease("project-1", "/tmp/brain-study");
+    useProjectStore.setState(useProjectStore.getInitialState(), true);
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "save_project" || command === "get_project_snapshot") return snapshot;
+      if (command === "accept_project_edit")
+        return {
+          ...snapshot,
+          acceptedRevision: 1,
+          document: {
+            ...snapshot.document,
+            uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
+          },
+        };
+      if (command === "shutdown_project_runtime")
+        return {
+          success: true,
+          importProcess: { success: true },
+          processingWorkers: { success: true },
+          lockWatcher: { success: true },
+        };
+      if (
+        command === "clear_active_project" ||
+        command === "get_active_import_run" ||
+        command === "get_active_run"
+      )
+        return null;
+      if (
+        command === "read_import_status" ||
+        command === "list_module_logs" ||
+        command === "list_subject_reports" ||
+        command === "list_subjects" ||
+        command === "read_lock_status"
+      )
+        return [];
+      throw new Error(`Unexpected command ${command}`);
+    });
     useGlobalStore.setState({
       loaded: true,
       settings: DEFAULT_SETTINGS,
@@ -46,20 +96,27 @@ describe("Layout", () => {
       project: null,
       isDirty: false,
       loaded: false,
+      closeProject: realCloseProject,
     });
     useProcessingStore.setState({
       processingPhase: "idle",
-      workerPids: [],
+      availableSubjects: [],
     });
     useImportStore.setState({
       importPhase: "idle",
       importRunning: false,
+      sourceAvailability: { status: "unconfigured", savedPath: null, message: null },
+    });
+    useVisualizationStore.setState({
+      externalSourceAvailability: { status: "unconfigured", savedPath: null, message: null },
     });
     vi.mocked(writeTextFile).mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     cleanup();
+    useProjectStore.getState().cancelAutosave();
+    resetProjectLifecycleForTests();
   });
 
   it("renders the global shell without a project navbar", () => {
@@ -71,10 +128,84 @@ describe("Layout", () => {
     expect(screen.queryByRole("link", { name: /import/i })).not.toBeInTheDocument();
   });
 
+  it("keeps the main scroll viewport between the fixed header and footer", () => {
+    renderLayout();
+
+    expect(screen.getByTestId("layout-main")).toHaveStyle({
+      marginTop: "var(--app-shell-header-offset, 0px)",
+      height:
+        "calc(100dvh - var(--app-shell-header-offset, 0px) - var(--app-shell-footer-offset, 0px))",
+      minHeight: "0",
+      overflowY: "auto",
+    });
+  });
+
+  it.each([1, 3])(
+    "counts confirmed BIDS participants immediately and after reopening with %i sessions",
+    (sessions) => {
+      const confirmed = projectFixture("project-1", "Brain Study", "/tmp/brain-study");
+      confirmed.document.projectMeta.dataSource = "bids";
+      confirmed.document.mappingState.subjectRows = Array.from({ length: sessions }, (_, i) => ({
+        id: `sub-20139_${i + 1}`,
+        subject: "20139",
+        session: String(i + 1),
+        groupId: "group-1",
+      }));
+      confirmed.document.uiState.import = {
+        bidsReviewConfirmed: true,
+        mostRecentConfig: null,
+        skippedSubjects: [],
+      };
+      const { unmount } = renderLayout();
+
+      act(() => useProjectStore.getState().acceptSnapshot(confirmed));
+      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Mapped subjects: 1");
+      expect(useProcessingStore.getState().availableSubjects).toEqual([]);
+
+      unmount();
+      useImportStore.getState().resetBidsReview();
+      renderLayout();
+      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Mapped subjects: 1");
+
+      act(() => {
+        useProcessingStore.getState().setAvailableSubjects([
+          {
+            subjectSession: "sub-previous_1",
+            subject: "sub-previous",
+            session: "1",
+            hasStructural: true,
+            hasASL: true,
+            aslRuns: [],
+          },
+        ]);
+        const next = projectFixture("next-project", "Empty BIDS", "/tmp/empty");
+        next.document.projectMeta.dataSource = "bids";
+        useProjectStore.setState({
+          project: projectView(next),
+        });
+      });
+      expect(screen.getByTestId("layout-footer")).toHaveTextContent("Mapped subjects: 0");
+    },
+  );
+
+  it("retains distinct processing-subject counts for DICOM projects", () => {
+    useProjectStore.setState({ project: projectView(snapshot) });
+    useProcessingStore.getState().setAvailableSubjects(
+      ["sub-01_1", "sub-01_2", "sub-02_1"].map((subjectSession) => {
+        const [subject, session] = subjectSession.split("_");
+        return { subjectSession, subject, session, hasStructural: true, hasASL: true, aslRuns: [] };
+      }),
+    );
+
+    renderLayout();
+
+    expect(screen.getByTestId("layout-footer")).toHaveTextContent("Available subjects: 2");
+  });
+
   it("shows project name and phase navigation when a project is loaded", () => {
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -84,7 +215,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
@@ -113,9 +244,85 @@ describe("Layout", () => {
     );
   });
 
+  it("summarizes unavailable sources and flushes unaffected phase navigation without reverting it", async () => {
+    useProjectStore.setState({
+      project: {
+        ...projectView(snapshot),
+        projectMeta: {
+          id: "project-1",
+          name: "Brain Study",
+          rootPath: "/tmp/brain-study",
+          createdAt: "2026-05-03T00:00:00.000Z",
+          lastOpened: "2026-05-03T00:00:00.000Z",
+          currentPhase: "parameters",
+          dataSource: "dicom" as const,
+        },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
+        mappingState: { sourceDataPath: "/missing/dicom" },
+        dataPar: {},
+      },
+      isDirty: false,
+      loaded: true,
+    });
+    useImportStore.setState({
+      sourceAvailability: {
+        status: "missing",
+        savedPath: "/missing/dicom",
+        message: "Source missing.",
+      },
+    });
+
+    renderLayout("/project/project-1/parameters");
+
+    expect(screen.getByTestId("layout-missing-source-summary")).toBeInTheDocument();
+    expect(screen.getByTestId("layout-nav-parameters")).not.toHaveAttribute(
+      "data-disabled",
+      "true",
+    );
+    let finishSave!: () => void;
+    const edits = [
+      { ...snapshot, acceptedRevision: 1 },
+      {
+        ...snapshot,
+        acceptedRevision: 2,
+        document: {
+          ...snapshot.document,
+          projectMeta: { ...snapshot.document.projectMeta, currentPhase: "parameters" as const },
+        },
+      },
+    ];
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "accept_project_edit") {
+        const reply = edits.shift();
+        if (!reply) throw new Error("Unexpected third phase edit");
+        return reply;
+      }
+      if (command === "save_project") {
+        await new Promise<void>((resolve) => {
+          finishSave = resolve;
+        });
+        return { ...snapshot, acceptedRevision: 1, persistedRevision: 1 };
+      }
+      if (command === "read_import_status") return [];
+      throw new Error(`Unexpected command ${command}`);
+    });
+    fireEvent.click(screen.getByTestId("layout-nav-import"));
+    await waitFor(() => expect(finishSave).toBeTypeOf("function"));
+    expect(screen.getByTestId("data-par-editor")).toBeInTheDocument();
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === "accept_project_edit"),
+    ).toEqual([
+      ["accept_project_edit", { generation: 1, edit: { kind: "phase", phase: "import" } }],
+    ]);
+    await act(async () => {
+      finishSave();
+    });
+    await waitFor(() => expect(screen.queryByTestId("data-par-editor")).not.toBeInTheDocument());
+  });
+
   it("returns to the landing page immediately when leaving a clean project", async () => {
     const projectJson = {
-      version: "0.1.0" as const,
+      ...projectView(snapshot),
       projectMeta: {
         id: "project-1",
         name: "Brain Study",
@@ -125,7 +332,7 @@ describe("Layout", () => {
         currentPhase: "import" as const,
         dataSource: "dicom" as const,
       },
-      uiState: { navbarCollapsed: false },
+      uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
       mappingState: {},
       dataPar: {},
     };
@@ -134,7 +341,7 @@ describe("Layout", () => {
       loaded: true,
       settings: {
         ...DEFAULT_SETTINGS,
-        recentProjects: ["/tmp/brain-study/project.easl"],
+        recentProjects: [{ path: "/tmp/brain-study/project.easl", projectId: "project-1" }],
       },
     });
     vi.mocked(readTextFile).mockResolvedValue(JSON.stringify(projectJson));
@@ -161,9 +368,9 @@ describe("Layout", () => {
     });
   });
 
-  it("asks whether to save before leaving a dirty project", async () => {
+  it("closes a dirty project without an ordinary discard dialog", async () => {
     const saveProject = vi.fn().mockResolvedValue(undefined);
-    const closeProject = vi.fn(() => {
+    const closeProject = vi.fn(async () => {
       useProjectStore.setState({
         project: null,
         isDirty: false,
@@ -173,7 +380,7 @@ describe("Layout", () => {
 
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -183,7 +390,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
@@ -198,78 +405,23 @@ describe("Layout", () => {
     fireEvent.click(getLastButton(/return to home/i));
 
     await waitFor(() => {
-      expect(screen.getAllByRole("button", { name: /save and leave/i }).length).toBeGreaterThan(0);
-    });
-
-    fireEvent.click(getLastButton(/save and leave/i));
-
-    await waitFor(() => {
-      expect(saveProject).toHaveBeenCalled();
       expect(closeProject).toHaveBeenCalled();
       expect(screen.getAllByText("Landing content").length).toBeGreaterThan(0);
     });
-  });
-
-  it("can leave a dirty project without saving", async () => {
-    const saveProject = vi.fn().mockResolvedValue(undefined);
-    const closeProject = vi.fn(() => {
-      useProjectStore.setState({
-        project: null,
-        isDirty: false,
-        loaded: false,
-      });
-    });
-
-    useProjectStore.setState({
-      project: {
-        version: "0.1.0" as const,
-        projectMeta: {
-          id: "project-1",
-          name: "Brain Study",
-          rootPath: "/tmp/brain-study",
-          createdAt: "2026-05-03T00:00:00.000Z",
-          lastOpened: "2026-05-03T00:00:00.000Z",
-          currentPhase: "import",
-          dataSource: "dicom" as const,
-        },
-        uiState: { navbarCollapsed: false },
-        mappingState: {},
-        dataPar: {},
-      },
-      isDirty: true,
-      loaded: true,
-      saveProject,
-      closeProject,
-    });
-
-    renderLayout("/project/project-1/import");
-
-    fireEvent.click(getLastButton(/return to home/i));
-
-    await waitFor(() => {
-      expect(
-        screen.getAllByRole("button", { name: /leave without saving/i }).length,
-      ).toBeGreaterThan(0);
-    });
-
-    fireEvent.click(getLastButton(/leave without saving/i));
-
-    await waitFor(() => {
-      expect(saveProject).not.toHaveBeenCalled();
-      expect(closeProject).toHaveBeenCalled();
-      expect(screen.getAllByText("Landing content").length).toBeGreaterThan(0);
-    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows an error and stays in the project when save-and-leave fails", async () => {
     const saveProject = vi
       .fn()
       .mockRejectedValue(new ProjectStorageError("insufficient_space", "temporary write failed"));
-    const closeProject = vi.fn();
+    const closeProject = vi
+      .fn()
+      .mockRejectedValue(new ProjectStorageError("insufficient_space", "Free space and retry"));
 
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -279,7 +431,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
@@ -294,19 +446,13 @@ describe("Layout", () => {
     fireEvent.click(getLastButton(/return to home/i));
 
     await waitFor(() => {
-      expect(screen.getAllByRole("button", { name: /save and leave/i }).length).toBeGreaterThan(0);
-    });
-
-    fireEvent.click(getLastButton(/save and leave/i));
-
-    await waitFor(() => {
-      expect(saveProject).toHaveBeenCalled();
-      expect(closeProject).not.toHaveBeenCalled();
-      expect(notifications.show).toHaveBeenCalledWith(
+      expect(closeProject).toHaveBeenCalled();
+      expect(showErrorNotification).toHaveBeenCalledWith(
         expect.objectContaining({
-          color: "red",
-          title: expect.stringMatching(/failed to save project/i),
-          message: expect.stringMatching(/free space/i),
+          id: "project-close:project-1",
+          title: "Could not leave project",
+          details: expect.stringMatching(/free space/i),
+          error: expect.objectContaining({ category: "insufficient_space" }),
         }),
       );
       expect(screen.getAllByTestId("layout-nav-import").length).toBeGreaterThan(0);
@@ -316,7 +462,7 @@ describe("Layout", () => {
   it("defaults to collapsed navbar for new projects", () => {
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -326,7 +472,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: {},
+        uiState: snapshot.document.uiState,
         mappingState: {},
         dataPar: {},
       },
@@ -344,7 +490,7 @@ describe("Layout", () => {
   it("expands navbar when toggle is clicked", async () => {
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -354,7 +500,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: true },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: true },
         mappingState: {},
         dataPar: {},
       },
@@ -379,9 +525,17 @@ describe("Layout", () => {
   });
 
   it("collapses navbar when toggle is clicked while expanded", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      ...snapshot,
+      acceptedRevision: 1,
+      document: {
+        ...snapshot.document,
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: true },
+      },
+    });
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -391,7 +545,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
@@ -414,7 +568,7 @@ describe("Layout", () => {
   it("persists navbar collapsed state to uiState", async () => {
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -424,7 +578,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: true },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: true },
         mappingState: {},
         dataPar: {},
       },
@@ -445,7 +599,8 @@ describe("Layout", () => {
   it("renders Manifest nav button when population is completed", () => {
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
+        allowedPhases: ["import", "parameters", "processing", "visualization", "manifest"],
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -455,7 +610,11 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false, processing: { population: { completed: true } } },
+        uiState: {
+          ...snapshot.document.uiState,
+          navbarCollapsed: false,
+          processing: { population: { completed: true } },
+        },
         mappingState: {},
         dataPar: {},
       },
@@ -473,7 +632,8 @@ describe("Layout", () => {
   it("renders ManifestPage on manifest route", () => {
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
+        allowedPhases: ["import", "parameters", "processing", "visualization", "manifest"],
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -483,7 +643,11 @@ describe("Layout", () => {
           currentPhase: "manifest",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false, processing: { population: { completed: true } } },
+        uiState: {
+          ...snapshot.document.uiState,
+          navbarCollapsed: false,
+          processing: { population: { completed: true } },
+        },
         mappingState: {},
         dataPar: {},
       },
@@ -499,7 +663,8 @@ describe("Layout", () => {
   it("disables visualization and manifest NavLinks when processing is active (running or preparing)", () => {
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
+        allowedPhases: ["import", "parameters", "processing", "visualization", "manifest"],
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -509,7 +674,11 @@ describe("Layout", () => {
           currentPhase: "processing",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false, processing: { population: { completed: true } } },
+        uiState: {
+          ...snapshot.document.uiState,
+          navbarCollapsed: false,
+          processing: { population: { completed: true } },
+        },
         mappingState: {},
         dataPar: {},
       },
@@ -552,10 +721,45 @@ describe("Layout", () => {
     expect(screen.getByTestId("layout-nav-manifest")).not.toHaveAttribute("data-disabled", "true");
   });
 
-  it("does not intercept close request when project is clean", async () => {
+  it("closes the landing window in response to one native request", async () => {
+    renderLayout();
+    await waitFor(() => expect((window as any).__mockNativeCloseRequestedListener).toBeDefined());
+
+    await (window as any).__mockNativeCloseRequestedListener({ payload: 1 });
+
+    expect(getCurrentWindow().listen).toHaveBeenCalledWith(
+      "app-close-requested",
+      expect.any(Function),
+    );
+    expect(getCurrentWindow().destroy).toHaveBeenCalledOnce();
+  });
+
+  it("removes a close listener whose setup completes after unmount", async () => {
+    const stop = vi.fn();
+    let finishSetup!: (unlisten: () => void) => void;
+    vi.mocked(getCurrentWindow().listen).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishSetup = resolve;
+      }),
+    );
+    const { unmount } = renderLayout();
+    unmount();
+    finishSetup(stop);
+
+    await waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  });
+
+  it("waits for shutdown before closing a clean project", async () => {
+    let releaseShutdown!: () => void;
+    const closeProject = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseShutdown = resolve;
+        }),
+    );
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -565,32 +769,40 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
       isDirty: false,
       loaded: true,
+      closeProject,
     });
 
     renderLayout("/project/project-1/import");
 
     await waitFor(() => {
-      expect((window as any).__mockCloseRequestedListener).toBeDefined();
+      expect((window as any).__mockNativeCloseRequestedListener).toBeDefined();
     });
 
-    const preventDefault = vi.fn();
-    await (window as any).__mockCloseRequestedListener({ preventDefault });
+    const closeRequest = (window as any).__mockNativeCloseRequestedListener({ payload: 1 });
 
-    expect(preventDefault).not.toHaveBeenCalled();
     expect(screen.queryByText(/Save your changes/i)).not.toBeInTheDocument();
+    expect(closeProject).toHaveBeenCalled();
+    expect(getCurrentWindow().destroy).not.toHaveBeenCalled();
+    expect(getCurrentWindow().emitTo).not.toHaveBeenCalled();
+    await (window as any).__mockNativeCloseRequestedListener({ payload: 1 });
+    expect(closeProject).toHaveBeenCalledTimes(1);
+
+    releaseShutdown();
+    await closeRequest;
+    expect(getCurrentWindow().destroy).toHaveBeenCalled();
   });
 
-  it("intercepts close request and prompts when project is dirty, can save and exit", async () => {
-    const saveProject = vi.fn().mockResolvedValue(undefined);
+  it("keeps the project visible when Return to Home shutdown fails", async () => {
+    const closeProject = vi.fn().mockRejectedValue(new Error("cannot stop watcher"));
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -600,7 +812,89 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
+        mappingState: {},
+        dataPar: {},
+      },
+      isDirty: false,
+      loaded: true,
+      closeProject,
+    });
+
+    renderLayout("/project/project-1/import");
+    fireEvent.click(getLastButton(/return to home/i));
+
+    await waitFor(() => {
+      expect(showErrorNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "project-close:project-1",
+          title: "Could not leave project",
+          message: "The project could not be safely saved or closed.",
+          details: expect.stringContaining("Keep the project open"),
+          error: expect.objectContaining({ message: "cannot stop watcher" }),
+        }),
+      );
+    });
+    expect(useProjectStore.getState().project?.projectMeta.id).toBe("project-1");
+    expect(screen.queryByText("Landing content")).not.toBeInTheDocument();
+  });
+
+  it("blocks ordinary app close when runtime shutdown fails", async () => {
+    const closeProject = vi.fn().mockRejectedValue(new Error("cannot stop worker"));
+    useProjectStore.setState({
+      project: {
+        ...projectView(snapshot),
+        projectMeta: {
+          id: "project-1",
+          name: "Brain Study",
+          rootPath: "/tmp/brain-study",
+          createdAt: "2026-05-03T00:00:00.000Z",
+          lastOpened: "2026-05-03T00:00:00.000Z",
+          currentPhase: "import",
+          dataSource: "dicom" as const,
+        },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
+        mappingState: {},
+        dataPar: {},
+      },
+      isDirty: false,
+      loaded: true,
+      closeProject,
+    });
+    renderLayout("/project/project-1/import");
+    await waitFor(() => expect((window as any).__mockNativeCloseRequestedListener).toBeDefined());
+
+    await (window as any).__mockNativeCloseRequestedListener({ payload: 17 });
+
+    expect(getCurrentWindow().emitTo).toHaveBeenCalledWith("main", "app-close-handled", 17);
+    expect(getCurrentWindow().destroy).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().project?.projectMeta.id).toBe("project-1");
+    expect(showErrorNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "project-close:project-1",
+        title: "Could not close project",
+        message: "The project could not be safely saved or closed.",
+        details: expect.stringContaining("Keep the project open"),
+        error: expect.objectContaining({ message: "cannot stop worker" }),
+      }),
+    );
+  });
+
+  it("flushes a dirty project on ordinary close without a discard dialog", async () => {
+    const saveProject = vi.fn().mockResolvedValue(undefined);
+    useProjectStore.setState({
+      project: {
+        ...projectView(snapshot),
+        projectMeta: {
+          id: "project-1",
+          name: "Brain Study",
+          rootPath: "/tmp/brain-study",
+          createdAt: "2026-05-03T00:00:00.000Z",
+          lastOpened: "2026-05-03T00:00:00.000Z",
+          currentPhase: "import",
+          dataSource: "dicom" as const,
+        },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
@@ -612,25 +906,13 @@ describe("Layout", () => {
     renderLayout("/project/project-1/import");
 
     await waitFor(() => {
-      expect((window as any).__mockCloseRequestedListener).toBeDefined();
+      expect((window as any).__mockNativeCloseRequestedListener).toBeDefined();
     });
 
-    const preventDefault = vi.fn();
-    await (window as any).__mockCloseRequestedListener({ preventDefault });
+    await (window as any).__mockNativeCloseRequestedListener({ payload: 1 });
 
-    expect(preventDefault).toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.getByText("Exit application")).toBeInTheDocument();
-      expect(
-        screen.getByText("Save your changes before exiting the application?"),
-      ).toBeInTheDocument();
-    });
-
-    const saveAndExitBtn = screen.getByRole("button", { name: /save and exit/i });
-    fireEvent.click(saveAndExitBtn);
-
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const appWindow = getCurrentWindow();
 
     await waitFor(() => {
@@ -639,61 +921,12 @@ describe("Layout", () => {
     });
   });
 
-  it("intercepts close request and prompts when project is dirty, can exit without saving", async () => {
-    const saveProject = vi.fn().mockResolvedValue(undefined);
-    useProjectStore.setState({
-      project: {
-        version: "0.1.0" as const,
-        projectMeta: {
-          id: "project-1",
-          name: "Brain Study",
-          rootPath: "/tmp/brain-study",
-          createdAt: "2026-05-03T00:00:00.000Z",
-          lastOpened: "2026-05-03T00:00:00.000Z",
-          currentPhase: "import",
-          dataSource: "dicom" as const,
-        },
-        uiState: { navbarCollapsed: false },
-        mappingState: {},
-        dataPar: {},
-      },
-      isDirty: true,
-      loaded: true,
-      saveProject,
-    });
-
-    renderLayout("/project/project-1/import");
-
-    await waitFor(() => {
-      expect((window as any).__mockCloseRequestedListener).toBeDefined();
-    });
-
-    const preventDefault = vi.fn();
-    await (window as any).__mockCloseRequestedListener({ preventDefault });
-
-    expect(preventDefault).toHaveBeenCalled();
-
-    await waitFor(() => {
-      expect(screen.getByText("Exit application")).toBeInTheDocument();
-    });
-
-    const exitWithoutSavingBtn = screen.getByRole("button", { name: /exit without saving/i });
-    fireEvent.click(exitWithoutSavingBtn);
-
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
-    const appWindow = getCurrentWindow();
-
-    await waitFor(() => {
-      expect(saveProject).not.toHaveBeenCalled();
-      expect(appWindow.destroy).toHaveBeenCalled();
-    });
-  });
-
   it("prompts for abort when close request is sent and processing is running", async () => {
-    const killProcessing = vi.fn().mockResolvedValue(undefined);
+    const closeProject = vi.fn().mockResolvedValue(undefined);
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
+        allowedPhases: ["import", "parameters", "processing"],
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -703,28 +936,28 @@ describe("Layout", () => {
           currentPhase: "processing",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
       isDirty: false,
       loaded: true,
+      closeProject,
     });
-    useProcessingStore.setState({
-      processingPhase: "running",
-      killProcessing,
-    });
-
     renderLayout("/project/project-1/processing");
 
     await waitFor(() => {
-      expect((window as any).__mockCloseRequestedListener).toBeDefined();
+      expect((window as any).__mockNativeCloseRequestedListener).toBeDefined();
+    });
+    useProcessingStore.setState({
+      processingPhase: "running",
+      activeRunId: "processing-run-1",
     });
 
-    const preventDefault = vi.fn();
-    await (window as any).__mockCloseRequestedListener({ preventDefault });
+    await (window as any).__mockNativeCloseRequestedListener({ payload: 23 });
 
-    expect(preventDefault).toHaveBeenCalled();
+    expect(getCurrentWindow().emitTo).toHaveBeenCalledWith("main", "app-close-handled", 23);
+    expect(getCurrentWindow().destroy).not.toHaveBeenCalled();
 
     await waitFor(() => {
       expect(screen.getAllByText("Abort and exit").length).toBeGreaterThan(0);
@@ -738,20 +971,19 @@ describe("Layout", () => {
     const abortBtn = screen.getByRole("button", { name: /abort and exit/i });
     fireEvent.click(abortBtn);
 
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const appWindow = getCurrentWindow();
 
     await waitFor(() => {
-      expect(killProcessing).toHaveBeenCalled();
+      expect(closeProject).toHaveBeenCalled();
       expect(appWindow.destroy).toHaveBeenCalled();
     });
   });
 
   it("prompts for abort when close request is sent and import is running", async () => {
-    const invokeMock = vi.mocked((await import("@tauri-apps/api/core")).invoke);
+    const closeProject = vi.fn().mockResolvedValue(undefined);
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -761,12 +993,13 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
       isDirty: false,
       loaded: true,
+      closeProject,
     });
     useImportStore.setState({
       importPhase: "running",
@@ -775,13 +1008,13 @@ describe("Layout", () => {
     renderLayout("/project/project-1/import");
 
     await waitFor(() => {
-      expect((window as any).__mockCloseRequestedListener).toBeDefined();
+      expect((window as any).__mockNativeCloseRequestedListener).toBeDefined();
     });
 
-    const preventDefault = vi.fn();
-    await (window as any).__mockCloseRequestedListener({ preventDefault });
+    await (window as any).__mockNativeCloseRequestedListener({ payload: 29 });
 
-    expect(preventDefault).toHaveBeenCalled();
+    expect(getCurrentWindow().emitTo).toHaveBeenCalledWith("main", "app-close-handled", 29);
+    expect(getCurrentWindow().destroy).not.toHaveBeenCalled();
 
     await waitFor(() => {
       expect(screen.getAllByText("Abort and exit").length).toBeGreaterThan(0);
@@ -790,20 +1023,19 @@ describe("Layout", () => {
     const abortBtn = screen.getByRole("button", { name: /abort and exit/i });
     fireEvent.click(abortBtn);
 
-    const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const appWindow = getCurrentWindow();
 
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("stop_active_import");
+      expect(closeProject).toHaveBeenCalled();
       expect(appWindow.destroy).toHaveBeenCalled();
     });
   });
 
-  it("shows clean/fresh status icon and disables manual save when project is not dirty", async () => {
+  it("allows Save even when accepted project cache is clean", async () => {
     const saveProject = vi.fn().mockResolvedValue(undefined);
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -813,7 +1045,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
@@ -827,17 +1059,17 @@ describe("Layout", () => {
     const saveBtn = screen.getByTestId("layout-save-status-btn");
     expect(saveBtn).toBeInTheDocument();
     expect(saveBtn).toHaveAttribute("aria-label", "Project changes in sync");
-    expect(saveBtn).toBeDisabled();
+    expect(saveBtn).not.toBeDisabled();
 
     fireEvent.click(saveBtn);
-    expect(saveProject).not.toHaveBeenCalled();
+    expect(saveProject).toHaveBeenCalled();
   });
 
   it("shows dirty/staleness status icon and triggers save immediately on click", async () => {
     const saveProject = vi.fn().mockResolvedValue(undefined);
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -847,7 +1079,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },
@@ -868,13 +1100,17 @@ describe("Layout", () => {
     await waitFor(() => {
       expect(saveProject).toHaveBeenCalledTimes(1);
     });
+    // The save completed but the project is still dirty, e.g. a later edit was rejected.
+    expect(notifications.show).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Project Saved" }),
+    );
   });
 
   it("saves the project when Ctrl+S keyboard shortcut is pressed", async () => {
     const saveProject = vi.fn().mockResolvedValue(undefined);
     useProjectStore.setState({
       project: {
-        version: "0.1.0" as const,
+        ...projectView(snapshot),
         projectMeta: {
           id: "project-1",
           name: "Brain Study",
@@ -884,7 +1120,7 @@ describe("Layout", () => {
           currentPhase: "import",
           dataSource: "dicom" as const,
         },
-        uiState: { navbarCollapsed: false },
+        uiState: { ...snapshot.document.uiState, navbarCollapsed: false },
         mappingState: {},
         dataPar: {},
       },

@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "rootDir": "..",
     "module": "ESNext",
     "moduleResolution": "bundler",
     "esModuleInterop": true,
@@ -9,5 +10,5 @@
     "types": ["node", "@wdio/globals/types", "@wdio/mocha-framework"],
     "outDir": "dist"
   },
-  "include": ["test/**/*.ts", "wdio.conf.ts", "wdio.config.helpers.ts"]
+  "include": ["test/**/*.ts", "wdio*.ts", "run-full-analysis.ts"]
 }

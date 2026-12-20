@@ -1,42 +1,26 @@
+import type { NVImage } from "@niivue/niivue";
 import { create } from "zustand";
+import type {
+  DataInspection_Serialize as DataInspection,
+  StatsFileInfo,
+  VisualizationConfig_Serialize as VisualizationConfig,
+  QcbfSource,
+  ExternalSource_Serialize as ExternalSource,
+  JoinConfig_Serialize as JoinConfig,
+  Identifiers,
+  AxisAssignment_Serialize as AxisAssignment,
+  DomainFilters_Serialize as DomainFilters,
+} from "../generated/bindings";
+export type { DataInspection_Serialize as DataInspection } from "../generated/bindings";
+import type { ProjectFile } from "../schemas/project";
+import { useProjectStore } from "./projectStore";
+import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
+import { filterChartPoints } from "../lib/tsvUtils";
 
-// Types from the schema
-interface QcbfSource {
-  relativePath: string;
-  fileHash: string;
-}
+export type { ExternalSource, JoinConfig };
 
-interface ExternalSource {
-  absolutePath: string;
-  fileHash: string;
-  sheetName: string | null;
-}
-
-interface JoinConfig {
-  externalSource: ExternalSource;
-  keys: Array<{ left: string; right: string }>;
-  dropRightOn: boolean;
-  naTokens: string[];
-  delimiter: string;
-}
-
-interface Identifiers {
-  subject: string;
-  session: string;
-  run: string;
-}
-
-interface AxisAssignment {
-  x: string | null;
-  y: string | null;
-  colorBy: string | null;
-}
-
-interface DomainFilters {
-  xMin: number | null;
-  xMax: number | null;
-  yMin: number | null;
-  yMax: number | null;
+export function externalSourcePath(source: ExternalSource): string {
+  return source.relativePath ?? source.absolutePath ?? "";
 }
 
 export type StepperStage = "selectData" | "columnTypes" | "levelOrdering" | "visualize";
@@ -50,99 +34,61 @@ export interface ChartPoint {
   y: number;
   id: string;
   colorBy?: string;
+  connectionValue?: string;
   participantId: string;
   subject: string;
   session: string;
   run: string;
+  meanMotion?: number;
 }
 
-interface ViewerState {
-  status: "idle" | "loading" | "loaded" | "error";
-  errorMessage?: string;
-}
+export type ScanIdentity = Pick<ChartPoint, "id" | "participantId" | "subject" | "session" | "run">;
+export type CompanionMode = "off" | "structural" | "pinned";
 
-// Persisted fields (synced to uiState.dataVis)
-interface PersistedState {
-  qcbfSource: QcbfSource | null;
-  joinConfig: JoinConfig | null;
-  columnTypes: Record<string, string>;
-  identifiers: Identifiers | null;
-  levelOrderings: Record<string, string[]>;
-  axisAssignment: AxisAssignment;
-  domainFilters: DomainFilters;
-  stage: StepperStage;
-  splitRatio: number;
-  filtersExpanded: boolean;
-
-  // Nivo Chart settings
-  pointSize: number;
-  swarmSpacing: number;
-  chartOpacity: number;
-  showGridX: boolean;
-  showGridY: boolean;
-
-  // NiiVue Options
-  nvRadiological: boolean;
-  nvColorbar: boolean;
-  nvCrosshair: boolean;
-  nvCornerOrientation: boolean;
-  nvColormap: string;
-  nvSliceType: NvSliceType;
-  nvBackColor: NvBackColor;
-
-  // Axis tick options
-  xTickSize: number;
-  xTickPadding: number;
-  xTickRotation: number;
-  xLegendOverride: string | null;
-  xLegendOffset: number;
-
-  yTickSize: number;
-  yTickPadding: number;
-  yTickRotation: number;
-  yLegendOverride: string | null;
-  yLegendOffset: number;
-}
-
-export interface DataInspection {
-  columns: Array<{
-    name: string;
-    originalName: string;
-    source: "qcbf" | "external";
-    units: string;
-    inferredType: string;
-    levels: string[];
-    isIdentifier: boolean;
-  }>;
-  rowCount: number;
-  qcbfRowCount: number;
-  qcbfHash: string;
-  externalHash: string | null;
-}
+const INITIAL_COMPARISON = {
+  pinnedScan: null as ScanIdentity | null,
+  companionMode: "off" as CompanionMode,
+  linkNavigation: true,
+  shareCbfWindow: false,
+};
 
 // Ephemeral fields (not persisted)
 interface EphemeralState {
-  availableFiles: Array<{ fileName: string; relativePath: string; size: number; modified: string }>;
+  availableFiles: StatsFileInfo[];
   inspection: DataInspection | null;
   chartData: ChartPoint[];
   selectedPointId: string | null;
-  viewerState: ViewerState;
-  viewerError: string | null;
-  webglAvailable: boolean;
+  selectedVolume: {
+    key: string;
+    image: NVImage;
+    calibration: [NVImage["cal_min"], NVImage["cal_max"]];
+  } | null;
+  pinnedScan: ScanIdentity | null;
+  companionMode: CompanionMode;
+  linkNavigation: boolean;
+  shareCbfWindow: boolean;
   exclusionCount: { plotted: number; excluded: number };
   _lastExtMtime: string | null;
+  externalSourceAvailability: ExternalSourceAvailability;
 }
+
+export type ExternalSourceAvailability =
+  | { status: "unconfigured" | "available"; savedPath: string | null; message: null }
+  | { status: "missing" | "unreadable" | "changed"; savedPath: string; message: string };
 
 interface VisualizationActions {
   // Persisted actions
   setQcbfSource: (source: QcbfSource | null) => void;
-  setJoinConfig: (config: JoinConfig | null) => void;
+  setJoinConfig: (
+    config: JoinConfig | null | ((current: JoinConfig | null) => JoinConfig | null),
+  ) => void;
   setColumnType: (column: string, type: string) => void;
   setColumnTypes: (types: Record<string, string>) => void;
   setIdentifiers: (ids: Identifiers) => void;
   setLevelOrdering: (column: string, levels: string[]) => void;
   setLevelOrderings: (orderings: Record<string, string[]>) => void;
   setAxisAssignment: (axis: Partial<AxisAssignment>) => void;
+  setConnectBy: (column: string | null) => void;
   setDomainFilters: (filters: Partial<DomainFilters>) => void;
   setStage: (stage: StepperStage) => void;
   setSplitRatio: (ratio: number) => void;
@@ -155,6 +101,9 @@ interface VisualizationActions {
   setChartOpacity: (opacity: number) => void;
   setShowGridX: (show: boolean) => void;
   setShowGridY: (show: boolean) => void;
+  setShowRightAxis: (show: boolean) => void;
+  setShowSelectedPointIndicator: (show: boolean) => void;
+  setShowPinnedPointIndicator: (show: boolean) => void;
   setNvRadiological: (val: boolean) => void;
   setNvColorbar: (val: boolean) => void;
   setNvCrosshair: (val: boolean) => void;
@@ -180,17 +129,23 @@ interface VisualizationActions {
   setInspection: (inspection: EphemeralState["inspection"]) => void;
   setChartData: (data: ChartPoint[]) => void;
   selectPoint: (id: string | null) => void;
-  setViewerState: (state: ViewerState) => void;
-  setViewerError: (error: string | null) => void;
-  setWebglAvailable: (available: boolean) => void;
+  pinScan: (scan: ScanIdentity) => void;
+  unpinScan: () => void;
+  setCompanionMode: (mode: CompanionMode) => void;
+  setLinkNavigation: (linked: boolean) => void;
+  setShareCbfWindow: (shared: boolean) => void;
+  resetComparison: () => void;
   setExclusionCount: (count: { plotted: number; excluded: number }) => void;
   _setLastExtMtime: (mtime: string | null) => void;
+  setExternalSourceAvailability: (availability: ExternalSourceAvailability) => void;
+  relinkMatchingExternalSource: (source: ExternalSource) => void;
+  relinkChangedExternalSource: (source: ExternalSource) => void;
   reset: () => void;
 }
 
-type VisualizationState = PersistedState & EphemeralState & VisualizationActions;
+type VisualizationState = EphemeralState & VisualizationActions;
 
-const INITIAL_PERSISTED: PersistedState = {
+const INITIAL_PERSISTED: Required<Omit<VisualizationConfig, "connectBy">> = {
   qcbfSource: null,
   joinConfig: null,
   columnTypes: {},
@@ -207,6 +162,9 @@ const INITIAL_PERSISTED: PersistedState = {
   chartOpacity: 0.8,
   showGridX: true,
   showGridY: true,
+  showRightAxis: false,
+  showSelectedPointIndicator: true,
+  showPinnedPointIndicator: true,
 
   nvRadiological: false,
   nvColorbar: true,
@@ -220,7 +178,7 @@ const INITIAL_PERSISTED: PersistedState = {
   xTickPadding: 5,
   xTickRotation: -20,
   xLegendOverride: null,
-  xLegendOffset: 36,
+  xLegendOffset: 48,
 
   yTickSize: 5,
   yTickPadding: 5,
@@ -229,88 +187,247 @@ const INITIAL_PERSISTED: PersistedState = {
   yLegendOffset: -40,
 };
 
+const INITIAL_SELECTION = { selectedPointId: null, selectedVolume: null };
+
 const INITIAL_EPHEMERAL: EphemeralState = {
   availableFiles: [],
   inspection: null,
   chartData: [],
-  selectedPointId: null,
-  viewerState: { status: "idle" },
-  viewerError: null,
-  webglAvailable: false,
+  ...INITIAL_SELECTION,
+  ...INITIAL_COMPARISON,
   exclusionCount: { plotted: 0, excluded: 0 },
   _lastExtMtime: null,
+  externalSourceAvailability: { status: "unconfigured", savedPath: null, message: null },
 };
 
-export const useVisualizationStore = create<VisualizationState>((set) => ({
-  ...INITIAL_PERSISTED,
+function createInitialVisualizationState() {
+  return {
+    ...INITIAL_EPHEMERAL,
+    availableFiles: [],
+    chartData: [],
+    exclusionCount: { plotted: 0, excluded: 0 },
+  };
+}
+
+/** Presentation defaults only; no editable persisted slice. */
+export function visualizationSettings(project: ProjectFile | null) {
+  return { connectBy: null, ...INITIAL_PERSISTED, ...project?.uiState.dataVis };
+}
+export const acceptedVisualizationSettings = () =>
+  visualizationSettings(useProjectStore.getState().project);
+
+export function pointSelectionContext(project: ProjectFile | null) {
+  const {
+    axisAssignment: { x, y, colorBy },
+    qcbfSource,
+    domainFilters,
+  } = visualizationSettings(project);
+  const { chartData, selectedPointId } = useVisualizationStore.getState();
+  // A scan can have multiple measurements. Keep it while any matching row is visible.
+  const visible = chartData.some(
+    (point) => point.id === selectedPointId && filterChartPoints([point], domainFilters).length > 0,
+  );
+  return JSON.stringify([x, y, colorBy, qcbfSource?.relativePath, qcbfSource?.fileHash, visible]);
+}
+
+const EMPTY_CONFIG: VisualizationConfig = {
+  qcbfSource: null,
+  joinConfig: null,
+  identifiers: null,
+  xLegendOverride: null,
+  yLegendOverride: null,
+};
+function editVisualization(
+  update:
+    | Partial<VisualizationConfig>
+    | ((settings: ReturnType<typeof visualizationSettings>) => Partial<VisualizationConfig>),
+) {
+  void useProjectStore
+    .getState()
+    .submitEdit((project) => ({
+      kind: "visualization",
+      config: {
+        ...(project.uiState.dataVis ?? EMPTY_CONFIG),
+        ...(typeof update === "function" ? update(visualizationSettings(project)) : update),
+      },
+    }))
+    .catch(() => undefined);
+}
+
+export const useVisualizationStore = create<VisualizationState>((set, get) => ({
   ...INITIAL_EPHEMERAL,
 
   // Persisted actions
-  setQcbfSource: (source) => set({ qcbfSource: source }),
-  setJoinConfig: (config) => set({ joinConfig: config }),
+  setQcbfSource: (source) => {
+    const previous = acceptedVisualizationSettings().qcbfSource;
+    if (previous?.relativePath !== source?.relativePath || previous?.fileHash !== source?.fileHash)
+      set({ ...INITIAL_COMPARISON, ...INITIAL_SELECTION, chartData: [] });
+    editVisualization({ qcbfSource: source });
+  },
+  setJoinConfig: (config) => {
+    set({ ...INITIAL_COMPARISON, selectedVolume: null });
+    editVisualization((state) => ({
+      joinConfig: typeof config === "function" ? config(state.joinConfig) : config,
+    }));
+  },
   setColumnType: (column, type) =>
-    set((state) => ({
+    editVisualization((state) => ({
       columnTypes: { ...state.columnTypes, [column]: type },
     })),
-  setColumnTypes: (types) => set({ columnTypes: types }),
-  setIdentifiers: (ids) => set({ identifiers: ids }),
+  setColumnTypes: (types) => editVisualization({ columnTypes: types }),
+  setIdentifiers: (ids) => editVisualization({ identifiers: ids }),
   setLevelOrdering: (column, levels) =>
-    set((state) => ({
+    editVisualization((state) => ({
       levelOrderings: { ...state.levelOrderings, [column]: levels },
     })),
-  setLevelOrderings: (orderings) => set({ levelOrderings: orderings }),
+  setLevelOrderings: (orderings) => editVisualization({ levelOrderings: orderings }),
   setAxisAssignment: (axis) =>
-    set((state) => ({
+    editVisualization((state) => ({
       axisAssignment: { ...state.axisAssignment, ...axis },
     })),
+  setConnectBy: (column) => editVisualization({ connectBy: column ?? undefined }),
   setDomainFilters: (filters) =>
-    set((state) => ({
+    editVisualization((state) => ({
       domainFilters: { ...state.domainFilters, ...filters },
     })),
-  setStage: (stage) => set({ stage }),
-  setSplitRatio: (ratio) => set({ splitRatio: ratio }),
-  setFiltersExpanded: (expanded) => set({ filtersExpanded: expanded }),
-  invalidateContract: () =>
+  setStage: (stage) => editVisualization({ stage }),
+  setSplitRatio: (ratio) => editVisualization({ splitRatio: ratio }),
+  setFiltersExpanded: (expanded) => editVisualization({ filtersExpanded: expanded }),
+  invalidateContract: () => {
     set({
-      ...INITIAL_PERSISTED,
-      stage: "selectData",
-    }),
+      ...INITIAL_COMPARISON,
+      ...INITIAL_SELECTION,
+      chartData: [],
+      inspection: null,
+      _lastExtMtime: null,
+    });
+    void useProjectStore
+      .getState()
+      .submitEdit({ kind: "visualization", config: EMPTY_CONFIG })
+      .catch(() => undefined);
+  },
 
   // New settings actions
-  setPointSize: (size) => set({ pointSize: size }),
-  setSwarmSpacing: (spacing) => set({ swarmSpacing: spacing }),
-  setChartOpacity: (opacity) => set({ chartOpacity: opacity }),
-  setShowGridX: (show) => set({ showGridX: show }),
-  setShowGridY: (show) => set({ showGridY: show }),
-  setNvRadiological: (val) => set({ nvRadiological: val }),
-  setNvColorbar: (val) => set({ nvColorbar: val }),
-  setNvCrosshair: (val) => set({ nvCrosshair: val }),
-  setNvCornerOrientation: (val) => set({ nvCornerOrientation: val }),
-  setNvColormap: (colormap) => set({ nvColormap: colormap }),
-  setNvSliceType: (sliceType) => set({ nvSliceType: sliceType }),
-  setNvBackColor: (color) => set({ nvBackColor: color }),
+  setPointSize: (size) => editVisualization({ pointSize: size }),
+  setSwarmSpacing: (spacing) => editVisualization({ swarmSpacing: spacing }),
+  setChartOpacity: (opacity) => editVisualization({ chartOpacity: opacity }),
+  setShowGridX: (show) => editVisualization({ showGridX: show }),
+  setShowGridY: (show) => editVisualization({ showGridY: show }),
+  setShowRightAxis: (show) => editVisualization({ showRightAxis: show }),
+  setShowSelectedPointIndicator: (show) => editVisualization({ showSelectedPointIndicator: show }),
+  setShowPinnedPointIndicator: (show) => editVisualization({ showPinnedPointIndicator: show }),
+  setNvRadiological: (val) => editVisualization({ nvRadiological: val }),
+  setNvColorbar: (val) => editVisualization({ nvColorbar: val }),
+  setNvCrosshair: (val) => editVisualization({ nvCrosshair: val }),
+  setNvCornerOrientation: (val) => editVisualization({ nvCornerOrientation: val }),
+  setNvColormap: (colormap) => editVisualization({ nvColormap: colormap }),
+  setNvSliceType: (sliceType) => editVisualization({ nvSliceType: sliceType }),
+  setNvBackColor: (color) => editVisualization({ nvBackColor: color }),
 
-  setXTickSize: (val) => set({ xTickSize: val }),
-  setXTickPadding: (val) => set({ xTickPadding: val }),
-  setXTickRotation: (val) => set({ xTickRotation: val }),
-  setXLegendOverride: (val) => set({ xLegendOverride: val }),
-  setXLegendOffset: (val) => set({ xLegendOffset: val }),
+  setXTickSize: (val) => editVisualization({ xTickSize: val }),
+  setXTickPadding: (val) => editVisualization({ xTickPadding: val }),
+  setXTickRotation: (val) => editVisualization({ xTickRotation: val }),
+  setXLegendOverride: (val) => editVisualization({ xLegendOverride: val }),
+  setXLegendOffset: (val) => editVisualization({ xLegendOffset: val }),
 
-  setYTickSize: (val) => set({ yTickSize: val }),
-  setYTickPadding: (val) => set({ yTickPadding: val }),
-  setYTickRotation: (val) => set({ yTickRotation: val }),
-  setYLegendOverride: (val) => set({ yLegendOverride: val }),
-  setYLegendOffset: (val) => set({ yLegendOffset: val }),
+  setYTickSize: (val) => editVisualization({ yTickSize: val }),
+  setYTickPadding: (val) => editVisualization({ yTickPadding: val }),
+  setYTickRotation: (val) => editVisualization({ yTickRotation: val }),
+  setYLegendOverride: (val) => editVisualization({ yLegendOverride: val }),
+  setYLegendOffset: (val) => editVisualization({ yLegendOffset: val }),
 
   // Ephemeral actions
   setAvailableFiles: (files) => set({ availableFiles: files }),
-  setInspection: (inspection) => set({ inspection }),
+  setInspection: (inspection) => {
+    const previous = get().inspection;
+    const changed =
+      previous &&
+      (!inspection ||
+        previous.qcbfHash !== inspection.qcbfHash ||
+        previous.externalHash !== inspection.externalHash ||
+        JSON.stringify(previous.columns) !== JSON.stringify(inspection.columns));
+    set(
+      changed
+        ? { inspection, ...INITIAL_COMPARISON, ...INITIAL_SELECTION, chartData: [] }
+        : { inspection },
+    );
+  },
   setChartData: (data) => set({ chartData: data }),
-  selectPoint: (id) => set({ selectedPointId: id }),
-  setViewerState: (state) => set({ viewerState: state }),
-  setViewerError: (error) => set({ viewerError: error }),
-  setWebglAvailable: (available) => set({ webglAvailable: available }),
+  selectPoint: (id) => {
+    if (id !== get().selectedPointId) set({ ...INITIAL_SELECTION, selectedPointId: id });
+  },
+  pinScan: ({ id, participantId, subject, session, run }) =>
+    set({
+      pinnedScan: { id, participantId, subject, session, run },
+      companionMode: "pinned",
+      shareCbfWindow: false,
+    }),
+  unpinScan: () =>
+    set({
+      pinnedScan: null,
+      shareCbfWindow: false,
+      companionMode: get().companionMode === "pinned" ? "off" : get().companionMode,
+    }),
+  setCompanionMode: (mode) => {
+    if (mode !== "pinned" || get().pinnedScan) set({ companionMode: mode });
+  },
+  setLinkNavigation: (linkNavigation) => set({ linkNavigation }),
+  setShareCbfWindow: (shareCbfWindow) => set({ shareCbfWindow }),
+  resetComparison: () => set({ ...INITIAL_COMPARISON }),
   setExclusionCount: (count) => set({ exclusionCount: count }),
   _setLastExtMtime: (mtime) => set({ _lastExtMtime: mtime }),
-  reset: () => set({ ...INITIAL_PERSISTED, ...INITIAL_EPHEMERAL }),
+  setExternalSourceAvailability: (externalSourceAvailability) =>
+    set((state) => ({
+      externalSourceAvailability,
+      _lastExtMtime:
+        externalSourceAvailability.status === "available" ||
+        externalSourceAvailability.status === "changed"
+          ? state._lastExtMtime
+          : null,
+    })),
+  relinkMatchingExternalSource: (source) => {
+    const lease = captureProjectLease();
+    void useProjectStore
+      .getState()
+      .submitEdit({ kind: "relinkExternal", source, compatible: true })
+      .then(() => {
+        if (isCurrentProjectLease(lease))
+          set((state) => ({
+            _lastExtMtime:
+              state.externalSourceAvailability.savedPath === externalSourcePath(source)
+                ? state._lastExtMtime
+                : null,
+            externalSourceAvailability: {
+              status: "available",
+              savedPath: externalSourcePath(source),
+              message: null,
+            },
+          }));
+      })
+      .catch(() => undefined);
+  },
+  relinkChangedExternalSource: (source) => {
+    const lease = captureProjectLease();
+    void useProjectStore
+      .getState()
+      .submitEdit({ kind: "relinkExternal", source, compatible: false })
+      .then(() => {
+        if (isCurrentProjectLease(lease))
+          set({
+            _lastExtMtime: null,
+            externalSourceAvailability: {
+              status: "available",
+              savedPath: externalSourcePath(source),
+              message: null,
+            },
+            inspection: null,
+            chartData: [],
+            ...INITIAL_SELECTION,
+            ...INITIAL_COMPARISON,
+            exclusionCount: { plotted: 0, excluded: 0 },
+          });
+      })
+      .catch(() => undefined);
+  },
+  reset: () => set(createInitialVisualizationState()),
 }));

@@ -8,7 +8,14 @@ Define NIfTI volume delivery and viewing for population analysis data.
 
 ### Requirement: Custom NiiVue Tauri Protocol
 
-A custom Tauri protocol `niivue://` SHALL be registered in `tauri::Builder`. The protocol SHALL serve NIfTI files from the project's Population directory. The URL format SHALL be `niivue://localhost/{volumeType}/{participant_id}/{run?}` where `run` is optional (present for qCBF, absent for PV volumes) and corresponds to the TSV `session` column value (e.g. `ASL_1`). Rust SHALL own the filename template per volume type. The AppState SHALL maintain a project root registry for path resolution, set via a `set_active_project` command when a project opens, and cleared when the project closes.
+The native `niivue://` protocol SHALL resolve qCBF and rT1 images within the active project's Population directory using native filename templates and canonical-path confinement.
+
+#### Scenario: A viewer requests qCBF or structural image data
+
+- **WHEN** a supported `niivue://` URL is resolved
+- **THEN** URL compatibility, identifiers, filenames, and root authority SHALL follow these rules:
+
+A custom Tauri protocol `niivue://` SHALL be registered in `tauri::Builder`. It SHALL serve qCBF and rT1 NIfTI files from the active project's Population directory. Existing `niivue://localhost/qCBF/{participant_id}/{run}` URLs SHALL remain supported, with optional `.nii` or `.nii.gz` on Run. `niivue://localhost/rT1/{participant_id}` SHALL resolve `rT1_{participant_id}.nii`, with optional `.nii` or `.nii.gz` on the identifier and no Run segment. Raw participant identifiers SHALL be preserved: GUI Session is ExploreASL Visit; GUI Run is ExploreASL Session (TSV `session`). Rust SHALL own filename templates and SHALL try `.nii` before `.nii.gz`. The existing active-project root registry and canonical-path confinement SHALL remain authoritative.
 
 #### Scenario: qCBF volume served with run
 
@@ -17,8 +24,8 @@ A custom Tauri protocol `niivue://` SHALL be registered in `tauri::Builder`. The
 
 #### Scenario: Gzip fallback
 
-- **WHEN** the `.nii` file does not exist but `qCBF_sub-001Philips_01_ASL_1.nii.gz` does
-- **THEN** Rust SHALL serve the `.nii.gz` file
+- **WHEN** the requested qCBF or rT1 `.nii` file is absent and the corresponding `.nii.gz` exists
+- **THEN** the protocol SHALL serve the compressed file without changing voxel data
 
 #### Scenario: Unknown volume type returns 404
 
@@ -27,8 +34,18 @@ A custom Tauri protocol `niivue://` SHALL be registered in `tauri::Builder`. The
 
 #### Scenario: Path traversal rejected
 
-- **WHEN** the participant_id contains path traversal characters (e.g. `../`)
-- **THEN** the protocol SHALL reject the request and return a 403 response
+- **WHEN** a resolved volume path is outside the canonical project root
+- **THEN** the protocol SHALL reject the request with 403; unresolved paths SHALL return 404
+
+#### Scenario: Session-specific anatomy
+
+- **WHEN** NiiVue fetches `niivue://localhost/rT1/sub-01_1`
+- **THEN** Rust SHALL serve `Population/rT1_sub-01_1.nii` or its gzip alternative, not anatomy from another Session or Run
+
+#### Scenario: Malformed structural request
+
+- **WHEN** an rT1 request has an empty participant identifier or an additional Run segment
+- **THEN** the protocol SHALL return 400 without serving a file
 
 ### Requirement: AppState Project Root Registry
 
@@ -49,86 +66,76 @@ The AppState SHALL maintain a `Mutex<Option<PathBuf>>` storing the active projec
 - **WHEN** a `niivue://` request is made but the registry is `None`
 - **THEN** the protocol SHALL return a 404 response
 
-### Requirement: NiiVue Tri-Planar Rendering
-
-The viewer panel SHALL use a single NiiVue instance with tri-planar grid rendering (axial, sagittal, coronal) on one canvas. The NiiVue instance SHALL be created on component mount (after WebGL2 availability check) and destroyed on component unmount. Volume swaps (loading a new qCBF on point click) SHALL replace the current volume in-place without destroying the instance. The colormap SHALL be grayscale. The crosshair SHALL initialize at the center of volume.
-
-#### Scenario: Tri-planar grid renders on load
-
-- **WHEN** a qCBF volume is loaded into NiiVue
-- **THEN** the canvas SHALL display three orthogonal views (axial, sagittal, coronal) in a grid layout with linked crosshair navigation
-
-#### Scenario: Grayscale colormap
-
-- **WHEN** a qCBF volume is rendered
-- **THEN** the NiiVue colormap SHALL be grayscale
-
-#### Scenario: Crosshair starts at volume center
-
-- **WHEN** a qCBF volume is loaded
-- **THEN** the crosshair SHALL be positioned at the geometric center of the image volume
-
-#### Scenario: Volume swap preserves instance
-
-- **WHEN** a new qCBF volume is loaded after clicking a different datapoint
-- **THEN** the NiiVue instance SHALL NOT be destroyed and recreated; `loadVolume` SHALL replace the current volume in-place
-
-#### Scenario: Instance destroyed on unmount
-
-- **WHEN** the viewer component unmounts (user leaves the visualization phase)
-- **THEN** the NiiVue instance SHALL be destroyed and WebGL resources released
-
 ### Requirement: Viewer Panel States
 
-The viewer panel SHALL always be visible (not toggled on first click). Before any point is clicked, the panel SHALL show a placeholder: "Click a datapoint to load its qCBF image." with an empty canvas. When a point is clicked, the panel SHALL show a loading overlay while the image loads. The previous image SHALL remain visible until the new image loads. If the image fails to load, the panel SHALL show an error message and the previous image SHALL remain visible.
+Viewer panes SHALL independently expose idle, loading, loaded, and error states, discarding replaced images without affecting other panes and retaining the specified selection and pin behavior.
+
+#### Scenario: Selection changes or an image load fails
+
+- **WHEN** a viewer pane has no selection or loads a replacement image
+- **THEN** skeletons, visibility, errors, and pane independence SHALL follow these rules:
+
+The primary pane SHALL always be visible. With WebGL2 available and no selected point it SHALL show header/image skeletons and "Find a scan or click a chart point to load its qCBF image." with its canvas hidden. Each pane SHALL have independent idle/loading/loaded/error presentation. Replacement SHALL remove that pane's old image before loading begins; failure SHALL NOT restore it or affect the other pane. qCBF failures SHALL retain "Failed to load image for {participantId}_{run}."; rT1 failures SHALL show "Failed to load structural image for {participantId}." Missing and unreadable files SHALL use the same modality-specific message. An existing pin SHALL remain visible in Pinned mode when primary selection clears.
 
 #### Scenario: Placeholder before first click
 
-- **WHEN** the Visualize step is entered and no point has been clicked
-- **THEN** the viewer panel SHALL show "Click a datapoint to load its qCBF image." with an empty canvas
+- **WHEN** Visualize is entered without selection or a pin and WebGL2 is available
+- **THEN** primary SHALL show the existing skeleton/message state with its canvas hidden
 
 #### Scenario: Loading overlay on image fetch
 
-- **WHEN** a point is clicked and the qCBF image is being fetched
-- **THEN** a loading indicator SHALL be displayed over the viewer panel
+- **WHEN** a pane begins loading an image
+- **THEN** that pane SHALL display a loading overlay independently of the other pane
 
-#### Scenario: Previous image persists during loading
+#### Scenario: Previous volume removed during replacement
 
-- **WHEN** a point is clicked while a previous image is displayed
-- **THEN** the previous image SHALL remain visible until the new image finishes loading
+- **WHEN** a pane replaces its displayed scan
+- **THEN** its previous volume SHALL be removed before awaiting replacement, regardless of eventual success
 
 #### Scenario: Image loaded successfully
 
-- **WHEN** the qCBF image finishes loading
-- **THEN** the loading overlay SHALL be dismissed and the tri-planar view SHALL display the new image
+- **WHEN** a current image finishes loading
+- **THEN** its pane SHALL dismiss loading and apply the modality's layout and colormap
 
 #### Scenario: Image file exists but fails to load
 
-- **WHEN** the qCBF file exists but is corrupt or unreadable by NiiVue
-- **THEN** the viewer panel SHALL show "Failed to load image for {participant*id}*{session}." and the loading overlay SHALL be dismissed and the previous image (if any) SHALL remain visible
+- **WHEN** a qCBF load rejects because the file is corrupt or unreadable
+- **THEN** that pane SHALL display "Failed to load image for {participantId}_{run}." without restoring its previous volume
+
+#### Scenario: Structural image unavailable
+
+- **WHEN** Structural mode cannot load the selected participant's rT1
+- **THEN** companion SHALL show "Failed to load structural image for {participantId}." while primary qCBF remains usable
 
 ### Requirement: WebGL2 Error Handling
 
-On NiiVue component mount, the viewer SHALL check WebGL2 context availability. If WebGL2 is unavailable, the viewer panel SHALL show: "WebGL2 not available. Cannot render NIfTI images." and the NiiVue instance SHALL NOT be created. The chart panel SHALL remain fully functional. If a WebGL context loss event occurs during a session, the viewer SHALL show: "WebGL context lost. Restart the application to restore the viewer." and the chart SHALL remain functional.
+Each pane SHALL check WebGL2 availability before creating its viewer. An unavailable pane SHALL show "WebGL2 not available. Cannot render NIfTI images." A pane losing its context SHALL show "WebGL context lost. Restart the application to restore the viewer." Failed panes SHALL be disconnected from synchronization. The chart and any healthy pane SHALL remain functional.
 
 #### Scenario: WebGL2 unavailable on mount
 
-- **WHEN** the viewer component mounts and WebGL2 is not available in the WebView
-- **THEN** the panel SHALL show "WebGL2 not available. Cannot render NIfTI images." and no NiiVue instance SHALL be created
+- **WHEN** a pane cannot obtain WebGL2
+- **THEN** it SHALL show the unavailable message without creating its viewer
 
 #### Scenario: Chart functional without WebGL2
 
 - **WHEN** WebGL2 is unavailable
-- **THEN** the chart panel SHALL remain fully interactive (hover, click, axis assignment, filters)
+- **THEN** chart hover, click, axis assignment, and filters SHALL remain functional
 
 #### Scenario: WebGL context loss during session
 
-- **WHEN** a WebGL context loss event fires while viewing an image
-- **THEN** the viewer panel SHALL show "WebGL context lost. Restart the application to restore the viewer." and the chart SHALL remain functional
+- **WHEN** one pane loses its WebGL context
+- **THEN** it SHALL show the context-loss message while chart and healthy pane remain interactive
 
 ### Requirement: qCBF Image Path Resolution
 
-The qCBF filename SHALL be constructed as `qCBF_{participant_id}_{run}.nii` using the raw `participant_id` and `run` (TSV `session` column value) from the clicked datapoint. No Subject/Session splitting is needed — the `participant_id` is used verbatim. The protocol SHALL try `.nii` first, then fall back to `.nii.gz`. If neither exists, the viewer panel SHALL show: "qCBF image not found for {participant*id}*{run}."
+qCBF lookup SHALL preserve raw participant and Run values, prefer `.nii` before `.nii.gz`, and present one load-failure message for missing or unreadable images.
+
+#### Scenario: A datapoint selects its qCBF image
+
+- **WHEN** the viewer resolves an image from a clicked datapoint
+- **THEN** filename construction, fallback, and error presentation SHALL follow these rules:
+
+The qCBF filename SHALL be constructed as `qCBF_{participant_id}_{run}.nii` using the raw `participant_id` and `run` (TSV `session` column value) from the clicked datapoint. No Subject/Session splitting is needed — the `participant_id` is used verbatim. The protocol SHALL try `.nii` first, then fall back to `.nii.gz`. If neither resolves, the protocol SHALL return 404. The frontend SHALL use the generic "Failed to load image for {participantId}_{run}." when the image load rejects; it SHALL NOT distinguish missing files from unreadable images in that message.
 
 #### Scenario: NIfTI file found
 
@@ -143,40 +150,31 @@ The qCBF filename SHALL be constructed as `qCBF_{participant_id}_{run}.nii` usin
 #### Scenario: Both formats missing
 
 - **WHEN** neither `.nii` nor `.nii.gz` exists for the clicked point
-- **THEN** the viewer panel SHALL show "qCBF image not found for sub-001Philips_01_ASL_1." and the previous image (if any) SHALL remain visible
+- **THEN** the protocol SHALL return 404 and a rejected viewer load SHALL show "Failed to load image for sub-001Philips_01_ASL_1." without restoring the previous volume
 
 #### Scenario: Image file exists but fails to load
 
-- **WHEN** the qCBF file exists but is corrupt or unreadable by NiiVue
-- **THEN** the viewer panel SHALL show "Failed to load image for {participant*id}*{run}." and the loading overlay SHALL be dismissed and the previous image (if any) SHALL remain visible
+- **WHEN** the qCBF file exists but its image load rejects
+- **THEN** the viewer panel SHALL show "Failed to load image for {participantId}_{run}." and dismiss the loading overlay without restoring the previous volume
 
-### Requirement: NiiVue Theme Integration
+### Requirement: NiiVue Background Preference
 
-The NiiVue canvas background SHALL be black in dark mode and white in light mode, matching the active Mantine color scheme. The background color SHALL update when the theme changes.
+NiiVue's rendered background SHALL follow persisted `nvBackColor` (`black`, `gray`, or `white`), defaulting to black, independently of the Mantine color scheme. The canvas element's CSS background SHALL remain black. The viewer header and loading/error overlays SHALL adapt to Mantine's color scheme without changing the saved NiiVue background preference.
 
-#### Scenario: Dark mode background
+#### Scenario: Default background
 
-- **WHEN** the Mantine color scheme is "dark"
-- **THEN** the NiiVue canvas background SHALL be black
+- **WHEN** no NiiVue background preference is saved
+- **THEN** NiiVue SHALL use a black background in either Mantine color scheme
 
-#### Scenario: Light mode background
+#### Scenario: White background preference
 
-- **WHEN** the Mantine color scheme is "light"
-- **THEN** the NiiVue canvas background SHALL be white
+- **WHEN** the user selects the white background in Visualization Settings
+- **THEN** `nvBackColor` SHALL persist as `white` and NiiVue SHALL use a white rendered background while the canvas CSS background remains black
 
-#### Scenario: Background updates on theme switch
+#### Scenario: Theme switch preserves viewer preference
 
 - **WHEN** the user switches the theme from dark to light while the viewer is open
-- **THEN** the NiiVue canvas background SHALL update to white
-
-### Requirement: Single Volume Rendering
-
-The viewer SHALL render exactly one qCBF volume at a time. No overlay volumes (brain masks, PV maps, etc.) SHALL be loaded. Future volume type support is via the protocol's volume type segment, not via overlay UI.
-
-#### Scenario: No overlay support
-
-- **WHEN** a qCBF volume is displayed
-- **THEN** no overlay volume SHALL be loaded or rendered
+- **THEN** the rendered background SHALL continue to follow `nvBackColor`, and the canvas CSS background SHALL remain black
 
 ### Requirement: NiiVue Package Integration
 
@@ -191,3 +189,67 @@ The `@niivue/niivue` npm package SHALL be used as the NIfTI viewer. It SHALL be 
 
 - **WHEN** NiiVue loads a qCBF volume
 - **THEN** it SHALL fetch from a `niivue://` URL, not a filesystem path
+
+### Requirement: Independent pane rendering preferences
+
+Each pane SHALL retain one viewer across image changes and release it on unmount. Existing saved layout, background, orientation, crosshair, and colorbar preferences SHALL apply to both panes; qCBF SHALL use saved `nvColormap` (default gray), rT1 grayscale. Automatic windowing SHALL ignore stale header limits without altering voxels or NIfTI scaling, unless explicit shared CBF limits apply.
+
+#### Scenario: Apply existing preferences
+
+- **WHEN** an existing project opens with axial layout and viridis selected
+- **THEN** qCBF panes SHALL use axial/viridis and Structural SHALL use axial/grayscale without changing saved preferences
+
+#### Scenario: Existing layouts remain available
+
+- **WHEN** a saved layout is applied
+- **THEN** panes SHALL support multiplanar with orthogonal slices and 3D rendering, axial, coronal, sagittal, and render layouts
+
+#### Scenario: Spatial continuity
+
+- **WHEN** primary qCBF loads for the first time or a linked image is replaced
+- **THEN** first primary load SHALL center its crosshair and subsequent linked loads SHALL preserve the current world-space position
+
+#### Scenario: Preserve robust windowing and voxel scaling
+
+- **WHEN** a qCBF image has stale header display limits and shared windowing is off
+- **THEN** automatic limits SHALL reflect voxel intensities while stored voxels and NIfTI scaling remain unchanged
+
+#### Scenario: Stale display limits inside the voxel range
+
+- **WHEN** qCBF or rT1 has stale header display limits that fall inside its voxel intensity range
+- **THEN** automatic windowing SHALL ignore those limits, including after a colormap change, without changing source files, voxel values, geometry, or slope/intercept scaling
+- **AND** explicit shared qCBF limits SHALL take precedence over automatic windowing and remain independent of structural contrast
+
+#### Scenario: Reuse and release viewers
+
+- **WHEN** a mounted pane changes scan, then unmounts
+- **THEN** scan replacement SHALL reuse its viewer and unmount SHALL release its viewer, listeners, and synchronization references
+
+#### Scenario: Return to Visualization with a selected qCBF image
+
+- **WHEN** the user leaves Visualization after loading a selected qCBF image and returns to the same project with unchanged axes and data
+- **THEN** the primary pane SHALL display the same selection and reuse the loaded image data without fetching it again
+- **AND** the selection and image data SHALL remain transient and SHALL NOT be retained when the project closes or is replaced
+
+### Requirement: Missing scalar samples
+
+All qCBF and rT1 images, including the anatomical background of the ΔCBF map, SHALL display non-finite voxels as the selected background in slices and transparent in 3D, without changing source samples, NIfTI scaling or paired coverage.
+
+#### Scenario: Missing outer slices beside measured values
+
+- **WHEN** a selected, pinned or Compare visits qCBF image contains NaN or infinite voxels alongside finite zero and negative measurements
+- **THEN** missing voxels SHALL remain empty after a window or colormap change and read as an em dash, while finite measurements retain their scaled values and follow the active window
+
+### Requirement: Exact standard-space run coverage for difference viewing
+
+The native `niivue://` protocol SHALL serve the exact run's read-only **BrainMaskProcessing** volume within the active project's `derivatives/ExploreASL/Population/`. `niivue://localhost/BrainMaskProcessing/{participant_id}/{run}` SHALL resolve `BrainMaskProcessing_{participant_id}_{run}.nii` then `.nii.gz`, accepting the qCBF route's optional run extension. Existing qCBF/rT1 routes SHALL retain their behavior.
+
+#### Scenario: Two visits supply different masks
+
+- **WHEN** the compared run is `sub-014_week12/ASL_2` and only its gzip mask exists
+- **THEN** the protocol SHALL serve `Population/BrainMaskProcessing_sub-014_week12_ASL_2.nii.gz`. If that mask is removed, the exact request SHALL return unavailable; no sibling run, native-space file or template SHALL substitute.
+
+#### Scenario: Scope of a mask request
+
+- **WHEN** a mask request omits the run, contains an invalid path component, resolves outside the active project's Population directory, or has no active project
+- **THEN** the protocol SHALL NOT serve any bytes from a substituted or outside file. Missing exact resources SHALL produce the existing not-found behavior.

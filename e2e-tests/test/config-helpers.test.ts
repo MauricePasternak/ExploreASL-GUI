@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:net";
 import test from "node:test";
 import path from "node:path";
 
 import {
+  assertTcpPortAvailable,
   createBuildArguments,
   createBuildEnvironment,
   resolveApplicationPath,
@@ -12,6 +15,8 @@ import {
   sanitizeArtifactName,
   resolveTauriDriver,
   shouldSkipBuild,
+  signalDriver,
+  stopDriver,
   waitForTcpPort,
 } from "../wdio.config.helpers";
 
@@ -133,7 +138,53 @@ test("waits until the native driver port accepts connections", async () => {
   }
 });
 
+test("rejects an occupied driver port instead of attaching to a foreign application", async () => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    await assert.rejects(assertTcpPortAvailable("127.0.0.1", address.port), /already in use/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  await assertTcpPortAvailable("127.0.0.1", address.port);
+});
+
 test("keeps artifact file names below filesystem limits", () => {
   const name = "test ".repeat(100);
   assert.ok(sanitizeArtifactName(name).length <= 120);
 });
+
+test(
+  "stops driver-owned applications even when session startup or the driver has failed",
+  { skip: process.platform === "win32", timeout: 15_000 },
+  async () => {
+    for (const exitEarly of [false, true]) {
+      const application = `process.on("SIGTERM", () => {}); console.log("ready"); setInterval(() => {}, 1000);`;
+      const driver = spawn(
+        process.execPath,
+        [
+          "-e",
+          `const { spawn } = require("node:child_process");
+          spawn(process.execPath, ["-e", ${JSON.stringify(application)}], { stdio: ["ignore", "inherit", "inherit"] });
+          ${exitEarly ? "process.exit(1);" : "setInterval(() => {}, 1000);"}`,
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const exited = once(driver, "exit");
+      const closed = once(driver, "close", { signal: AbortSignal.timeout(10_000) });
+      try {
+        const [output] = await once(driver.stdout!, "data");
+        assert.equal(output.toString().trim(), "ready");
+        if (exitEarly) await exited;
+        await stopDriver(driver);
+        // The application inherits the pipe; close cannot fire while it is still alive.
+        await closed;
+        assert.notEqual(driver.exitCode ?? driver.signalCode, null);
+      } finally {
+        signalDriver(driver, "SIGKILL");
+      }
+    }
+  },
+);

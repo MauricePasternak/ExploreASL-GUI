@@ -1,8 +1,11 @@
-import { Group, NumberInput } from "@mantine/core";
+import { Group } from "@mantine/core";
+import { ParameterNumberInput } from "./ParameterNumberInput";
+
+type TupleDraft = [number | string, number | string, number | string];
 
 export interface NumberTupleInputProps {
-  value: [number, number, number] | undefined;
-  onChange: (v: [number, number, number]) => void;
+  value: TupleDraft | undefined;
+  onChange: (v: TupleDraft) => void;
   /** Axis labels; defaults to ["X", "Y", "Z"]. Also used for testid suffixes. */
   labels?: [string, string, string];
   testId?: string;
@@ -19,25 +22,15 @@ export function NumberTupleInput({
   value,
   onChange,
   labels = DEFAULT_LABELS,
-  testId,
+  testId = "number-tuple",
   min = 0,
   integerOnly = false,
   suffix,
   placeholder,
 }: NumberTupleInputProps) {
-  const tuple: [number, number, number] = value ?? [0, 0, 0];
-
   const updateIndex = (index: number, inputValue: number | string) => {
-    let num: number;
-    if (typeof inputValue === "number") {
-      num = inputValue;
-    } else {
-      const parsed = parseFloat(inputValue);
-      num = isNaN(parsed) ? 0 : parsed;
-    }
-    if (integerOnly) num = Math.trunc(num);
-    const next = [...tuple] as [number, number, number];
-    next[index] = num;
+    const next: TupleDraft = value ? [...value] : ["", "", ""];
+    next[index] = inputValue;
     onChange(next);
   };
 
@@ -46,17 +39,18 @@ export function NumberTupleInput({
       {labels.map((label, i) => {
         const testIdSuffix = labels === DEFAULT_LABELS ? label : String(i);
         return (
-          <NumberInput
+          <ParameterNumberInput
             key={label}
             label={label}
-            value={value ? tuple[i] : undefined}
-            onChange={(v) => updateIndex(i, v ?? 0)}
+            value={value?.[i]}
+            onChange={(v) => updateIndex(i, v)}
+            allowDecimal={!integerOnly}
             size="xs"
             w={80}
             min={min}
             suffix={suffix}
             placeholder={placeholder?.[i]?.toString()}
-            data-testid={testId ? `${testId}-${testIdSuffix}` : undefined}
+            testId={`${testId}-${testIdSuffix}`}
           />
         );
       })}

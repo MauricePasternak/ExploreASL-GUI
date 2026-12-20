@@ -11,24 +11,12 @@ import type { BidsAslMetadata } from "../../schemas/importSchemas";
 export type MetadataFieldHint =
   "important" | "dicomLikely" | "optionalOmitted" | "conditionalRecommended";
 
-export const METADATA_FIELD_HINT_TEXT: Record<MetadataFieldHint, string> = {
-  important: "Important for ExploreASL — set when headers are incomplete",
-  dicomLikely: "Usually from DICOM — override only; omitted from studyPar.json if blank",
-  optionalOmitted: "Optional — omitted from studyPar.json if blank",
-  conditionalRecommended: "Recommended when applicable — omitted from studyPar.json if blank",
-};
-
-export const METADATA_HINT_LEGEND = [
-  { hint: "important" as const, label: "Important" },
-  { hint: "dicomLikely" as const, label: "Usually from DICOM" },
-  { hint: "optionalOmitted" as const, label: "Optional" },
-] as const;
-
 /** Per-field hint for bidsParams keys shown in the metadata modal. */
 export const BIDS_FIELD_HINTS: Partial<Record<keyof BidsAslMetadata, MetadataFieldHint>> = {
   // ASL / M0 context
   ASLContext: "important",
   M0Type: "important",
+  M0Estimate: "important",
   M0_GMScaleFactor: "optionalOmitted",
   DummyScanPositionInASL4D: "optionalOmitted",
   RepetitionTimePreparationM0: "optionalOmitted",
@@ -48,13 +36,14 @@ export const BIDS_FIELD_HINTS: Partial<Record<keyof BidsAslMetadata, MetadataFie
   LabelingDuration: "important",
   PCASLType: "conditionalRecommended",
   CASLType: "conditionalRecommended",
-  BolusCutOffFlag: "conditionalRecommended",
+  BolusCutOffFlag: "important",
   BolusCutOffDelayTime: "conditionalRecommended",
   BolusCutOffTechnique: "optionalOmitted",
   BackgroundSuppression: "important",
   BackgroundSuppressionNumberPulses: "conditionalRecommended",
   BackgroundSuppressionPulseTime: "conditionalRecommended",
   VascularCrushing: "optionalOmitted",
+  TotalAcquiredPairs: "optionalOmitted",
   SliceTiming: "conditionalRecommended",
 };
 

@@ -1,27 +1,38 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Badge, Box, Group, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
+import {
+  Badge,
+  Box,
+  Button,
+  Group,
+  Loader,
+  SegmentedControl,
+  Stack,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
 import { DataTable, type DataTableColumn } from "mantine-datatable";
+import { segmentedControlTestIds } from "../common/segmentedControlTestIds";
 import {
   IconCheck,
   IconMinus,
   IconBan,
   IconAlertCircle,
   IconAlertTriangle,
-  IconLoader,
   IconSelector,
 } from "@tabler/icons-react";
 
 import type { ImportProgress } from "../../schemas/importSchemas";
 import { useImportStore } from "../../stores/importStore";
 import { useProjectStore } from "../../stores/projectStore";
-import type { LogFileInfo, LogContent } from "../../lib/logViewer";
+import type { LogFileInfo } from "../../lib/logViewer";
 import {
   fetchModuleLogs,
-  fetchLogContent,
   importLogSubjectFromSession,
   importLogSubjectKey,
 } from "../../lib/logViewer";
 import LogViewerModal from "../processing/LogViewerModal";
+import { useLogViewer } from "../processing/useLogViewer";
 
 type FilterValue = "all" | "pending" | "completed" | "failed" | "stale";
 
@@ -29,6 +40,7 @@ interface ImportSubjectTableProps {
   rows: ImportProgress[];
   selectedSubjects: string[];
   onSelectedSubjectsChange: (subjects: string[]) => void;
+  selectionLocked?: boolean;
 }
 
 interface ImportRow extends ImportProgress {
@@ -47,12 +59,7 @@ function StatusIcon({ status, stale }: { status: ImportProgress["status"]; stale
       case "running":
         return (
           <Tooltip label="Running">
-            <IconLoader
-              size={18}
-              color="var(--mantine-color-orange-6)"
-              className="animate-spin"
-              data-testid="status-running"
-            />
+            <Loader size={18} color="orange" aria-label="Running" data-testid="status-running" />
           </Tooltip>
         );
       case "pending":
@@ -79,6 +86,16 @@ function StatusIcon({ status, stale }: { status: ImportProgress["status"]; stale
               color="var(--mantine-color-gray-4)"
               style={{ opacity: 0.5 }}
               data-testid="status-cancelled"
+            />
+          </Tooltip>
+        );
+      case "interrupted":
+        return (
+          <Tooltip label="Interrupted">
+            <IconAlertTriangle
+              size={18}
+              color="var(--mantine-color-yellow-7)"
+              data-testid="status-interrupted"
             />
           </Tooltip>
         );
@@ -120,7 +137,8 @@ function StatusIcon({ status, stale }: { status: ImportProgress["status"]; stale
 function deriveFilterStatus(row: ImportProgress): FilterValue {
   if (row.stale) return "stale";
   if (row.status === "completed") return "completed";
-  if (row.status === "failed" || row.status === "cancelled") return "failed";
+  if (row.status === "failed" || row.status === "cancelled" || row.status === "interrupted")
+    return "failed";
   return "pending";
 }
 
@@ -136,18 +154,17 @@ export default function ImportSubjectTable({
   rows,
   selectedSubjects,
   onSelectedSubjectsChange,
+  selectionLocked = false,
 }: ImportSubjectTableProps) {
   const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
   const importPhase = useImportStore((s) => s.importPhase);
 
   const [logFiles, setLogFiles] = useState<Map<string, LogFileInfo[]>>(new Map());
-  const [modalOpened, setModalOpened] = useState(false);
-  const [modalSubjectSession, setModalSubjectSession] = useState("");
-  const [modalContent, setModalContent] = useState<LogContent | null>(null);
-  const [modalLoading, setModalLoading] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const { handleViewLog, logModal } = useLogViewer(projectRoot);
+  const modalSubjectSession = logModal.subjectSession;
 
   const [filter, setFilter] = useState<FilterValue>("all");
+  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [recordsPerPage, setRecordsPerPage] = useState(10);
   const [prevFilter, setPrevFilter] = useState(filter);
@@ -178,34 +195,6 @@ export default function ImportSubjectTable({
       });
   }, [projectRoot, importPhase]);
 
-  const handleViewLog = useCallback(
-    async (subject: string) => {
-      if (!projectRoot) return;
-      const logSubject = importLogSubjectKey(subject);
-      setModalSubjectSession(logSubject);
-      setModalOpened(true);
-      setModalLoading(true);
-      setModalError(null);
-      try {
-        const content = await fetchLogContent(projectRoot, logSubject, "import");
-        setModalContent(content);
-      } catch {
-        setModalError("Failed to load log content");
-        setModalContent(null);
-      } finally {
-        setModalLoading(false);
-      }
-    },
-    [projectRoot],
-  );
-
-  const handleCloseModal = useCallback(() => {
-    setModalOpened(false);
-    setModalContent(null);
-    setModalLoading(false);
-    setModalError(null);
-  }, []);
-
   const importLogInfo = useMemo(() => {
     const map = new Map<string, LogFileInfo[]>();
     for (const [key, files] of logFiles) {
@@ -227,19 +216,24 @@ export default function ImportSubjectTable({
   }, [rows, selectedSubjects, importLogInfo]);
 
   const filteredRows = useMemo(() => {
-    if (filter === "all") return enrichRows;
-    return enrichRows.filter((r) => r._filterStatus === filter);
-  }, [enrichRows, filter]);
+    return enrichRows.filter(
+      (r) =>
+        (filter === "all" || r._filterStatus === filter) &&
+        r.subject.toLowerCase().includes(search.toLowerCase()),
+    );
+  }, [enrichRows, filter, search]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredRows.length / recordsPerPage)));
 
   const paginatedRows = useMemo(() => {
-    const from = (page - 1) * recordsPerPage;
+    const from = (currentPage - 1) * recordsPerPage;
     return filteredRows.slice(from, from + recordsPerPage);
-  }, [filteredRows, page, recordsPerPage]);
+  }, [filteredRows, currentPage, recordsPerPage]);
 
   const selectedRecords = useMemo(() => paginatedRows.filter((r) => r._selected), [paginatedRows]);
 
   const handleSelectedRecordsChange = useCallback(
     (selected: ImportRow[]) => {
+      if (selectionLocked) return;
       const pageSubjects = new Set(paginatedRows.map((r) => r.subject));
       const selectedOnPage = new Set(selected.map((r) => r.subject));
       const next = new Set(selectedSubjects.filter((subject) => !pageSubjects.has(subject)));
@@ -248,7 +242,7 @@ export default function ImportSubjectTable({
       }
       onSelectedSubjectsChange([...next]);
     },
-    [paginatedRows, selectedSubjects, onSelectedSubjectsChange],
+    [paginatedRows, selectedSubjects, onSelectedSubjectsChange, selectionLocked],
   );
 
   const columns: DataTableColumn<ImportRow>[] = useMemo(
@@ -273,7 +267,10 @@ export default function ImportSubjectTable({
         accessor: "currentStep",
         title: "Step",
         textAlign: "center" as const,
-        render: (row) => row.currentStep ?? row.errorStep ?? "—",
+        render: (row) =>
+          row.status === "running" || row.status === "failed"
+            ? (row.currentStep ?? row.errorStep ?? "—")
+            : "—",
       },
       {
         accessor: "_importLogInfo",
@@ -290,18 +287,17 @@ export default function ImportSubjectTable({
           }
           const hasError = row.status === "failed";
           return (
-            <Badge
+            <Button
               size="sm"
               color={hasError ? "red" : "teal"}
-              variant="outline"
-              style={{ cursor: "pointer" }}
-              onClick={() => handleViewLog(row.subject)}
+              variant="subtle"
+              onClick={() => void handleViewLog(importLogSubjectKey(row.subject), "import")}
               data-testid={
                 hasError ? `view-import-errors-${row.subject}` : `view-import-logs-${row.subject}`
               }
             >
               {hasError ? "View Errors" : "View Logs"}
-            </Badge>
+            </Button>
           );
         },
       },
@@ -348,7 +344,16 @@ export default function ImportSubjectTable({
 
   return (
     <Stack gap="sm" data-testid="import-subject-table">
-      <Group gap="xs" align="center">
+      <TextInput
+        label="Find a subject"
+        value={search}
+        onChange={(event) => {
+          setSearch(event.currentTarget.value);
+          setPage(1);
+        }}
+        data-testid="import-subject-search"
+      />
+      <Group gap="xs" align="center" className="dicom-import-status-filters">
         <IconSelector size={16} color="var(--mantine-color-dimmed)" />
         <SegmentedControl
           size="xs"
@@ -367,8 +372,37 @@ export default function ImportSubjectTable({
               </Stack>
             ),
           }))}
-          data-testid="import-filter"
+          {...segmentedControlTestIds("import-filter")}
         />
+      </Group>
+      <Group gap="sm" data-testid="import-subject-selection-tools">
+        <Button
+          size="xs"
+          variant="light"
+          disabled={selectionLocked || filteredRows.length === 0}
+          onClick={() =>
+            onSelectedSubjectsChange([
+              ...new Set([...selectedSubjects, ...filteredRows.map((row) => row.subject)]),
+            ])
+          }
+          data-testid="import-subject-select-matching"
+        >
+          Select all {filteredRows.length} matching
+        </Button>
+        <Button
+          size="xs"
+          variant="subtle"
+          color="gray"
+          disabled={selectionLocked}
+          onClick={() => onSelectedSubjectsChange([])}
+          data-testid="import-subject-clear-selection"
+        >
+          Deselect all
+        </Button>
+        <Text size="xs" data-testid="import-subject-selected-count">
+          {selectedSubjects.length} subjects selected across all pages and filters · includes all
+          visits
+        </Text>
       </Group>
 
       <Box style={{ flexShrink: 0, isolation: "isolate" }} data-testid="import-table-container">
@@ -377,33 +411,38 @@ export default function ImportSubjectTable({
           columns={columns}
           selectedRecords={selectedRecords}
           onSelectedRecordsChange={handleSelectedRecordsChange}
+          isRecordSelectable={() => !selectionLocked}
+          selectionCheckboxProps={{ disabled: selectionLocked }}
+          allRecordsSelectionCheckboxProps={{
+            disabled: selectionLocked,
+            attributes: { input: { "data-testid": "import-table-select-all" } },
+          }}
+          getRecordSelectionCheckboxProps={(row) => ({
+            attributes: { input: { "data-testid": `import-table-select-${row.subject}` } },
+          })}
           idAccessor="subject"
           minHeight={240}
-          striped
           highlightOnHover
           borderRadius="sm"
           withTableBorder
-          page={page}
+          styles={{ table: { minWidth: 540 } }}
+          page={currentPage}
           onPageChange={setPage}
           totalRecords={filteredRows.length}
           recordsPerPage={recordsPerPage}
           recordsPerPageOptions={[10, 25, 50]}
           onRecordsPerPageChange={setRecordsPerPage}
           paginationSize="sm"
+          getPaginationControlProps={(control) => ({
+            "data-testid": `import-table-page-${control}`,
+            "aria-label": `${control[0].toUpperCase()}${control.slice(1)} page`,
+          })}
+          getPaginationItemProps={(page) => ({ "data-testid": `import-table-page-${page}` })}
           data-testid="import-table"
         />
       </Box>
 
-      <LogViewerModal
-        opened={modalOpened}
-        onClose={handleCloseModal}
-        logContent={modalContent}
-        module="import"
-        subjectSession={modalSubjectSession}
-        loading={modalLoading}
-        error={modalError}
-        runErrorMap={modalRunErrorMap}
-      />
+      <LogViewerModal {...logModal} runErrorMap={modalRunErrorMap} />
     </Stack>
   );
 }

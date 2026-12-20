@@ -8,35 +8,48 @@ Define QC verdict selection for manifest subjects and reviewers.
 
 ### Requirement: QcSelection Table Shape
 
-The QC Selection step SHALL render a `DataTable` whose rows mirror the SubjectSelection rows used in the Processing phase (Subject, Session columns + Structural/ASL `ModuleDisplayStatus` as read-only badges). The table SHALL additionally render a "Metadata Group" column showing the row's assigned `MetadataGroup.label` and a "Verdict" column with a `SegmentedControl` offering `Neutral`, `Pass`, `Fail`. The table SHALL NOT include log/report columns or row selection checkboxes — those are Processing-phase concerns.
+QC Selection SHALL present subject/session status, group, verdict, and available artifact controls without processing selection controls, using active reviewer slices and explicit missing-artifact labels.
 
-When `reviewers` contains more than one entry, the QC Selection step SHALL wrap the `DataTable` inside Mantine `Tabs`. Each tab SHALL correspond to one registry entry, use the reviewer's `label`, bind `value` to `activeReviewerId`, and update selection through `setActiveReviewerId`. Each tab panel SHALL render its own table instance scoped to `verdicts[activeReviewerId]`.
+#### Scenario: QC Selection displays inventory for the active reviewer
 
-When `reviewers` is undefined or contains at most one entry, the `Tabs` wrapper SHALL NOT be rendered. The table SHALL use the flat verdict map and otherwise retain single-reviewer behavior.
+- **WHEN** the QC table renders one or multiple reviewers' available subject-sessions
+- **THEN** columns, artifacts, reviewer tabs, and Ungrouped labels SHALL follow these rules:
+
+QC Selection SHALL retain Subject/Session columns, read-only Structural/ASL statuses, metadata group labels, and Neutral/Pass/Fail controls without processing row-selection controls. Structural and ASL columns SHALL expose available Logs/Errors and Report badges that open the existing log and report viewers; unavailable artifacts SHALL show No Logs or No Report, and skipped modules SHALL omit those artifact controls. Outdated reports SHALL be labeled View Outdated Report. With multiple reviewers it SHALL render labeled tabs scoped to the active reviewer. With one reviewer it SHALL render the same table without tabs, reading the sole registered reviewer's indexed slice. A missing or unmatched group assignment SHALL show "Ungrouped".
 
 #### Scenario: Row shows metadata group label
 
-- **WHEN** a SubjectSession belongs to a `MetadataGroup` with `label: "Philips PCASL"`
-- **THEN** the corresponding row's "Metadata Group" column SHALL render `"Philips PCASL"`
+- **WHEN** a SubjectSession belongs to a named metadata group
+- **THEN** its row SHALL show that label
 
 #### Scenario: Row with no metadata group assignment
 
-- **WHEN** a SubjectSession's import `SubjectRow` has no `groupId` matching any defined `MetadataGroup`
-- **THEN** the "Metadata Group" column SHALL render a dim "Ungrouped" marker; the row SHALL NOT be excluded from the manifest, but SHALL be reported in Section 1 of the manifest under an "Ungrouped" bucket
+- **WHEN** its assignment matches no group
+- **THEN** the row SHALL show Ungrouped
 
 #### Scenario: Single-reviewer mode renders without tabs
 
-- **WHEN** the `reviewers` array contains exactly one entry (or is `undefined`)
-- **THEN** the QC Selection step SHALL render the `DataTable` directly without a `Tabs` wrapper and retain pre-multi-reviewer behavior
+- **WHEN** exactly one reviewer exists
+- **THEN** its table SHALL appear without tabs using its indexed verdicts
 
 #### Scenario: Multi-reviewer mode renders tabbed UI
 
-- **WHEN** the `reviewers` array contains reviewers labeled "Reviewer 1" and "Reviewer 2"
-- **THEN** the QC Selection step SHALL render two corresponding tabs, and the active tab SHALL correspond to `activeReviewerId`
+- **WHEN** multiple reviewers exist
+- **THEN** labeled tabs SHALL expose only the active registered slice
+
+#### Scenario: QC review opens processing evidence
+
+- **WHEN** a Structural or ASL module has an available log or report and the user clicks its View Logs, View Errors, View Report, or View Outdated Report badge
+- **THEN** the corresponding existing viewer SHALL open for that SubjectSession and module without changing reviewer verdicts
+
+#### Scenario: Unavailable or skipped processing evidence
+
+- **WHEN** a non-skipped module lacks logs or reports
+- **THEN** its artifact columns SHALL show No Logs or No Report respectively; a skipped module SHALL show neither artifact control
 
 ### Requirement: Blinded Review Across Tabs
 
-In multi-reviewer mode, a reviewer tab SHALL display only the active reviewer's verdict and staleness values. Each row's SegmentedControl SHALL reflect `verdicts[activeReviewerId][subjectSession]` and SHALL NOT display or indicate another reviewer's verdict for that SubjectSession. Switching tabs SHALL change the displayed reviewer slice without mutating any verdict data.
+In multi-reviewer mode, a reviewer tab SHALL display only the active reviewer's verdict and staleness values for each visit or run. Each row's SegmentedControl SHALL NOT display or indicate another reviewer's verdict for that unit. Switching tabs SHALL change the displayed reviewer slice without mutating any verdict data.
 
 #### Scenario: Switching tabs shows different reviewer verdicts
 
@@ -55,41 +68,35 @@ In multi-reviewer mode, a reviewer tab SHALL display only the active reviewer's 
 
 ### Requirement: Per-Reviewer Completion Badge
 
-In multi-reviewer mode, each reviewer tab SHALL display an inline completion badge showing non-Neutral verdicts versus total eligible rows for that reviewer in `"N / Total"` format. No Info rows SHALL be excluded from numerator and denominator. The badge SHALL update live as verdicts are set.
+Each reviewer tab SHALL show the live count of accepted verdicts divided by the number of eligible review units, in `N/Total` format. The work list SHALL identify these units as visits and ASL runs, not unique subjects or files. No Info units and missing or unidentified files SHALL NOT add to the denominator. Single-reviewer completion SHALL use the same counts.
 
 #### Scenario: Badge reflects partial completion
 
-- **WHEN** reviewer `r1` has verdicts for 30 of 50 eligible SubjectSessions and 5 additional rows are No Info
-- **THEN** the `r1` tab SHALL display `"30 / 50"`
+- **WHEN** a visit has two eligible ASL runs and the active reviewer has accepted ratings for the visit and only one run
+- **THEN** the badge SHALL display `2/3`. A No Info visit and its runs SHALL add nothing.
 
 #### Scenario: Badge reflects full completion
 
-- **WHEN** reviewer `r1` has verdicts for all 50 eligible SubjectSessions
-- **THEN** the `r1` tab SHALL display `"50 / 50"`
+- **WHEN** the reviewer accepts the remaining run rating
+- **THEN** the badge SHALL display `3/3`.
 
 ### Requirement: Derived No-Info Status
 
-The displayed verdict for a row SHALL be computed as follows, in order:
-
-1. If the Population QC outputs for the SubjectSession (`Coverage.tsv`, `SpatialCoV.tsv`, motion TSV) cannot be located on disk → display "No Info"; the SegmentedControl SHALL be disabled for this row.
-2. Otherwise, if a stored verdict exists for the SubjectSession → display its `status` (`Pass` or `Fail`), reading `verdicts[activeReviewerId][subjectSession]` in multi-reviewer mode and `verdicts[subjectSession]` in single-reviewer mode.
-3. Otherwise → display "Neutral".
-
-No Info SHALL NOT be a user-settable state.
+After successful Population QC loading, a SubjectSession absent from the returned data SHALL display read-only No Info, not a user verdict. A failed QC load SHALL not itself classify rows as No Info. Otherwise, a stored verdict SHALL display its status from the active reviewer slice for every reviewer count; absence SHALL display Neutral. No Info rows SHALL not permit new verdict edits; previously stored verdicts SHALL remain stored.
 
 #### Scenario: Missing QC outputs disable verdict control
 
-- **WHEN** a SubjectSession's Population output directory is absent or empty of QC CSVs
-- **THEN** the row SHALL render a "No Info" badge in place of the SegmentedControl and the SegmentedControl SHALL NOT be rendered or be interactive
+- **WHEN** QC loading succeeds but returns no entry for a SubjectSession
+- **THEN** the row SHALL display No Info without an interactive verdict control
 
 #### Scenario: Stored verdict displayed for active reviewer
 
-- **WHEN** `activeReviewerId` is `r1` and `verdicts["r1"]["sub-X_01"].status === "fail"`
-- **THEN** the row's SegmentedControl SHALL render with value `"Fail"`
+- **WHEN** the active registered reviewer's indexed entry is Fail
+- **THEN** that row SHALL display Fail
 
 ### Requirement: Filter Chips With Counts
 
-The QC Selection step SHALL display a `SegmentedControl` filter with five options, each annotated with a count badge: `All`, `Neutral`, `Pass`, `Fail`, `No Info`. Selecting a filter SHALL restrict visible rows to those matching that status. The default SHALL be `All`. In multi-reviewer mode, statuses and counts SHALL be scoped to `verdicts[activeReviewerId]` only.
+The QC Selection step SHALL display a `SegmentedControl` filter with five options, each annotated with a count badge: `All`, `Neutral`, `Pass`, `Fail`, `No Info`. Selecting a filter SHALL restrict visible rows to those matching that status. The default SHALL be `All`. In multi-reviewer mode, statuses and counts SHALL be scoped to the active reviewer's visit and run ratings only.
 
 #### Scenario: All filter selected on first render
 
@@ -106,28 +113,43 @@ The QC Selection step SHALL display a `SegmentedControl` filter with five option
 - **WHEN** the user toggles a row from Neutral to Pass and the displayed verdict becomes Pass
 - **THEN** the count badge for `Neutral` SHALL decrement by 1, the count badge for `Pass` SHALL increment by 1, and if the active filter is `Neutral` the row SHALL no longer be visible
 
+#### Scenario: Enter a Fail reason in a filtered work list
+
+- **WHEN** the reviewer selects Fail for a visit or ASL run in the Neutral or Pass filter
+- **THEN** the row and required reason control SHALL remain available in that filter while the draft is pending. Filter membership and counts SHALL use the previous status until a verdict is accepted. Cancelling the draft SHALL NOT count it as Fail.
+
+#### Scenario: Search by subject or group
+
+- **WHEN** the reviewer searches the work list
+- **THEN** search SHALL match group labels and subject labels case-insensitively, accepting subject labels with or without the `sub-` prefix and preserving leading zeros.
+
 ### Requirement: Neutral Gate For Step Progression
 
-The stepper's "Next" button proceeding from QC Selection SHALL be disabled whenever any required reviewer has at least one eligible Neutral row. In multi-reviewer mode, the gate SHALL evaluate all reviewers, not only the active reviewer or current filter. In single-reviewer mode, it SHALL evaluate the flat verdict map. The gate SHALL be re-evaluated on every verdict change. No Info rows SHALL NOT block progression or appear in manifest aggregation.
+Next, step selection and restored preview access SHALL require every reviewer to rate each eligible visit and each actual ASL run of that visit. Visit-level QC eligibility SHALL apply to all runs in the visit. Search, pagination, collapsed rows and reviewer selection SHALL NOT relax the gate. Unfinished Fail/notes drafts SHALL retain their current guards.
 
 #### Scenario: Next disabled while any reviewer has Neutral rows
 
-- **WHEN** reviewer `r1` has resolved all verdicts but reviewer `r2` still has 3 eligible Neutral rows
-- **THEN** the Next button SHALL be disabled and SHALL display a tooltip indicating that all reviewers must resolve Neutral verdicts
+- **WHEN** the last reviewer completes the visit but leaves one eligible ASL run Neutral
+- **THEN** Next SHALL remain disabled even if the run is filtered out.
 
 #### Scenario: Next enabled after all reviewers resolve eligible rows
 
-- **WHEN** the last eligible Neutral row for every required reviewer is set to Pass or Fail
-- **THEN** the stepper's Next button SHALL become enabled
+- **WHEN** every reviewer accepts every eligible visit and run rating and finishes all drafts
+- **THEN** Next SHALL enable. A missing individual measurement or run report in an eligible visit SHALL NOT remove an acquired run from that obligation.
 
 #### Scenario: Single-reviewer gate unchanged
 
-- **WHEN** one reviewer exists (or `reviewers` is `undefined`) and all eligible rows are non-Neutral
-- **THEN** the Next button SHALL be enabled, consistent with pre-multi-reviewer behavior
+- **WHEN** there is a sole reviewer and an eligible visit with no real ASL runs
+- **THEN** the accepted visit rating alone SHALL complete review of that visit.
+
+#### Scenario: No Info is not a verdict
+
+- **WHEN** successfully loaded QC has no entry for an inventoried visit
+- **THEN** its visit and runs SHALL be displayed as No Info, remain uneditable and not block advancement, even when previous ratings remain stored. Failure of the whole QC load SHALL NOT classify visits as No Info.
 
 ### Requirement: Bulk Mark Complete As Pass
 
-The QC Selection step SHALL provide a bulk action labeled "Mark all complete→Pass" that sets Pass on every row whose Structural and ASL `ModuleDisplayStatus` are both `complete` and whose displayed verdict is not No Info. Rows already set to another verdict SHALL be overwritten. In multi-reviewer mode, the action SHALL write only to `verdicts[activeReviewerId]`; other reviewer slices SHALL remain unchanged.
+The QC Selection step SHALL provide a visit-only bulk Pass action that sets Pass on every visit whose Structural and ASL `ModuleDisplayStatus` are both `complete` and whose displayed verdict is not No Info. Visit ratings already set to another verdict SHALL be overwritten. The action SHALL leave run ratings and other reviewers' ratings unchanged.
 
 #### Scenario: Bulk action scoped to active reviewer
 
@@ -155,5 +177,43 @@ Rows whose stored verdict's `setAt` mtime does not match the current completion 
 
 #### Scenario: Toggling stale verdict clears staleness
 
-- **WHEN** the user toggles a stale row from Pass to Fail on the active reviewer's tab
-- **THEN** the active reviewer's stored verdict SHALL become `{ status: "fail", setAt: <current prior modules' completion mtime> }` and the Stale pill SHALL disappear on that tab
+- **WHEN** the user toggles a stale row from Pass to Fail on the active reviewer's tab and selects a failure reason
+- **THEN** the active reviewer's stored verdict SHALL become Fail with that reason and the current prior-module completion mtime, and the Stale pill SHALL disappear on that tab
+
+### Requirement: ASL run controls in the reviewer work list
+
+QC Selection SHALL identify visits and numbered ASL runs and reuse reviewer-scoped Neutral/Pass/Fail, reason, notes and stale handling. Run reports SHALL open on the selected run. Visit metrics and logs SHALL be labeled as visit evidence. The existing bulk Pass action SHALL explicitly target visits only. Switching targets or reviewers SHALL NOT leak or discard pending edits.
+
+#### Scenario: Explicitly fail a single run
+
+- **WHEN** the active reviewer opens run 2 under a visit, reviews its report and records Fail with a reason
+- **THEN** run 2 SHALL display that Fail for this reviewer, while the other run, the visit and other reviewers SHALL retain their own values.
+
+#### Scenario: Placeholder runs and duplicate files
+
+- **WHEN** an empty `perf/` directory has a fallback run or two actual ASL files map to the same canonical run
+- **THEN** the fallback SHALL generate zero run controls and the two physical files SHALL generate exactly one run control.
+
+### Requirement: Compare visits from QC Selection
+
+QC Selection SHALL expose **Compare visits…** on visit and actual ASL run rows for the current reviewer. A run row SHALL supply its exact run as Reference. A visit row SHALL prefill its only real run or require an explicit choice among multiple runs; neither entry SHALL guess the Compared visit. A visit without actual ASL runs SHALL NOT generate a synthetic comparison. Access and run editing SHALL respect existing project/processing guards and No Info rules.
+
+#### Scenario: Return from a filtered work list
+
+- **WHEN** a reviewer filters to `014`, Week 12 and opens its visit row with two ASL runs
+- **THEN** Reference SHALL show Week 12 and **Choose run…**, Compared SHALL be unset, and the reviewer's identity SHALL be fixed to the initiating tab. Opening the run 02 row instead SHALL select run 02 even if its map is missing.
+- **AND** returning SHALL preserve that tab, work list filters, page and existing row drafts and restore focus to the action.
+
+### Requirement: Saved visit comparisons in the reviewer's work list
+
+**Saved visit comparisons** SHALL list only the current reviewer's saved pairs, once per exact unordered pair, including in sole-reviewer mode without tabs. Each entry SHALL show subject, both visit/run labels in note-authored order, decision, reason and any **Stale** or unavailable-evidence indication. **Open comparison** SHALL restore those identities and reviewer.
+
+#### Scenario: Pair reviews stay separate from required ratings
+
+- **WHEN** two reviewers disagree about a pair, one records **Needs review**, or one has a stale pair
+- **THEN** each reviewer SHALL see only their own record. Pair records SHALL NOT assign another reviewer, add visit/run work units, change completion/filter counts, create adjudication, change agreement/κ, affect processing or exclusions, block Preview & Export, or add rows, columns or text to the ratings CSV/TSV or existing reports.
+
+#### Scenario: Reopen after the inventory changes
+
+- **WHEN** a saved run no longer exists in the current inventory
+- **THEN** the entry SHALL remain readable with the saved identities and reason. Opening it SHALL identify the missing side; the application SHALL NOT silently substitute a sibling, create a phantom work-list row, or allow a new save against a nonexistent pair.

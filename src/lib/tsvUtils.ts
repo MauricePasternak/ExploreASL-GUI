@@ -1,4 +1,5 @@
-import type { ChartPoint } from "../stores/visualizationStore";
+import type { DomainFilters_Serialize as DomainFilters } from "../generated/bindings";
+import type { ChartPoint, ScanIdentity } from "../stores/visualizationStore";
 
 export interface ParsedStatsFileName {
   metric?: string;
@@ -48,6 +49,8 @@ export function transformToChartData(
   yCol: string,
   colorByCol: string | null,
   columnTypes: Record<string, string> = {},
+  motionColumn?: string,
+  connectionColumn?: string | null,
 ): { points: ChartPoint[]; excluded: number } {
   const points: ChartPoint[] = [];
   let excluded = 0;
@@ -85,14 +88,33 @@ export function transformToChartData(
       y: yVal,
       id: `${participantId}_${run}`,
       colorBy,
+      connectionValue:
+        connectionColumn && !isMissing(row[connectionColumn]) ? row[connectionColumn] : undefined,
       participantId,
       subject,
       session,
       run,
+      meanMotion:
+        motionColumn && !isMissing(row[motionColumn]) && Number.isFinite(Number(row[motionColumn]))
+          ? Number(row[motionColumn])
+          : undefined,
     });
   }
 
   return { points, excluded };
+}
+
+export function filterChartPoints(points: ChartPoint[], filters: DomainFilters) {
+  const { xMin, xMax, yMin, yMax } = filters;
+  if (xMin !== null) points = points.filter(({ x }) => typeof x === "number" && x >= xMin);
+  if (xMax !== null) points = points.filter(({ x }) => typeof x === "number" && x <= xMax);
+  if (yMin !== null) points = points.filter(({ y }) => y >= yMin);
+  if (yMax !== null) points = points.filter(({ y }) => y <= yMax);
+  return points;
+}
+
+export function formatScanLabel({ subject, participantId, session, run }: ScanIdentity) {
+  return `${subject || participantId} · Session ${session || "—"} · Run ${run || "—"}`;
 }
 
 function isMissing(val: string | undefined): boolean {

@@ -1,11 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { commands, unwrap } from "./ipc";
+import type { SubjectQcOutputs_Serialize } from "../generated/bindings";
 
-export interface SubjectQcOutputs {
-  coverage: number;
-  spatialCov: number;
-  motion: number[];
-  motionExclusionPct: number;
-}
+/** Nonfinite native motion values serialize as null, not valid motion samples. */
+export type SubjectQcOutputs = Omit<SubjectQcOutputs_Serialize, "motion"> & { motion: number[] };
 
 /**
  * Optimizes filesystem access by calling the Tauri backend's batch fetching command.
@@ -18,11 +15,18 @@ export async function readAllSubjectQcOutputs(
     return null;
   }
   try {
-    const raw = await invoke<Record<string, SubjectQcOutputs>>("get_all_subjects_qc", {
-      projectRoot,
-      subjectSessions,
-    });
-    return raw;
+    const raw = await unwrap(commands.getAllSubjectsQc(projectRoot, subjectSessions));
+    return Object.fromEntries(
+      Object.entries(raw).map(([subject, qc]) => [
+        subject,
+        {
+          ...qc,
+          motion: qc.motion.filter(
+            (value): value is number => value !== null && Number.isFinite(value),
+          ),
+        },
+      ]),
+    );
   } catch (err) {
     console.warn("[manifestQc] failed to get batch QC from Tauri backend", err);
     return null;
@@ -36,23 +40,26 @@ export function aggregateMotionBySubject(runMotions: number[]): number | null {
 
 export function aggregateMeanSd<T extends { verdict: string }>(
   rows: T[],
-  val: (r: T) => number | undefined,
-): { mean: number | null; sd: number | null } {
+  val: (r: T) => number | null | undefined,
+): { mean: number | null; sd: number | null; n: number } {
   const vals = rows
     .filter((r) => r.verdict === "pass")
     .map(val)
-    .filter((v): v is number => v !== undefined);
-  if (vals.length === 0) return { mean: null, sd: null };
+    .filter((v): v is number => v !== undefined && v !== null);
+  const n = vals.length;
+  if (n === 0) return { mean: null, sd: null, n };
   const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-  if (vals.length < 2) return { mean, sd: null };
+  if (n < 2) return { mean, sd: null, n };
   const variance = vals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (vals.length - 1);
-  return { mean, sd: Math.sqrt(variance) };
+  return { mean, sd: Math.sqrt(variance), n };
 }
 
-export function formatMeanSd(stats: { mean: number | null; sd: number | null }): string {
-  if (stats.mean === null) return "N/A";
-  if (stats.sd === null) return `${stats.mean.toFixed(2)} (N/A)`;
-  return `${stats.mean.toFixed(2)} (${stats.sd.toFixed(2)})`;
+export function formatMeanSd(stats: { mean: number | null; sd: number | null; n: number }): string {
+  const value =
+    stats.mean === null
+      ? "N/A"
+      : `${stats.mean.toFixed(2)} (${stats.sd === null ? "N/A" : stats.sd.toFixed(2)})`;
+  return `${value}; n=${stats.n}`;
 }
 
 export function aggregateFailReasons<T extends { verdict: string; reason?: string }>(

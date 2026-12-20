@@ -1,9 +1,23 @@
 import { z } from "zod";
+import type {
+  PathPattern_Serialize as PathPattern,
+  TokenAssignment_Serialize as TokenAssignment,
+} from "../generated/bindings";
 import {
   parseCommaSeparatedNumbers,
   parseNumberOrArray,
 } from "../components/import/metadataFormUtils";
 import { normalizePulseSequenceType, normalizeManufacturer } from "../lib/bids/normalize";
+import { componentValidationMessage, sessionValidationMessage } from "../lib/stagingValidation";
+
+export type {
+  PathPattern_Serialize as PathPattern,
+  TokenAssignment_Serialize as TokenAssignment,
+  TokenTag,
+  ModalityAlias_Serialize as ModalityAlias,
+  SessionAlias,
+  SubjectRename,
+} from "../generated/bindings";
 
 const preprocessCommaNumber = (val: unknown) => {
   if (typeof val === "string") {
@@ -61,76 +75,11 @@ const CommaArraySchema = z.preprocess(
 );
 
 // =============================================================================
-// Step 1: DICOM Ingestion — Path Patterns
-// =============================================================================
-
-/**
- * A discovered structural pattern in the DICOM directory tree.
- * Multiple paths share the same "signature" (structural shape).
- */
-export const PathPatternSchema = z.object({
-  /** Human-readable signature, e.g. "SUBJECT/FIXED_DICOM/VARYING/VARYING" */
-  signature: z.string(),
-  /** One representative full relative path for display */
-  samplePath: z.string(),
-  /** Path split by "/" — the folder-level blocks */
-  blocks: z.array(z.string()),
-  /** block index => unique values found at that depth across all matching paths */
-  uniqueNames: z.record(z.number(), z.array(z.string())),
-  /** How many paths match this pattern */
-  count: z.number().int().min(1),
-  /** The total folder depth of this pattern */
-  depth: z.number().int().min(1),
-});
-
-export type PathPattern = z.infer<typeof PathPatternSchema>;
-
-// =============================================================================
 // Step 2: Visual Path Tokenizer
 // =============================================================================
 
 /** Semantic tag for a path block */
 export const TOKEN_TAGS = ["Subject", "Session", "Run", "Modality", "Ignore"] as const;
-export const TokenTagSchema = z.enum(TOKEN_TAGS);
-export type TokenTag = z.infer<typeof TokenTagSchema>;
-
-/**
- * Assignment of a semantic tag to a specific block within a pattern.
- * blockIndex refers to the folder depth level (0-based).
- * When a folder level has sub-blocks (split by _ or -), subBlockIndex
- * identifies which sub-block within that level.
- */
-export const TokenAssignmentSchema = z.object({
-  /** Which folder depth level (0-based) */
-  blockIndex: z.number().int().min(0),
-  /** Which sub-block within the folder level (0-based). null = entire level is one token */
-  subBlockIndex: z.number().int().min(0).nullable().default(null),
-  /** The semantic tag */
-  tag: TokenTagSchema,
-});
-
-export type TokenAssignment = z.infer<typeof TokenAssignmentSchema>;
-
-/**
- * Complete tokenizer configuration for one pattern.
- * Generates the folderHierarchy regex array and tokenOrdering.
- */
-export const TokenizerConfigSchema = z.object({
-  /** Pattern signature this config applies to */
-  patternSignature: z.string(),
-  /** Generated regex array — one entry per folder depth level */
-  folderHierarchy: z.array(z.string()),
-  /**
-   * ExploreASL tokenOrdering: [Subject, Visit, Session, Scan]
-   * GUI mapping: Subject=Subject, Session=Visit(1), Run=Session(2), Modality=Scan(3)
-   * Values are 0-based capture group indices. -1 means "not captured" (use default).
-   */
-  tokenOrdering: z.tuple([z.number(), z.number(), z.number(), z.number()]),
-  /** Per-block tag assignments */
-  assignments: z.array(TokenAssignmentSchema),
-});
-
-export type TokenizerConfig = z.infer<typeof TokenizerConfigSchema>;
 
 // =============================================================================
 // Step 3: Alias Resolution
@@ -139,34 +88,24 @@ export type TokenizerConfig = z.infer<typeof TokenizerConfigSchema>;
 /** ExploreASL modality names */
 export const EXPLOREASL_MODALITIES = ["T1w", "T2w", "ASL4D", "M0", "FLAIR", "WMH_SEGM"] as const;
 
-export const ModalityAliasSchema = z.object({
-  /** Raw captured modality string from folder names */
-  captured: z.string(),
-  /** Mapped ExploreASL modality, or null for "Ignore" */
-  mapped: z.enum(EXPLOREASL_MODALITIES).nullable(),
+export const PortableStagingComponentSchema = z.string().superRefine((value, ctx) => {
+  const message = componentValidationMessage(value);
+  if (message) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+  }
 });
 
-export type ModalityAlias = z.infer<typeof ModalityAliasSchema>;
+export const StagingSubjectSchema = PortableStagingComponentSchema.refine(
+  (value) => /^[A-Za-z0-9]+$/.test(value) && !value.startsWith("sub-"),
+  "Subject must be ASCII alphanumeric and must not include the sub- prefix.",
+);
 
-export const SessionAliasSchema = z.object({
-  /** Raw captured session/run string */
-  captured: z.string(),
-  /** Generated alias, e.g. "ASL_1" */
-  alias: z.string(),
-  /** Chronological order (1-based) */
-  index: z.number().int().min(1),
+export const StagingModalitySchema = z.enum(EXPLOREASL_MODALITIES);
+
+export const StagingSessionSchema = z.string().superRefine((value, ctx) => {
+  const message = sessionValidationMessage(value);
+  if (message) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
 });
-
-export type SessionAlias = z.infer<typeof SessionAliasSchema>;
-
-export const SubjectRenameSchema = z.object({
-  /** Original captured subject name */
-  original: z.string(),
-  /** Target BIDS-compliant name */
-  target: z.string(),
-});
-
-export type SubjectRename = z.infer<typeof SubjectRenameSchema>;
 
 // =============================================================================
 // Step 4: BIDS ASL Metadata (studyPar.json)
@@ -240,11 +179,7 @@ function refineBidsMetadata(data: BidsAslMetadata, ctx: z.RefinementCtx) {
     });
   }
 
-  const aslContextTokens = data.ASLContext
-    ? data.ASLContext.split(",")
-        .map((t) => t.trim())
-        .filter(Boolean)
-    : [];
+  const aslContextTokens = data.ASLContext ? data.ASLContext.split(",").map((t) => t.trim()) : [];
   const hasM0Scan = aslContextTokens.includes("m0scan");
 
   if (hasM0Scan) {
@@ -272,6 +207,14 @@ function refineBidsMetadata(data: BidsAslMetadata, ctx: z.RefinementCtx) {
     }
   }
 
+  if (data.M0Type === "Estimate" && data.M0Estimate === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "M0 Estimate is required when M0 Type is 'Estimate'",
+      path: ["M0Estimate"],
+    });
+  }
+
   // Conditional validations
   const aslType = data.ArterialSpinLabelingType;
   if (aslType === "PCASL" || aslType === "CASL") {
@@ -289,6 +232,13 @@ function refineBidsMetadata(data: BidsAslMetadata, ctx: z.RefinementCtx) {
   }
 
   if (aslType === "PASL") {
+    if (data.BolusCutOffFlag === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Bolus Cut Off Flag is required for PASL; select Yes or No",
+        path: ["BolusCutOffFlag"],
+      });
+    }
     if (data.BolusCutOffFlag) {
       if (
         data.BolusCutOffDelayTime === undefined ||
@@ -321,45 +271,22 @@ function refineBidsMetadata(data: BidsAslMetadata, ctx: z.RefinementCtx) {
     }
   }
 
-  const pld = data.PostLabelingDelay;
   const bcd = data.BolusCutOffDelayTime;
 
-  if (pld !== undefined && pld !== null && bcd !== undefined && bcd !== null) {
-    const pldArray = Array.isArray(pld) ? pld : [pld];
+  if (bcd !== undefined && bcd !== null) {
     const bcdArray = Array.isArray(bcd) ? bcd : [bcd];
-
-    if (pldArray.length > 1 || bcdArray.length > 1) {
-      if (pldArray.length !== bcdArray.length) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message:
-            "Post Labeling Delay and Bolus Cut Off Delay Time must have the same number of elements",
-          path: ["PostLabelingDelay"],
-        });
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message:
-            "Post Labeling Delay and Bolus Cut Off Delay Time must have the same number of elements",
-          path: ["BolusCutOffDelayTime"],
-        });
-      } else {
-        for (let i = 0; i < pldArray.length; i++) {
-          if ((pldArray[i] === 0) !== (bcdArray[i] === 0)) {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message:
-                "Zeros in Post Labeling Delay and Bolus Cut Off Delay Time must be at the same positions",
-              path: ["PostLabelingDelay"],
-            });
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message:
-                "Zeros in Post Labeling Delay and Bolus Cut Off Delay Time must be at the same positions",
-              path: ["BolusCutOffDelayTime"],
-            });
-          }
-        }
-      }
+    if (bcdArray.some((value) => !Number.isFinite(value) || value < 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Bolus Cut Off Delay Time values must be finite, non-negative numbers",
+        path: ["BolusCutOffDelayTime"],
+      });
+    } else if (bcdArray.some((value, index) => index > 0 && value < bcdArray[index - 1])) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Bolus Cut Off Delay Time values must be monotonically increasing",
+        path: ["BolusCutOffDelayTime"],
+      });
     }
   }
 
@@ -471,13 +398,14 @@ export const BidsAslMetadataBaseSchema = z
 
     // === PASL conditional (when BolusCutOffFlag=true) ===
     BolusCutOffDelayTime: CommaNumberSchema.optional(),
-    BolusCutOffTechnique: z.enum(["Q2TIPS", "QUIPSS", "QUIPSSII"]).optional(),
+    BolusCutOffTechnique: z.string().optional(),
 
     // === Recommended ===
     BackgroundSuppression: z.boolean().optional(),
     BackgroundSuppressionNumberPulses: z.number().optional(),
     BackgroundSuppressionPulseTime: CommaArraySchema.optional(),
     VascularCrushing: z.boolean().optional(),
+    TotalAcquiredPairs: z.number().int().positive().optional(),
 
     RepetitionTimePreparation: z.number().optional(),
     FlipAngle: CommaNumberSchema.optional(),
@@ -494,6 +422,7 @@ export const BidsAslMetadataBaseSchema = z
 
     // === M0 ===
     M0Type: z.enum(["Separate", "Included", "Absent", "Estimate"]).optional(),
+    M0Estimate: z.number().positive().optional(),
     M0_GMScaleFactor: z.number().positive().optional(),
 
     // === ExploreASL-specific ===
@@ -505,10 +434,7 @@ export const BidsAslMetadataBaseSchema = z
       .refine(
         (val) => {
           if (!val) return false;
-          const tokens = val
-            .split(",")
-            .map((t) => t.trim())
-            .filter(Boolean);
+          const tokens = val.split(",").map((t) => t.trim());
           const valid = new Set(["control", "label", "m0scan", "deltam"]);
           return tokens.length > 0 && tokens.every((t) => valid.has(t));
         },
@@ -575,15 +501,143 @@ export type SourcestructureJson = z.infer<typeof SourcestructureJsonSchema>;
 // =============================================================================
 
 export const IMPORT_STEPS = ["DCM2NII", "NII2BIDS"] as const;
-export const IMPORT_STATUSES = ["pending", "running", "completed", "failed", "cancelled"] as const;
-export const IMPORT_EXECUTION_PHASES = [
-  "idle",
-  "preparing",
+const IMPORT_STATUSES = [
+  "pending",
   "running",
   "completed",
   "failed",
   "cancelled",
+  "interrupted",
 ] as const;
+export const ImportLifecycleSchema = z.enum([
+  "idle",
+  "preparing",
+  "running",
+  "finalizing",
+  "completed",
+  "failed",
+  "cancelling",
+  "cancelled",
+  "interrupted",
+]);
+export type ImportLifecycle = z.infer<typeof ImportLifecycleSchema>;
+
+export const ImportStructuredErrorSchema = z
+  .object({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    subject: z.string().min(1).optional(),
+    stagingIssues: z
+      .array(
+        z
+          .object({
+            code: z.string().min(1),
+            field: z.enum([
+              "subject",
+              "session",
+              "run",
+              "runAlias",
+              "modality",
+              "sourcePath",
+              "destination",
+            ]),
+            entryIndex: z.number().int().nonnegative().optional(),
+            conflictingEntryIndex: z.number().int().nonnegative().optional(),
+            message: z.string().min(1),
+            suggestion: z.string().optional(),
+          })
+          .strict(),
+      )
+      .optional(),
+  })
+  .strict();
+export const ImportExitEvidenceSchema = z
+  .object({ exitCode: z.number().int(), successful: z.boolean() })
+  .strict();
+export const ImportSubjectOutcomeSchema = z
+  .object({
+    subject: z.string().min(1),
+    outcome: z.enum(["verified", "committed", "failed", "cancelled", "interrupted"]),
+    readyLockVerified: z.boolean(),
+    rawdataVerified: z.boolean(),
+    committed: z.boolean(),
+    error: ImportStructuredErrorSchema.optional(),
+  })
+  .strict();
+export const ImportRelocationSubjectSchema = z
+  .object({
+    subject: z.string(),
+    status: z.enum(["committed", "rolledBack", "recoveryRequired"]),
+    phase: z.string(),
+    message: z.string().nullable(),
+  })
+  .strict();
+export const ImportRelocationOutcomeSchema = z
+  .object({
+    planId: z.string(),
+    generation: z.number().int().nonnegative(),
+    subjects: z.array(ImportRelocationSubjectSchema),
+    stagingCleanupComplete: z.boolean(),
+  })
+  .strict();
+export const ImportRunSnapshotSchema = z
+  .object({
+    runId: z.string().min(1),
+    lifecycle: ImportLifecycleSchema.exclude(["idle"]),
+    ownershipGeneration: z.number().int().nonnegative(),
+    profileId: z.string(),
+    selectedSubjects: z.array(z.string().min(1)),
+    createdAtMs: z.number().nonnegative(),
+    updatedAtMs: z.number().nonnegative(),
+    exitEvidence: ImportExitEvidenceSchema.optional(),
+    subjectOutcomes: z.array(ImportSubjectOutcomeSchema),
+    relocationOutcome: ImportRelocationOutcomeSchema.optional(),
+    error: ImportStructuredErrorSchema.optional(),
+    terminalResult: z.enum(["completed", "failed", "cancelled", "interrupted"]).optional(),
+    /** Released records omit this field; interrupted recovery requires it. */
+    confirmationRequired: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((snapshot, context) => {
+    const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(
+      snapshot.lifecycle,
+    );
+    if (terminal !== (snapshot.terminalResult !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        path: ["terminalResult"],
+        message: "Terminal lifecycle and terminalResult must appear together.",
+      });
+    }
+    if (snapshot.terminalResult && snapshot.terminalResult !== snapshot.lifecycle) {
+      context.addIssue({
+        code: "custom",
+        path: ["terminalResult"],
+        message: "terminalResult must match lifecycle.",
+      });
+    }
+    const selected = new Set(snapshot.selectedSubjects.map((subject) => subject.toLowerCase()));
+    const outcomes = new Set<string>();
+    for (const outcome of snapshot.subjectOutcomes) {
+      const key = outcome.subject.toLowerCase();
+      if (!selected.has(key) || outcomes.has(key)) {
+        context.addIssue({
+          code: "custom",
+          path: ["subjectOutcomes"],
+          message: "Subject outcomes must be unique and within selectedSubjects.",
+        });
+      }
+      outcomes.add(key);
+      if (outcome.committed !== (outcome.outcome === "committed")) {
+        context.addIssue({
+          code: "custom",
+          path: ["subjectOutcomes"],
+          message: "Committed flag and outcome disagree.",
+        });
+      }
+    }
+  });
+export type ImportRunSnapshot = z.infer<typeof ImportRunSnapshotSchema>;
 
 export const ImportProgressSchema = z.object({
   subject: z.string(),
@@ -609,7 +663,7 @@ export const MetadataGroupSchema = z.object({
   bidsParams: BidsAslMetadataBaseSchema,
 });
 
-export type MetadataGroup = z.infer<typeof MetadataGroupSchema>;
+export type { MetadataGroup_Serialize as MetadataGroup } from "../generated/bindings";
 
 export const DerivedMetadataGroupSchema = MetadataGroupSchema.extend({
   vendor: z.string(),
@@ -625,54 +679,7 @@ export const DerivedMetadataGroupSchema = MetadataGroupSchema.extend({
 
 export type DerivedMetadataGroup = z.infer<typeof DerivedMetadataGroupSchema>;
 
-/** A row in the subjects DataTable for metadata group assignment */
-export const SubjectRowSchema = z.object({
-  /** Unique row ID: "subject/session" */
-  id: z.string(),
-  subject: z.string(),
-  session: z.string(),
-  /** ID of the MetadataGroup this row belongs to */
-  groupId: z.string(),
-});
-
-export type SubjectRow = z.infer<typeof SubjectRowSchema>;
-
-// =============================================================================
-// Import Snapshot (staleness detection)
-// =============================================================================
-
-export const ImportSnapshotSchema = z.object({
-  sourceDataPath: z.string(),
-  pathPatterns: z.array(PathPatternSchema),
-  tokenizerConfigs: z.record(z.string(), z.array(TokenAssignmentSchema)),
-  bMatchDirectories: z.boolean(),
-  modalityAliases: z.array(ModalityAliasSchema),
-  sessionAliases: z.array(SessionAliasSchema),
-  runAliases: z.array(SessionAliasSchema),
-  subjectRenames: z.array(SubjectRenameSchema),
-  metadataGroups: z.array(MetadataGroupSchema),
-  subjectRows: z.array(SubjectRowSchema),
-  selectedProfileId: z.string().optional(),
-});
-
-export type ImportSnapshot = z.infer<typeof ImportSnapshotSchema>;
-
-export const MappingStateSchema = z.object({
-  sourceDataPath: z.string().optional(),
-  rawPaths: z.array(z.string()).optional(),
-  pathPatterns: z.array(PathPatternSchema).optional(),
-  bMatchDirectories: z.boolean().optional(),
-  ingestionComplete: z.boolean().optional(),
-  tokenizerConfigs: z.record(z.string(), z.array(TokenAssignmentSchema)).optional(),
-  modalityAliases: z.array(ModalityAliasSchema).optional(),
-  sessionAliases: z.array(SessionAliasSchema).optional(),
-  runAliases: z.array(SessionAliasSchema).optional(),
-  subjectRenames: z.array(SubjectRenameSchema).optional(),
-  metadataGroups: z.array(MetadataGroupSchema).optional(),
-  subjectRows: z.array(SubjectRowSchema).optional(),
-});
-
-export type MappingState = z.infer<typeof MappingStateSchema>;
+export type { SubjectRow, ImportSnapshot_Serialize as ImportSnapshot } from "../generated/bindings";
 
 // =============================================================================
 // Staging Entry (for symlink tree creation)
@@ -680,10 +687,15 @@ export type MappingState = z.infer<typeof MappingStateSchema>;
 
 /** Maps a raw DICOM path to the normalized 4-level staging path */
 export const StagingEntrySchema = z.object({
-  subject: z.string(),
-  session: z.string(),
-  run: z.string(),
-  modality: z.string(),
+  subject: StagingSubjectSchema,
+  session: StagingSessionSchema,
+  run: PortableStagingComponentSchema,
+  runAlias: PortableStagingComponentSchema,
+  modality: StagingModalitySchema,
+  /** Original logical tokens used for collision and one-to-one mapping checks. */
+  originalSubject: z.string().min(1),
+  originalSession: z.string().min(1),
+  originalRun: z.string().min(1),
   /** Absolute path to the original DICOM directory or file */
   sourcePath: z.string(),
 });

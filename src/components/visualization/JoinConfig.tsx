@@ -1,175 +1,210 @@
+import { comboboxTestIds } from "../common/comboboxTestIds";
 import {
   Alert,
   Button,
   Checkbox,
   Group,
+  Modal,
   Paper,
+  Pill,
   Select,
   Stack,
   TagsInput,
   Text,
 } from "@mantine/core";
-import { IconUpload } from "@tabler/icons-react";
-import { invoke } from "@tauri-apps/api/core";
+import { IconAlertTriangle, IconUpload } from "@tabler/icons-react";
+import { commands, unwrap } from "../../lib/ipc";
+import type { ExternalDataInspection_Serialize as ExternalInspection } from "../../generated/bindings";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 
 import { useProjectStore } from "../../stores/projectStore";
-import { useVisualizationStore } from "../../stores/visualizationStore";
+import {
+  acceptedVisualizationSettings,
+  externalSourcePath,
+  useVisualizationStore,
+  visualizationSettings,
+  type ExternalSource,
+} from "../../stores/visualizationStore";
 import JoinDiagram from "./JoinDiagram";
 import SanityChecks from "./SanityChecks";
+import PathEntryButton from "../common/PathEntryButton";
+import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
+import { inspectSourcePath, resolveLogicalSource } from "../../lib/projectPaths";
 
 const DEFAULT_NA_TOKENS = ["", "NaN", "NA", "n/a", "<NA>"];
 const IDENTIFIER_COLUMNS = ["participant_id", "subject", "session", "run"];
 
-export default function JoinConfig() {
-  const joinConfig = useVisualizationStore((s) => s.joinConfig);
-  const setJoinConfig = useVisualizationStore((s) => s.setJoinConfig);
-  const qcbfSource = useVisualizationStore((s) => s.qcbfSource);
-  const inspection = useVisualizationStore((s) => s.inspection);
-  const project = useProjectStore((s) => s.project);
-  const [extInspection, setExtInspection] = useState<{
-    columns: Array<{ name: string; inferredType: string; levels: string[]; isIdentifier: boolean }>;
-    rowCount: number;
-    fileHash: string;
-    sheetName: string | null;
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+function previewKey(
+  generation: number,
+  path: string,
+  hash: string,
+  sheet: string | null,
+  delimiter: string,
+) {
+  return JSON.stringify([generation, path, hash, sheet, delimiter]);
+}
 
-  const lastInspectedRef = useRef<{ path: string; hash: string; delimiter: string } | null>(null);
+export default function JoinConfig() {
+  const joinConfig = useProjectStore((s) => visualizationSettings(s.project).joinConfig);
+  const setJoinConfig = useVisualizationStore((s) => s.setJoinConfig);
+  const qcbfSource = useProjectStore((s) => visualizationSettings(s.project).qcbfSource);
+  const inspection = useVisualizationStore((s) => s.inspection);
+  const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
+  const generation = useProjectStore((s) => s.project?.activationGeneration);
+  const externalSourceAvailability = useVisualizationStore((s) => s.externalSourceAvailability);
+  const setExternalSourceAvailability = useVisualizationStore(
+    (s) => s.setExternalSourceAvailability,
+  );
+  const relinkMatchingExternalSource = useVisualizationStore((s) => s.relinkMatchingExternalSource);
+  const relinkChangedExternalSource = useVisualizationStore((s) => s.relinkChangedExternalSource);
+  const [extInspection, setExtInspection] = useState<ExternalInspection | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingRelink, setPendingRelink] = useState<ExternalSource | null>(null);
+
+  const selectionPreview = useRef<{ key: string; inspection: ExternalInspection } | null>(null);
+  const savedPath = joinConfig ? externalSourcePath(joinConfig.externalSource) : "";
+  const savedHash = joinConfig?.externalSource.fileHash;
+  const savedSheet = joinConfig?.externalSource.sheetName ?? null;
+  const savedDelimiter = joinConfig?.delimiter ?? "auto";
+  const pickerPath =
+    projectRoot && joinConfig?.externalSource.relativePath
+      ? resolveLogicalSource(projectRoot, joinConfig.externalSource.relativePath, "dicom")
+      : savedPath || undefined;
 
   useEffect(() => {
-    if (!joinConfig) {
-      lastInspectedRef.current = null;
-      return;
-    }
-
-    const currentPath = joinConfig.externalSource.absolutePath;
-    const currentHash = joinConfig.externalSource.fileHash;
-    const currentDelimiter = joinConfig.delimiter;
-
-    if (
-      extInspection &&
-      lastInspectedRef.current &&
-      lastInspectedRef.current.path === currentPath &&
-      lastInspectedRef.current.hash === currentHash &&
-      lastInspectedRef.current.delimiter === currentDelimiter
-    ) {
-      return;
-    }
+    if (generation === undefined || !savedPath || savedHash === undefined) return;
 
     let active = true;
-    async function loadExt() {
+    const lease = captureProjectLease();
+    const loadExt = async () => {
       try {
-        console.log(
-          "[JoinConfig] Inspecting external file:",
-          currentPath,
-          "with delimiter:",
-          currentDelimiter,
-        );
-        const result = await invoke<{
-          columns: Array<{
-            name: string;
-            inferredType: string;
-            levels: string[];
-            isIdentifier: boolean;
-          }>;
-          rowCount: number;
-          fileHash: string;
-          sheetName: string | null;
-        }>("inspect_external_data", {
-          absolutePath: currentPath,
-          delimiter: currentDelimiter,
-        });
-        if (active) {
-          console.log("[JoinConfig] External file inspection success:", result);
+        const key = previewKey(generation, savedPath, savedHash, savedSheet, savedDelimiter);
+        const preview = selectionPreview.current;
+        const result = await (preview?.key === key
+          ? preview.inspection
+          : unwrap(
+              commands.inspectExternalData(generation, savedPath, savedSheet, savedDelimiter),
+            ));
+        if (active && (!lease || isCurrentProjectLease(lease))) {
+          if (preview?.key === key && selectionPreview.current === preview) {
+            selectionPreview.current = null;
+          }
           setExtInspection(result);
-          lastInspectedRef.current = {
-            path: currentPath,
-            hash: currentHash,
-            delimiter: currentDelimiter,
-          };
+          setExternalSourceAvailability(
+            result.fileHash === savedHash
+              ? { status: "available", savedPath, message: null }
+              : {
+                  status: "changed",
+                  savedPath,
+                  message:
+                    "External data content changed. Relink and confirm before resetting dependent visualization setup.",
+                },
+          );
         }
       } catch (err) {
-        if (active) {
+        if (active && (!lease || isCurrentProjectLease(lease))) {
           console.error("[JoinConfig] Failed to inspect external file:", err);
           setError(
             `Failed to inspect external file: ${err instanceof Error ? err.message : "Unknown error"}`,
           );
+          setExternalSourceAvailability({
+            status: "unreadable",
+            savedPath,
+            message:
+              "The saved external visualization file is missing or unreadable. Relink it to restore joined data.",
+          });
         }
       }
-    }
+    };
     loadExt();
     return () => {
       active = false;
     };
-  }, [joinConfig, extInspection]);
+  }, [generation, savedPath, savedHash, savedSheet, savedDelimiter, setExternalSourceAvailability]);
 
-  async function handleBrowse() {
-    let defaultPath: string | undefined = undefined;
-    if (joinConfig?.externalSource?.absolutePath) {
-      const lastSlash = Math.max(
-        joinConfig.externalSource.absolutePath.lastIndexOf("/"),
-        joinConfig.externalSource.absolutePath.lastIndexOf("\\"),
-      );
-      if (lastSlash !== -1) {
-        defaultPath = joinConfig.externalSource.absolutePath.substring(0, lastSlash);
-      }
-    } else if (project?.projectMeta?.rootPath) {
-      defaultPath = project.projectMeta.rootPath;
-    }
+  async function handleBrowse(selectedPath?: string) {
+    if (!projectRoot || generation === undefined) return;
+    const lease = captureProjectLease();
+    const defaultPath =
+      pickerPath?.replace(/[^/\\]+$/, "").replace(/([^:])[\\/]$/, "$1") || projectRoot;
 
     console.log("[JoinConfig] Browsing for external file...");
-    const selected = await open({
-      filters: [{ name: "Data files", extensions: ["csv", "tsv", "xlsx"] }],
-      multiple: false,
-      defaultPath,
-    });
+    const selected =
+      selectedPath ??
+      (await open({
+        filters: [{ name: "Data files", extensions: ["csv", "tsv", "xlsx"] }],
+        multiple: false,
+        defaultPath,
+      }));
+    if (lease && !isCurrentProjectLease(lease)) return;
     if (!selected || typeof selected !== "string") {
       console.log("[JoinConfig] File browse cancelled");
       return;
     }
     console.log("[JoinConfig] Selected file path:", selected);
-    if (!project) return;
     setError(null);
     try {
       console.log("[JoinConfig] Inspecting selected file:", selected);
-      const result = await invoke<{
-        columns: Array<{
-          name: string;
-          inferredType: string;
-          levels: string[];
-          isIdentifier: boolean;
-        }>;
-        rowCount: number;
-        fileHash: string;
-        sheetName: string | null;
-      }>("inspect_external_data", {
-        absolutePath: selected,
-        delimiter: joinConfig?.delimiter ?? "auto",
-      });
+      const path = await inspectSourcePath(projectRoot, selected);
+      if (lease && !isCurrentProjectLease(lease)) return;
+      if (!path.exists || !path.readable || path.isDirectory) {
+        throw new Error("Selected file is missing or unreadable.");
+      }
+      const result = await unwrap(
+        commands.inspectExternalData(
+          generation,
+          path.projectRelativePath ?? path.absolutePath,
+          null,
+          savedDelimiter,
+        ),
+      );
+      if (lease && !isCurrentProjectLease(lease)) return;
       console.log("[JoinConfig] Selected file inspection success:", result);
-      setExtInspection(result);
-      lastInspectedRef.current = {
-        path: selected,
-        hash: result.fileHash,
-        delimiter: joinConfig?.delimiter ?? "auto",
+      const source: ExternalSource = {
+        ...(path.projectRelativePath === null
+          ? { absolutePath: path.absolutePath }
+          : { relativePath: path.projectRelativePath }),
+        fileHash: result.fileHash,
+        sheetName: result.sheetName,
       };
-      // Reset keys to empty array when changing external data
-      const existing = joinConfig;
-      const newKeys: Array<{ left: string; right: string }> = [];
+      const key = previewKey(
+        generation,
+        externalSourcePath(source),
+        source.fileHash,
+        source.sheetName,
+        savedDelimiter,
+      );
+      const existing = acceptedVisualizationSettings().joinConfig;
+      const previous = existing?.externalSource;
+      if (
+        previous &&
+        externalSourcePath(previous) === externalSourcePath(source) &&
+        previous.fileHash === source.fileHash &&
+        previous.sheetName === source.sheetName &&
+        existing?.delimiter === savedDelimiter
+      ) {
+        setExtInspection(result);
+      } else {
+        selectionPreview.current = { key, inspection: result };
+      }
+      if (previous && result.fileHash !== previous.fileHash) {
+        setPendingRelink(source);
+        return;
+      }
+      if (existing) {
+        relinkMatchingExternalSource(source);
+        return;
+      }
       setJoinConfig({
-        externalSource: {
-          absolutePath: selected,
-          fileHash: result.fileHash,
-          sheetName: result.sheetName,
-        },
-        keys: newKeys,
-        dropRightOn: existing?.dropRightOn ?? true,
-        naTokens: existing?.naTokens ?? DEFAULT_NA_TOKENS,
-        delimiter: existing?.delimiter ?? "auto",
+        externalSource: source,
+        keys: [],
+        dropRightOn: true,
+        naTokens: DEFAULT_NA_TOKENS,
+        delimiter: "auto",
       });
     } catch (err) {
+      if (lease && !isCurrentProjectLease(lease)) return;
       console.error("[JoinConfig] Failed to inspect selected file:", err);
       setError(
         `Failed to inspect external file: ${err instanceof Error ? err.message : "Unknown error"}`,
@@ -180,94 +215,84 @@ export default function JoinConfig() {
   function handleRemoveExternal() {
     console.log("[JoinConfig] Removing external dataset join configuration");
     setJoinConfig(null);
+    setExternalSourceAvailability({ status: "unconfigured", savedPath: null, message: null });
     setExtInspection(null);
-    lastInspectedRef.current = null;
+    selectionPreview.current = null;
   }
 
   function handleAddKeyPair() {
     if (!joinConfig) return;
-    setJoinConfig({
-      ...joinConfig,
-      keys: [...joinConfig.keys, { left: "", right: "" }],
-    });
+    setJoinConfig(
+      (current) =>
+        current && {
+          ...current,
+          keys: [...current.keys, { left: "", right: "" }],
+        },
+    );
   }
 
   function handleKeyPairChange(index: number, side: "left" | "right", value: string | null) {
     if (!joinConfig) return;
-    const newKeys = joinConfig.keys.map((key, i) => {
-      if (i !== index) return key;
-      return { ...key, [side]: value ?? "" };
-    });
-    setJoinConfig({ ...joinConfig, keys: newKeys });
+    setJoinConfig(
+      (current) =>
+        current && {
+          ...current,
+          keys: current.keys.map((key, i) => (i === index ? { ...key, [side]: value ?? "" } : key)),
+        },
+    );
   }
 
   function handleRemoveKeyPair(index: number) {
     if (!joinConfig) return;
-    setJoinConfig({
-      ...joinConfig,
-      keys: joinConfig.keys.filter((_, i) => i !== index),
-    });
+    setJoinConfig(
+      (current) =>
+        current && {
+          ...current,
+          keys: current.keys.filter((_, i) => i !== index),
+        },
+    );
   }
 
   function handleNaTokensChange(tokens: string[]) {
     if (!joinConfig) return;
-    setJoinConfig({ ...joinConfig, naTokens: tokens });
+    setJoinConfig((current) => current && { ...current, naTokens: tokens });
   }
 
   function handleDropRightOnChange(checked: boolean) {
     if (!joinConfig) return;
-    setJoinConfig({ ...joinConfig, dropRightOn: checked });
-  }
-
-  async function handleDelimiterChange(value: string | null) {
-    if (!joinConfig || !project) return;
-    const newDelimiter = value ?? "auto";
-    setJoinConfig({ ...joinConfig, delimiter: newDelimiter });
-    try {
-      const result = await invoke<{
-        columns: Array<{
-          name: string;
-          inferredType: string;
-          levels: string[];
-          isIdentifier: boolean;
-        }>;
-        rowCount: number;
-        fileHash: string;
-        sheetName: string | null;
-      }>("inspect_external_data", {
-        absolutePath: joinConfig.externalSource.absolutePath,
-        delimiter: newDelimiter,
-      });
-      setExtInspection(result);
-      lastInspectedRef.current = {
-        path: joinConfig.externalSource.absolutePath,
-        hash: result.fileHash,
-        delimiter: newDelimiter,
-      };
-    } catch (err) {
-      setError(
-        `Failed to inspect external file: ${err instanceof Error ? err.message : "Unknown error"}`,
-      );
-    }
+    setJoinConfig((current) => current && { ...current, dropRightOn: checked });
   }
 
   if (!joinConfig) {
     return (
       <Stack data-testid="join-config">
-        <Paper p="md" withBorder>
+        <Paper
+          p="md"
+          withBorder
+          className="dataviz-setup-panel"
+          data-testid="external-data-optional"
+        >
           <Stack gap="sm">
             <Text fw={500}>External Data (optional)</Text>
             <Text c="dimmed" size="sm">
               Left-join covariates (Diagnosis, Age, etc.) onto your qCBF data.
             </Text>
-            <Button
-              leftSection={<IconUpload size={16} />}
-              variant="default"
-              onClick={handleBrowse}
-              data-testid="browse-external-btn"
-            >
-              Browse...
-            </Button>
+            <Group data-testid="external-data-actions">
+              <Button
+                leftSection={<IconUpload size={16} />}
+                variant="default"
+                onClick={() => void handleBrowse()}
+                data-testid="browse-external-btn"
+              >
+                Browse...
+              </Button>
+              <PathEntryButton
+                title="Select external data file"
+                testId="external-data-path"
+                extensions={["csv", "tsv", "xlsx"]}
+                onSelect={handleBrowse}
+              />
+            </Group>
             {error && <Alert color="red">{error}</Alert>}
           </Stack>
         </Paper>
@@ -284,12 +309,39 @@ export default function JoinConfig() {
 
   return (
     <Stack data-testid="join-config-active">
+      {["missing", "unreadable", "changed"].includes(externalSourceAvailability.status) && (
+        <Alert
+          color="yellow"
+          icon={<IconAlertTriangle size={16} />}
+          data-testid="external-source-warning"
+        >
+          <Stack gap="xs">
+            <Text size="sm">{externalSourceAvailability.message}</Text>
+            <Text
+              size="sm"
+              ff="monospace"
+              className="dataviz-path"
+              data-testid="external-source-path"
+            >
+              {externalSourceAvailability.savedPath}
+            </Text>
+            <Button
+              variant="light"
+              size="xs"
+              onClick={() => void handleBrowse()}
+              data-testid="external-source-relink-btn"
+            >
+              Relink
+            </Button>
+          </Stack>
+        </Alert>
+      )}
       {error && (
         <Alert color="red" data-testid="join-config-error">
           {error}
         </Alert>
       )}
-      <Paper p="md" withBorder>
+      <Paper p="md" withBorder className="dataviz-setup-panel" data-testid="external-data-source">
         <Stack gap="sm">
           <Group justify="space-between">
             <Text fw={500}>External Data</Text>
@@ -302,45 +354,117 @@ export default function JoinConfig() {
               Remove
             </Button>
           </Group>
-          <Text c="dimmed" size="sm" ff="monospace">
-            {joinConfig.externalSource.absolutePath}
-          </Text>
-          <Button
-            leftSection={<IconUpload size={16} />}
-            variant="default"
-            size="xs"
-            onClick={handleBrowse}
-            data-testid="change-external-btn"
+          <Text
+            c="dimmed"
+            size="sm"
+            ff="monospace"
+            className="dataviz-path"
+            data-testid="external-data-file"
           >
-            Change file...
-          </Button>
+            {savedPath}
+          </Text>
+          {extInspection?.fileHash === joinConfig.externalSource.fileHash && (
+            <Text size="xs" c="dimmed" data-testid="external-data-inspection">
+              {extInspection.rowCount.toLocaleString()} rows · {extInspection.columns.length}{" "}
+              columns
+              {joinConfig.externalSource.sheetName &&
+                ` · XLSX first sheet: ${joinConfig.externalSource.sheetName}`}
+            </Text>
+          )}
+          <Group data-testid="external-data-change-actions">
+            <Button
+              leftSection={<IconUpload size={16} />}
+              variant="default"
+              size="xs"
+              onClick={() => void handleBrowse()}
+              data-testid="change-external-btn"
+            >
+              Change file...
+            </Button>
+            <PathEntryButton
+              title="Select external data file"
+              testId="external-data-path"
+              defaultPath={pickerPath}
+              extensions={["csv", "tsv", "xlsx"]}
+              onSelect={handleBrowse}
+            />
+          </Group>
         </Stack>
       </Paper>
 
-      <Paper p="md" withBorder>
+      <Modal
+        opened={pendingRelink !== null}
+        onClose={() => setPendingRelink(null)}
+        title="External data content changed"
+        data-testid="external-relink-mismatch-dialog"
+        attributes={{ close: { "data-testid": "external-relink-mismatch-dialog-close" } }}
+      >
+        <Stack>
+          <Text size="sm">
+            Replacement content does not match the saved SHA-256 hash. Continuing resets join keys,
+            column types, level ordering, axes, filters, and loaded chart data.
+          </Text>
+          <Group justify="flex-end">
+            <Button
+              variant="default"
+              onClick={() => setPendingRelink(null)}
+              data-testid="external-relink-cancel-btn"
+            >
+              Cancel
+            </Button>
+            <Button
+              color="orange"
+              onClick={() => {
+                if (pendingRelink) {
+                  relinkChangedExternalSource(pendingRelink);
+                }
+                setPendingRelink(null);
+              }}
+              data-testid="external-relink-confirm-btn"
+            >
+              Relink and reset setup
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
+      <Paper p="md" withBorder className="dataviz-setup-panel" data-testid="external-data-keys">
         <Stack gap="sm">
           <Text fw={500}>Join Keys</Text>
           {keyPairs.map((pair, i) => (
-            <Group key={i} gap="xs" data-testid={`key-pair-${i}`}>
+            <Group
+              key={i}
+              gap="xs"
+              align="flex-end"
+              className="dataviz-key-pair"
+              data-testid={`key-pair-${i}`}
+            >
               <Select
+                label={`qCBF key ${i + 1}`}
                 placeholder="column from qCBF data"
                 data={leftColumns}
                 value={pair.left || null}
                 onChange={(val) => handleKeyPairChange(i, "left", val)}
-                data-testid={`key-pair-${i}-left`}
+                searchable
+                {...comboboxTestIds(`key-pair-${i}-left`)}
               />
-              <Text>↔</Text>
+              <Text pb={6} aria-hidden>
+                ↔
+              </Text>
               <Select
+                label={`External key ${i + 1}`}
                 placeholder="column from external data"
                 data={extColumns}
                 value={pair.right || null}
                 onChange={(val) => handleKeyPairChange(i, "right", val)}
-                data-testid={`key-pair-${i}-right`}
+                searchable
+                {...comboboxTestIds(`key-pair-${i}-right`)}
               />
               <Button
                 variant="subtle"
                 size="xs"
                 onClick={() => handleRemoveKeyPair(i)}
+                aria-label={`Remove key pair ${i + 1}`}
                 data-testid={`key-pair-${i}-remove`}
               >
                 Remove
@@ -355,10 +479,14 @@ export default function JoinConfig() {
           >
             Add key pair
           </Button>
+          <Text size="xs" c="dimmed" data-testid="join-readiness-help">
+            Empty or incomplete keys keep current data on Next. Complete keys execute the left join.
+            Sanity-check warnings are advisory, not progression gates.
+          </Text>
         </Stack>
       </Paper>
 
-      <Paper p="md" withBorder>
+      <Paper p="md" withBorder className="dataviz-setup-panel" data-testid="external-data-options">
         <Stack gap="sm">
           <Text fw={500}>Options</Text>
           <Checkbox
@@ -371,6 +499,7 @@ export default function JoinConfig() {
             CSV Delimiter
           </Text>
           <Select
+            aria-label="CSV delimiter"
             data={[
               { value: "auto", label: "Auto-detect" },
               { value: ",", label: "Comma (,)" },
@@ -378,8 +507,10 @@ export default function JoinConfig() {
               { value: "\t", label: "Tab (\\t)" },
             ]}
             value={joinConfig.delimiter}
-            onChange={handleDelimiterChange}
-            data-testid="delimiter-select"
+            onChange={(value) =>
+              setJoinConfig((current) => current && { ...current, delimiter: value ?? "auto" })
+            }
+            {...comboboxTestIds("delimiter-select")}
           />
           <Text fw={500} size="sm">
             Missing values
@@ -389,7 +520,17 @@ export default function JoinConfig() {
             description="Values treated as missing in the external file"
             value={joinConfig.naTokens}
             onChange={handleNaTokensChange}
-            data-testid="na-tokens-input"
+            {...comboboxTestIds("na-tokens-input")}
+            renderPill={({ option, onRemove, disabled }) => (
+              <Pill
+                withRemoveButton
+                onRemove={onRemove}
+                disabled={disabled}
+                attributes={{ remove: { "data-testid": `na-tokens-input-remove-${option.value}` } }}
+              >
+                {option.label}
+              </Pill>
+            )}
           />
           {joinConfig.naTokens.length === 0 && (
             <Alert color="yellow" data-testid="no-na-tokens-warning">
@@ -407,7 +548,7 @@ export default function JoinConfig() {
             qcbfColumns={inspection.columns
               .filter((c) => c.source === "qcbf")
               .map((c) => ({ name: c.originalName, isIdentifier: c.isIdentifier }))}
-            extFilePath={joinConfig.externalSource.absolutePath}
+            extFilePath={savedPath}
             extRowCount={extInspection.rowCount ?? 0}
             extColumns={extInspection.columns}
             keyPairs={
@@ -416,7 +557,7 @@ export default function JoinConfig() {
           />
           <SanityChecks
             qcbfRelativePath={qcbfSource?.relativePath ?? ""}
-            externalAbsolutePath={joinConfig.externalSource.absolutePath}
+            externalPath={savedPath}
             keys={keyPairs.filter((p) => p.left && p.right) as { left: string; right: string }[]}
             naTokens={joinConfig.naTokens}
             sheetName={joinConfig.externalSource.sheetName}

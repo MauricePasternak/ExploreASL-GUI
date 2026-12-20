@@ -1,43 +1,15 @@
 // ---------------------------------------------------------------------------
-// Data.par field metadata — drives conditional visibility, widgets, tiers
+// Data.par field metadata — labels, help, hints, and defaults
 // ---------------------------------------------------------------------------
 
-export type SectionId =
-  | "m0"
-  | "quantification"
-  | "generalSettings"
-  | "aslProcessing"
-  | "atlases"
-  | "structural"
-  | "environment";
-
-export type Tier = "basic" | "advanced";
-
-export type WidgetType =
-  "toggle" | "number" | "select" | "checkboxGroup" | "tags" | "numberTuple" | "selectWithCustom";
+import { PARAMETER_SWITCH_DEFAULTS } from "../generated/bindings";
 
 export interface FieldMeta {
   label: string;
   description: string;
   defaultHint: string;
   default?: unknown;
-  section: SectionId;
-  tier: Tier;
-  widget: WidgetType;
-  condition?: (state: Record<string, unknown>) => boolean;
 }
-
-// ---------------------------------------------------------------------------
-// Condition helpers
-// ---------------------------------------------------------------------------
-
-const isUseControlAsM0WithPulses = (s: Record<string, unknown>): boolean =>
-  s.M0 === "UseControlAsM0" && ((s.BackgroundSuppressionNumberPulses as number) ?? 0) > 0;
-
-const isPVCEnabled = (s: Record<string, unknown>): boolean => s.bPVCNativeSpace === true;
-
-const isExternalQuant = (s: Record<string, unknown>): boolean =>
-  s.bUseExternalQuantification === true;
 
 // ---------------------------------------------------------------------------
 // FIELD_METADATA
@@ -48,12 +20,9 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
   M0: {
     label: "M0 source",
     description:
-      "Select the M0 (equilibrium magnetization) calibration strategy. Choose 'Separate M0 scan' if you acquired a dedicated calibration scan, 'Use control as M0' to estimate it from control images, or 'Absent' to skip M0 processing entirely.",
+      "Select M0 equilibrium magnetization calibration: a separate scan, control images, or a numeric scalar calibration value. 'Absent' skips M0 processing. The GUI initially displays 'Absent'; when unset, ExploreASL chooses from available data.",
     default: "Absent",
     defaultHint: "Absent",
-    section: "m0",
-    tier: "basic",
-    widget: "selectWithCustom",
   },
   BackgroundSuppressionNumberPulses: {
     label: "Background suppression pulses",
@@ -61,19 +30,12 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "The number of background suppression pulses applied to reduce background tissue signal and improve contrast-to-noise ratio.",
     default: 0,
     defaultHint: "0",
-    section: "m0",
-    tier: "basic",
-    widget: "number",
   },
   BackgroundSuppressionPulseTime: {
-    label: "Background suppression pulse times",
+    label: "Background suppression pulse times (ms)",
     description:
-      "The exact timing (in seconds or comma-separated list of seconds) of each background suppression pulse relative to the start of labeling.",
+      "Pulse times in milliseconds after the start of labeling, as a scalar or comma-separated list. These are ExploreASL processing units, not BIDS seconds.",
     defaultHint: "",
-    section: "m0",
-    tier: "basic",
-    widget: "numberTuple",
-    condition: isUseControlAsM0WithPulses,
   },
   M0_GMScaleFactor: {
     label: "M0 grey-matter scale factor",
@@ -81,39 +43,27 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "A scaling factor applied to the M0 image to calibrate the signal in grey matter regions.",
     default: 1,
     defaultHint: "1",
-    section: "m0",
-    tier: "basic",
-    widget: "number",
   },
   bRegisterM02ASL: {
     label: "Register M0 to ASL",
     description:
-      "Align/register the M0 calibration scan to the ASL space before performing blood flow quantification to correct for head movement between scans.",
-    default: 0,
-    defaultHint: "false",
-    section: "m0",
-    tier: "basic",
-    widget: "toggle",
+      "Allow M0 registration to mean control, or T1w if mean control is unavailable. Explicit Off skips registration rather than using data-dependent selection. Registration is skipped for control-as-M0 and spiral sequences.",
+    default: PARAMETER_SWITCH_DEFAULTS.bRegisterM02ASL,
+    defaultHint: "Data-dependent when unset",
   },
   M0_conventionalProcessing: {
     label: "Legacy / Conventional M0 calibration",
     description:
-      "Enable legacy (conventional) processing of the M0 calibration scan instead of the newer standard pipeline.",
-    default: 0,
+      "Use conventional native-space M0 masking and minor smoothing instead of erosion, smoothing and extrapolation. ExploreASL disables this option for 3D acquisitions.",
+    default: PARAMETER_SWITCH_DEFAULTS.M0_conventionalProcessing,
     defaultHint: "false",
-    section: "m0",
-    tier: "advanced",
-    widget: "toggle",
   },
   RepetitionTimePreparationM0: {
-    label: "M0 repetition time (TR)",
+    label: "Legacy M0 repetition time (s)",
     description:
-      "The repetition time (TR) of the M0 preparation scan (in seconds), which is used to correct for T1 relaxation effects.",
+      "Legacy value retained for saved projects. The audited ExploreASL 2.0.0_BETA processing code does not read x.Q.RepetitionTimePreparationM0; M0 recovery correction reads RepetitionTimePreparation or RepetitionTime from scan metadata. This key is used during import, not as a processing override.",
     default: [],
     defaultHint: "",
-    section: "m0",
-    tier: "advanced",
-    widget: "number",
   },
 
   // === quantification ===
@@ -123,9 +73,6 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "The number of physical/tissue compartments modeled in the kinetic quantification. Usually set to 1 (single-compartment model).",
     default: 1,
     defaultHint: "Single compartment model",
-    section: "quantification",
-    tier: "basic",
-    widget: "select",
   },
   Lambda: {
     label: "Blood-brain partition coefficient (λ)",
@@ -133,154 +80,103 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "The blood-brain partition coefficient (water solubility ratio between brain tissue and blood). Standard value is 0.9 mL/g.",
     default: 0.9,
     defaultHint: "0.9",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
   },
   T2art: {
     label: "T2 of arterial blood",
     description: "The transverse relaxation time (T2) of arterial blood in milliseconds.",
     default: 165,
-    defaultHint: "165",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "165 at 3 T; field-dependent",
   },
   T1blood: {
     label: "T1 of arterial blood",
     description:
       "The longitudinal relaxation time (T1) of arterial blood in milliseconds. Typically 1650 ms at 3 Tesla.",
     default: 1650,
-    defaultHint: "1650",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "1650 at 3 T; field-dependent",
   },
   T1GM: {
     label: "T1 of grey matter",
     description:
       "The longitudinal relaxation time (T1) of grey matter tissue in milliseconds (typically 1240 ms).",
     default: 1240,
-    defaultHint: "1240",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "1240 at 3 T; field-dependent",
   },
   T1WM: {
     label: "T1 of white matter",
     description:
       "The longitudinal relaxation time (T1) of white matter tissue in milliseconds (typically 800 ms).",
     default: 800,
-    defaultHint: "800",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "800 at 3 T; field-dependent",
   },
   T2GM: {
     label: "T2 of grey matter",
     description:
       "The transverse relaxation time (T2) of grey matter tissue in milliseconds (typically 85 ms).",
     default: 85,
-    defaultHint: "85",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "85 at 3 T; field-dependent",
   },
   T2WM: {
     label: "T2 of white matter",
     description:
-      "The transverse relaxation time (T2) of white matter tissue in milliseconds (typically 76 ms).",
+      "White-matter T2 in milliseconds. ExploreASL defaults to 75 ms at 3 T and 86 ms at 1.5 T when unset.",
     default: 76,
-    defaultHint: "76",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "75 at 3 T; field-dependent",
   },
   T2tissueMultiTE: {
     label: "T2 tissue (multi-TE)",
     description:
       "The transverse relaxation time (T2) of brain tissue in milliseconds, used specifically for multi-echo-time (multi-TE) ASL sequences.",
     default: 85,
-    defaultHint: "85",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "85 at 3 T; field-dependent",
   },
   bUseExternalQuantification: {
     label: "Use external quantification",
     description:
-      "Enable external toolboxes (like FSL BASIL) for blood flow quantification instead of the built-in ExploreASL quantification model.",
-    default: false,
-    defaultHint: "false",
-    section: "quantification",
-    tier: "advanced",
-    widget: "toggle",
+      "Request external quantification with BASIL, FABBER or VABY. Explicit Off overrides ExploreASL's data-dependent selection, including for multi-PLD or multi-TE acquisitions; review this choice for your data.",
+    default: PARAMETER_SWITCH_DEFAULTS.bUseExternalQuantification,
+    defaultHint: "Data-dependent when unset",
   },
   ExternalQuantificationType: {
     label: "External quantification type",
     description:
       "The specific external quantification engine to run (e.g. BASIL, FABBER, or VABY).",
     default: "BASIL",
-    defaultHint: "BASIL",
-    section: "quantification",
-    tier: "advanced",
-    widget: "select",
-    condition: isExternalQuant,
+    defaultHint: "Data-dependent when unset",
   },
   ExternalQuantificationSmoothGaussianMM: {
     label: "External quantification smoothing (mm)",
     description:
-      "Apply Gaussian smoothing (Full Width at Half Maximum in millimeters) during the external quantification process.",
+      "Optional extra Gaussian smoothing of PWI input, with FWHM in millimeters. When unset, no extra smoothing is requested. ExploreASL rounds the width to voxel units.",
     default: [5, 5, 1],
-    defaultHint: "5, 5, 1",
-    section: "quantification",
-    tier: "advanced",
-    widget: "numberTuple",
-    condition: isExternalQuant,
+    defaultHint: "No extra smoothing when unset",
   },
   bMaskingExternal: {
     label: "Mask external quantification",
     description:
       "Enable spatial brain masking during external quantification to limit calculations to brain tissue.",
-    default: true,
+    default: PARAMETER_SWITCH_DEFAULTS.bMaskingExternal,
     defaultHint: "true",
-    section: "quantification",
-    tier: "advanced",
-    widget: "toggle",
-    condition: isExternalQuant,
   },
   bSpatialBASIL: {
     label: "Spatial regularization (BASIL)",
     description:
       "Enable spatial regularization/smoothing in the BASIL model to improve signal coherence across neighboring voxels.",
-    default: false,
+    default: PARAMETER_SWITCH_DEFAULTS.bSpatialBASIL,
     defaultHint: "false",
-    section: "quantification",
-    tier: "advanced",
-    widget: "toggle",
-    condition: isExternalQuant,
   },
   bInferT1BASIL: {
     label: "Infer T1 in BASIL",
     description:
-      "Allow the BASIL quantification model to dynamically estimate/infer the local T1 relaxation values rather than using a fixed assumption.",
-    default: false,
+      "Infer variable T1 values in BASIL for multi-PLD data. This option is ignored for single-PLD data and disabled in low-quality mode.",
+    default: PARAMETER_SWITCH_DEFAULTS.bInferT1BASIL,
     defaultHint: "false",
-    section: "quantification",
-    tier: "advanced",
-    widget: "toggle",
-    condition: isExternalQuant,
   },
   bInferATTBASIL: {
-    label: "Infer ATT in BASIL",
+    label: "Infer ATT in BASIL (legacy, unsupported in audited checkout)",
     description:
-      "Allow the BASIL model to dynamically estimate/infer the arterial transit time (ATT / blood arrival time).",
-    default: true,
-    defaultHint: "true",
-    section: "quantification",
-    tier: "advanced",
-    widget: "toggle",
-    condition: isExternalQuant,
+      "Retained for saved-project compatibility. ExploreASL 2.0.0_BETA lists this legacy key but has no operative reader. It does not control ATT inference in that checkout and is not the distinct bInferArtBASIL arterial-component option.",
+    default: PARAMETER_SWITCH_DEFAULTS.bInferATTBASIL,
+    defaultHint: "No operative default in audited checkout",
   },
   ExchBASIL: {
     label: "BASIL exchange model",
@@ -288,10 +184,6 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "Specify the water exchange model between blood vessels and brain tissue (e.g. simple single-stage or multi-compartment model).",
     default: "simple",
     defaultHint: "Simple single-compartment model with T1 of blood",
-    section: "quantification",
-    tier: "advanced",
-    widget: "select",
-    condition: isExternalQuant,
   },
   DispBASIL: {
     label: "BASIL model of the label bolus dispersion",
@@ -299,32 +191,20 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "Specify how the arterial bolus dispersion is modeled as it travels through the vasculature (e.g. none, Gaussian, or Gamma distribution).",
     default: "none",
     defaultHint: "None",
-    section: "quantification",
-    tier: "advanced",
-    widget: "select",
-    condition: isExternalQuant,
   },
   ATTSDBASIL: {
-    label: "BASIL ATT standard deviation",
+    label: "BASIL ATT prior standard deviation (s)",
     description:
-      "The expected variation/standard deviation of the arterial transit time (ATT) prior assumption within BASIL.",
+      "Standard deviation of the arterial transit time prior in seconds, passed to BASIL as --batsd for multi-PLD data.",
     default: 1.0,
     defaultHint: "1.0",
-    section: "quantification",
-    tier: "advanced",
-    widget: "number",
-    condition: isExternalQuant,
   },
   bCleanUpExternal: {
     label: "Clean up external quantification",
     description:
-      "Delete temporary and intermediate calculation files generated by the external quantification engine once finished.",
-    default: false,
-    defaultHint: "false",
-    section: "quantification",
-    tier: "advanced",
-    widget: "toggle",
-    condition: isExternalQuant,
+      "Delete external quantification intermediates after processing. The GUI's explicit initially Off choice overrides ExploreASL's true default when unset.",
+    default: PARAMETER_SWITCH_DEFAULTS.bCleanUpExternal,
+    defaultHint: "Explicit GUI choice",
   },
 
   // === generalSettings ===
@@ -334,169 +214,117 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "Specify processing quality level. Select 'Normal processing' for full-quality final analysis, or 'Fast try-out mode' for rapid testing with reduced resolution and iterations.",
     default: 1,
     defaultHint: "Normal processing",
-    section: "generalSettings",
-    tier: "basic",
-    widget: "select",
   },
   DELETETEMP: {
     label: "Delete temporary files",
     description:
       "Automatically remove intermediate files and temporary data after processing is complete to save storage space.",
-    default: 1,
+    default: PARAMETER_SWITCH_DEFAULTS.DELETETEMP,
     defaultHint: "1",
-    section: "generalSettings",
-    tier: "advanced",
-    widget: "toggle",
   },
   SkipIfNoFlair: {
     label: "Skip if no FLAIR",
-    description: "Skip processing for any subjects/sessions that do not have a FLAIR image.",
+    description:
+      "Skip the structural module for a subject/session without a FLAIR image. This does not skip the ASL module.",
     default: 0,
     defaultHint: "0",
-    section: "generalSettings",
-    tier: "advanced",
-    widget: "toggle",
   },
   SkipIfNoASL: {
     label: "Skip if no ASL",
-    description: "Skip processing for any subjects/sessions that do not have an ASL image.",
+    description: "Skip the structural module for a subject/session without an ASL image.",
     default: 0,
     defaultHint: "0",
-    section: "generalSettings",
-    tier: "advanced",
-    widget: "toggle",
   },
   SkipIfNoM0: {
     label: "Skip if no M0",
     description:
-      "Skip processing for any subjects/sessions that do not have an M0 calibration image.",
+      "Skip the structural module for a subject/session without an M0 calibration image.",
     default: 0,
     defaultHint: "0",
-    section: "generalSettings",
-    tier: "advanced",
-    widget: "toggle",
   },
   bLesionFilling: {
     label: "Lesion filling",
     description:
-      "Fill white-matter lesions with surrounding normal tissue signal before structural segmentation, reducing tissue segmentation errors.",
-    default: false,
-    defaultHint: "false",
-    section: "generalSettings",
-    tier: "advanced",
-    widget: "toggle",
+      "Fill white-matter lesions with surrounding normal tissue signal before structural segmentation. The GUI's explicit initially Off choice overrides ExploreASL's true default when unset.",
+    default: PARAMETER_SWITCH_DEFAULTS.bLesionFilling,
+    defaultHint: "Explicit GUI choice",
   },
   bAutoACPC: {
     label: "Auto AC-PC alignment",
     description:
       "Automatically orient and align anatomical images along the Anterior Commissure - Posterior Commissure (AC-PC) line.",
-    default: true,
+    default: PARAMETER_SWITCH_DEFAULTS.bAutoACPC,
     defaultHint: "true",
-    section: "generalSettings",
-    tier: "advanced",
-    widget: "toggle",
   },
   enableMetadataGroupingCorrection: {
     label: "Enable Metadata-grouping difference correction",
     description:
       "Generate or modify participants.tsv (at derivatives/ExploreASL/participants.tsv) and participants.json before starting the pipeline. Columns participant_id, session, and site (whitespace replaced with underscores, mapped from your metadata groups and subject row assignments) will be ensured.",
-    default: false,
+    default: PARAMETER_SWITCH_DEFAULTS.enableMetadataGroupingCorrection,
     defaultHint: "false",
-    section: "generalSettings",
-    tier: "basic",
-    widget: "toggle",
   },
 
   // === aslProcessing ===
   motionCorrection: {
     label: "Motion correction",
     description: "Enable head motion correction for the ASL timeseries using SPM realignment.",
-    default: 1,
+    default: PARAMETER_SWITCH_DEFAULTS.motionCorrection,
     defaultHint: "1",
-    section: "aslProcessing",
-    tier: "basic",
-    widget: "toggle",
   },
   bTopUp: {
     label: "FSL Topup distortion correction",
     description:
-      "Enable FSL TopUp distortion correction if a calibration scan with reversed phase encoding direction is available.",
-    default: false,
-    defaultHint: "false",
-    section: "aslProcessing",
-    tier: "basic",
-    widget: "toggle",
+      "Request FSL TopUp distortion correction. Explicit Off overrides automatic selection from reversed phase-encoding scans. ExploreASL skips TopUp when merging ASL sessions. Review the explicit choice for your acquisition.",
+    default: PARAMETER_SWITCH_DEFAULTS.bTopUp,
+    defaultHint: "Explicit GUI choice",
   },
   bPVCNativeSpace: {
     label: "Native-space partial volume correction (PVC)",
     description:
-      "Correct for partial volume effects (mixing of grey matter, white matter, and CSF within a voxel) in native space before standardizing the images.",
-    default: 0,
+      "Correct partial volume effects in native space. The GUI's explicit initial choice is Off. Existing missing choices display proposed Off until explicitly accepted; this is GUI policy, not a claim of scientific suitability.",
+    default: PARAMETER_SWITCH_DEFAULTS.bPVCNativeSpace,
     defaultHint: "0",
-    section: "aslProcessing",
-    tier: "basic",
-    widget: "toggle",
   },
   bPVCGaussianMM: {
     label: "PVC smoothing kernel shape",
     description: "Select the type of kernel used for partial volume correction.",
     default: 0,
     defaultHint: "0",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "select",
-    condition: isPVCEnabled,
   },
   PVCNativeSpaceKernel: {
     label: "PVC native-space kernel",
     description:
-      "Define the dimensions (Left-Right [LR], Anterior-Posterior [AP], Inferior-Superior [IS]) of the local kernel used for native-space partial volume correction.",
+      "Flat kernel dimensions are in voxels, default [5, 5, 1]. Gaussian kernel FWHM is in millimeters, default [10, 10, 4]. Unset kernel values let ExploreASL choose according to kernel shape.",
     default: [5, 5, 1],
     defaultHint: "5, 5, 1",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "numberTuple",
-    condition: isPVCEnabled,
   },
   SaveCBF4D: {
     label: "Save 4D CBF",
     description:
       "Save individual cerebral blood flow (CBF) volumes sequentially as a 4D timeseries rather than just the averaged 3D map.",
-    default: false,
+    default: PARAMETER_SWITCH_DEFAULTS.SaveCBF4D,
     defaultHint: "false",
-    section: "aslProcessing",
-    tier: "basic",
-    widget: "toggle",
   },
   SpikeRemovalThreshold: {
-    label: "Spike removal threshold",
+    label: "Relative spike removal threshold",
     description:
-      "The statistical threshold (Z-score) used to detect and filter out sudden signal spikes (e.g. due to motion or scanner instability) in the ASL timeseries.",
+      "Fractional t-statistic improvement threshold for ENABLE, not a Z-score. Default 0.01 means 1%. Used when no absolute motion threshold is provided; outlier exclusion is disabled for multi-PLD and multi-TE in the audited checkout.",
     default: 0.01,
     defaultHint: "0.01",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "number",
   },
   SpikeRemovalAbsoluteThreshold: {
-    label: "Absolute spike removal threshold",
+    label: "Absolute motion threshold (mm)",
     description:
-      "The absolute signal value threshold above which any timeseries volume is classified as a spike and removed.",
+      "Motion threshold in millimeters, between 0 and 1. Providing this field selects fixed-threshold removal instead of ENABLE, even for explicit 0. Leave unset for the relative-threshold approach. This is not a signal-intensity threshold.",
     default: 0,
-    defaultHint: "0",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "number",
+    defaultHint: "Unset: use relative threshold",
   },
   bRegistrationContrast: {
     label: "ASL-to-Structural registration contrast",
     description:
-      "Select the image contrast type for aligning the ASL scans to structural anatomical scans.",
+      "0: control to T1w. 1: CBF/PWI to pseudo-CBF. 2: combined control and CBF registration, with data-dependent CBF attempts. 3: combined registration with forced CBF attempts. Subtracted data and DCT options can alter the strategy.",
     default: 2,
-    defaultHint: "Automatic based on spatial CoV of PWI",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "select",
+    defaultHint: "Data-dependent when unset",
   },
   bAffineRegistration: {
     label: "Registration method",
@@ -504,39 +332,27 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "Method to use for linear alignment between ASL and structural images (e.g. rigid-body, affine, or automatic based on perfusion variation).",
     default: 0,
     defaultHint: "Rigid-body",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "select",
   },
   bDCTRegistration: {
     label: "DCT registration",
     description:
       "Whether to use Discrete Cosine Transform (DCT) on top of affine registration to improve registration accuracy.",
     default: 0,
-    defaultHint: "Disabled (affine only)",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "select",
+    defaultHint: "Disabled (no DCT)",
   },
   bUseMNIasDummyStructural: {
     label: "Use MNI as dummy structural",
     description:
       "Use a standard MNI template brain as a dummy structural placeholder for subjects that lack a high-resolution T1/structural scan.",
-    default: 0,
+    default: PARAMETER_SWITCH_DEFAULTS.bUseMNIasDummyStructural,
     defaultHint: "0",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "toggle",
   },
   bHct2BloodT1: {
     label: "Blood T1 relaxation estimation method",
     description:
-      'Configure hematocrit estimation and its influence on blood T1:\n• Default: Disable hematocrit estimation and any subsequent influence on blood T1.\n• Provided Hct: To use provided hematocrit data per subject present as the column "hematocrit" (case-sensitive) in participants.tsv and subsequently calculate the influence on blood T1.\n• Age & Sex: To derive hematocrit data using age and sex information from "age" and "sex" (values "male" or "female" within) columns (case-sensitive) in participants.tsv, and subsequently calculate the influence on blood T1.',
+      'Blood T1 estimation: 0 disables hematocrit conversion; 1 uses "hematocrit" from participants.tsv; 2 estimates from "age" and "sex". When unset, ExploreASL can infer this choice from available participant data. It is not universally disabled by default.',
     default: 0,
-    defaultHint: "Disabled (use fixed blood T1)",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "select",
+    defaultHint: "Data-dependent when unset",
   },
   ApplyQuantification: {
     label: "Apply quantification steps",
@@ -544,9 +360,6 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "Select which scaling, calibration, and division steps to execute during CBF quantification:\n• 1) Apply pixel intensity scaling to ASL timeseries\n• 2) Apply pixel intensity scaling to M0 image\n• 3) Convert perfusion-weighted signal to label volume\n• 4) Calibrate M0 intensity (correct T1 relaxation)\n• 5) Divide perfusion signal by M0\n• 6) Apply global scaling factors to final CBF map",
     default: [1, 1, 1, 1, 1, 1],
     defaultHint: "1, 1, 1, 1, 1, 1",
-    section: "aslProcessing",
-    tier: "advanced",
-    widget: "checkboxGroup",
   },
 
   // === atlases ===
@@ -556,9 +369,6 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "The anatomical brain atlases (e.g., automated anatomical labeling, vascular territories, or deep white matter masks) to use for regional/ROI cerebral blood flow analysis.",
     default: ["Total", "DeepWM"],
     defaultHint: "Total, DeepWM",
-    section: "atlases",
-    tier: "basic",
-    widget: "select",
   },
   TissueMasking: {
     label: "Tissue masking",
@@ -566,19 +376,13 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "Atlas ROI regions are typically imperfect in covering their tissues of interest. Therefore, ExploreASL employs an additional filter criteria where ROI values will be derived from the intersection of the atlas ROI and a tissue mask (GM, WM, CSF, or combined) defined by the tissue value(s) summing to the indicated threshold.",
     default: ["GM", "WM"],
     defaultHint: "GM, WM",
-    section: "atlases",
-    tier: "advanced",
-    widget: "select",
   },
   TissueThreshold: {
     label: "Tissue probability threshold",
     description:
-      "Minimum tissue probability threshold (0.0 to 1.0) for atlas ROI masking. Voxels are included if the summed probabilities of the specified tissue type(s) meet or exceed this value (e.g., selecting GM+WM with 0.7 means all voxels where the summed probabilities of grey or white matter add up to 70% or more are considered).",
+      "Unitless tissue probability threshold from 0 to 1 for atlas ROI masking. The summed probabilities of selected tissues must exceed this value. For GM+WM at 0.7, this means above 70%, not a volume in mL.",
     default: [0.7, 0.7],
     defaultHint: "0.7, 0.7",
-    section: "atlases",
-    tier: "advanced",
-    widget: "number",
   },
   bMasking: {
     label: "Subject-specific ROI exclusion masks",
@@ -586,9 +390,6 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "Select which subject-specific masks to apply to regional analyses: Susceptibility masking (removes artifacts/signal dropouts), Vascular masking (removes large blood vessels), Tissue-masking (limits ROIs to GM/WM/CSF tissue), or WholeBrain masking (reduces memory usage).",
     default: [1, 1, 1, 1],
     defaultHint: "1",
-    section: "atlases",
-    tier: "advanced",
-    widget: "checkboxGroup",
   },
   MinimalROIVolume: {
     label: "Minimal ROI volume",
@@ -596,29 +397,20 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "The minimum volume (in milliliters) an anatomical region (ROI) must occupy in a subject to be included in regional analysis statistics.",
     default: 1,
     defaultHint: "1",
-    section: "atlases",
-    tier: "advanced",
-    widget: "number",
   },
   bWMH: {
-    label: "WMH lesion detection & regional analysis",
+    label: "Include existing WMH voxels in ROI masks",
     description:
-      "Enable automated detection, segmentation, and regional analysis of white-matter hyperintensities (lesions).",
-    default: false,
+      "Include voxels from existing white-matter hyperintensity maps in ROI masks. When false, these voxels are excluded. This does not enable WMH detection or segmentation.",
+    default: PARAMETER_SWITCH_DEFAULTS.bWMH,
     defaultHint: "false",
-    section: "atlases",
-    tier: "advanced",
-    widget: "toggle",
   },
   DataTypes: {
     label: "Data types",
     description:
-      "The statistical maps and output metric types to generate from quantification (e.g. quantitative CBF, arterial transit time, etc.).",
+      "Existing statistical maps to include in population ROI analysis, such as qCBF. This selection does not generate quantification outputs.",
     default: ["qCBF"],
     defaultHint: "qCBF",
-    section: "atlases",
-    tier: "advanced",
-    widget: "tags",
   },
 
   // === structural ===
@@ -626,21 +418,15 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
     label: "Multi-visit longitudinal registration",
     description:
       "Enable specialized longitudinal registration to register and track anatomical changes across multiple timepoints/scans per subject.",
-    default: 0,
+    default: PARAMETER_SWITCH_DEFAULTS.bRunLongReg,
     defaultHint: "0",
-    section: "structural",
-    tier: "advanced",
-    widget: "toggle",
   },
   bRunDARTEL: {
     label: "DARTEL high-dimensional MNI normalization",
     description:
       "Enable DARTEL (SPM's high-dimensional diffeomorphic registration) to align brains more accurately to standard MNI space.",
-    default: 0,
+    default: PARAMETER_SWITCH_DEFAULTS.bRunDARTEL,
     defaultHint: "0",
-    section: "structural",
-    tier: "advanced",
-    widget: "toggle",
   },
   WMHsegmAlg: {
     label: "WMH segmentation algorithm",
@@ -648,60 +434,42 @@ export const FIELD_METADATA: Record<string, FieldMeta> = {
       "The algorithm used for segmenting white-matter hyperintensities (e.g., LST LPA or LST LGA).",
     default: "LPA",
     defaultHint: "LPA",
-    section: "structural",
-    tier: "advanced",
-    widget: "select",
   },
   bSegmentSPM12: {
     label: "SPM12 segmentation",
     description:
       "Enable standard SPM12 tissue segmentation to partition structural T1 images into grey matter, white matter, and CSF.",
-    default: 0,
+    default: PARAMETER_SWITCH_DEFAULTS.bSegmentSPM12,
     defaultHint: "0",
-    section: "structural",
-    tier: "advanced",
-    widget: "toggle",
   },
   bHammersCAT12: {
     label: "Hammers atlas via CAT12",
     description: "Use CAT12 to generate Hammers atlas parcellation.",
-    default: 0,
+    default: PARAMETER_SWITCH_DEFAULTS.bHammersCAT12,
     defaultHint: "0",
-    section: "structural",
-    tier: "advanced",
-    widget: "toggle",
   },
   bFixResolution: {
     label: "Fix resolution",
     description:
-      "Automatically resample high-resolution structural scans to a standard 1mm isotropic resolution if they deviate.",
-    default: false,
+      "Adjust T1w voxel dimensions coarser than about 1.5 mm for CAT12 segmentation. Finer voxel dimensions are retained; this is not resampling to 1 mm isotropic resolution.",
+    default: PARAMETER_SWITCH_DEFAULTS.bFixResolution,
     defaultHint: "false",
-    section: "structural",
-    tier: "advanced",
-    widget: "toggle",
   },
 
   // === environment ===
   bAutomaticallyDetectFSL: {
     label: "Auto-detect FSL",
     description:
-      "Allow the processing pipeline to automatically locate the FSL (FMRIB Software Library) installation path on your system.",
-    default: false,
-    defaultHint: "false",
-    section: "environment",
-    tier: "advanced",
-    widget: "toggle",
+      "Allow automatic FSL installation detection. The GUI's explicit initial choice is On. ExploreASL searches when no FSL directory is already available.",
+    default: PARAMETER_SWITCH_DEFAULTS.bAutomaticallyDetectFSL,
+    defaultHint: "Automatic search when needed",
   },
   bAutomaticallyDetectVABY: {
-    label: "Auto-detect Vaby",
+    label: "Auto-detect VABY (unsupported in audited checkout)",
     description:
-      "Allow the processing pipeline to automatically locate the Vaby/FABBER installation path on your system.",
-    default: false,
-    defaultHint: "false",
-    section: "environment",
-    tier: "advanced",
-    widget: "toggle",
+      "Retained for saved-project compatibility. ExploreASL 2.0.0_BETA reads this flag but does not implement automatic VABY discovery or use it to locate FABBER. Requested VABY quantification requires a configured x.external.VABYdir. The GUI's explicit initially On choice does not enable discovery in that checkout.",
+    default: PARAMETER_SWITCH_DEFAULTS.bAutomaticallyDetectVABY,
+    defaultHint: "Automatic discovery not implemented in audited checkout",
   },
 };
 

@@ -1,9 +1,14 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import MetadataModal from "./MetadataModal";
+import MetadataGrouping from "./MetadataGrouping";
+import { invoke } from "@tauri-apps/api/core";
+import { activateProjectLease, resetProjectLifecycleForTests } from "../../lib/projectLifecycle";
+import { useProjectStore } from "../../stores/projectStore";
+import { projectFixture } from "../../test/projectFixtures";
 import type { MetadataGroupFormValues } from "./metadataModalTypes";
 
 const emptyValues: MetadataGroupFormValues = {
@@ -37,6 +42,9 @@ function queryTestId(id: string): HTMLElement[] {
 
 afterEach(() => {
   cleanup();
+  useProjectStore.getState().cancelAutosave();
+  resetProjectLifecycleForTests();
+  vi.mocked(invoke).mockReset();
 });
 
 function renderModal(
@@ -47,7 +55,7 @@ function renderModal(
 ) {
   const onSubmit = (props.onSubmit ?? vi.fn()) as any;
   render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <MetadataModal
         opened
         title="Configure Metadata"
@@ -61,6 +69,147 @@ function renderModal(
 }
 
 describe("MetadataModal", () => {
+  it.each(["edit", "override"] as const)(
+    "%s waits for native acceptance, retains rejected draft and retries",
+    async (mode) => {
+      const before = projectFixture();
+      before.document.mappingState = {
+        metadataGroups: [{ id: "global-defaults", label: "Global", bidsParams: validBidsParams }],
+        subjectRows: [{ id: "FOO/01", subject: "FOO", session: "01", groupId: "global-defaults" }],
+      };
+      useProjectStore.setState(useProjectStore.getInitialState(), true);
+      useProjectStore.getState().acceptSnapshot(before);
+      activateProjectLease("project-1", "/project");
+      let reject!: (error: Error) => void;
+      vi.mocked(invoke).mockImplementationOnce(
+        () =>
+          new Promise((_, fail) => {
+            reject = fail;
+          }),
+      );
+      render(
+        <MantineProvider env="test">
+          <MetadataGrouping />
+        </MantineProvider>,
+      );
+      fireEvent.click(screen.getByTestId("metadata-row-checkbox-FOO-01"));
+      fireEvent.click(
+        screen.getByTestId(
+          mode === "edit" ? "metadata-edit-defaults-btn" : "metadata-apply-override-btn",
+        ),
+      );
+      if (mode === "override") {
+        fireEvent.click(testId("field-background-suppression"));
+        fireEvent.click(testId("field-background-suppression"));
+        for (const [field, name] of [
+          ["arterial-spin-labeling-type", "PCASL"],
+          ["mr-acquisition-type", "3D"],
+          ["manufacturer", "Siemens"],
+          ["m0-type", "Separate"],
+        ]) {
+          fireEvent.click(testId(`field-${field}`));
+          fireEvent.click(screen.getByRole("option", { name }));
+        }
+        for (const [field, value] of [
+          ["asl-context", "control,label"],
+          ["post-labeling-delay", "1.8"],
+          ["labeling-duration", "1.8"],
+          ["magnetic-field-strength", "3"],
+        ]) {
+          fireEvent.change(testId(`field-${field}`), { target: { value } });
+        }
+      }
+      fireEvent.change(testId("modal-group-label-input"), { target: { value: "Entered draft" } });
+      fireEvent.click(testId("modal-save-btn"));
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+      const cancelDisabled = screen.queryByTestId("modal-cancel-btn")?.hasAttribute("disabled");
+      const form = screen.queryByTestId("modal-save-btn")?.closest("form");
+      if (form) fireEvent.submit(form);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(useProjectStore.getState().project!.mappingState).toEqual(
+        before.document.mappingState,
+      );
+      await act(async () => {
+        reject(new Error("Native rejected metadata"));
+      });
+      expect(cancelDisabled).toBe(true);
+      expect(await screen.findByText("Native rejected metadata")).toBeInTheDocument();
+      expect(testId("modal-group-label-input")).toHaveValue("Entered draft");
+      expect(screen.getByTestId("metadata-row-checkbox-FOO-01")).toBeChecked();
+      expect(invoke).toHaveBeenCalledTimes(1);
+      const submission = vi.mocked(invoke).mock.calls[0][1] as {
+        edit: {
+          mapping: typeof before.document.mappingState;
+        };
+      };
+      const mapping = submission.edit.mapping;
+      const group = mapping.metadataGroups![mode === "edit" ? 0 : 1];
+      expect(group).toEqual({
+        id: mode === "edit" ? "global-defaults" : expect.stringMatching(/^override-/),
+        label: "Entered draft",
+        bidsParams:
+          mode === "edit" ? validBidsParams : { ...validBidsParams, PostLabelingDelay: 1.8 },
+      });
+      expect(mapping.subjectRows![0]).toEqual({
+        ...before.document.mappingState.subjectRows![0],
+        groupId: group.id,
+      });
+      const accepted = structuredClone(before);
+      accepted.acceptedRevision = 1;
+      let resolve!: (value: typeof accepted) => void;
+      vi.mocked(invoke).mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      );
+      fireEvent.click(testId("modal-save-btn"));
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+      accepted.document.mappingState = (
+        vi.mocked(invoke).mock.calls[1][1] as typeof submission
+      ).edit.mapping;
+      expect(screen.getByTestId("modal-save-btn")).toBeInTheDocument();
+      await act(async () => {
+        resolve(accepted);
+      });
+      await waitFor(() => expect(screen.queryByTestId("modal-save-btn")).not.toBeInTheDocument());
+      expect(screen.getByTestId("metadata-row-checkbox-FOO-01")).toHaveProperty(
+        "checked",
+        mode === "edit",
+      );
+    },
+  );
+  it("does not dismiss an editor after its project activation expires", async () => {
+    const before = projectFixture();
+    before.document.mappingState.metadataGroups = [
+      { id: "global-defaults", label: "Global", bidsParams: validBidsParams },
+    ];
+    useProjectStore.setState(useProjectStore.getInitialState(), true);
+    useProjectStore.getState().acceptSnapshot(before);
+    activateProjectLease("project-1", "/project");
+    let resolve!: (value: typeof before) => void;
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const mounted = render(
+      <MantineProvider env="test">
+        <MetadataGrouping />
+      </MantineProvider>,
+    );
+    fireEvent.click(screen.getByTestId("metadata-edit-defaults-btn"));
+    fireEvent.click(testId("modal-save-btn"));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    activateProjectLease("project-1", "/project");
+    await act(async () => {
+      resolve(before);
+    });
+    expect(screen.getByTestId("modal-save-btn")).toBeInTheDocument();
+    mounted.unmount();
+  });
+
   it("renders required fields legend and displays asterisks", () => {
     renderModal();
 
@@ -164,6 +313,83 @@ describe("MetadataModal", () => {
     expect(queryTestId("field-labeling-duration")).toHaveLength(0);
   });
 
+  it("distinguishes unset PASL bolus cutoff from No and preserves explicit false on reopen", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderModal({
+      initialValues: {
+        label: "PASL",
+        bidsParams: { ...validBidsParams, ArterialSpinLabelingType: "PASL" },
+      },
+    });
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("");
+    expect(
+      testId("field-bolus-cutoff-flag").closest(".mantine-InputWrapper-root"),
+    ).toHaveTextContent("*");
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(
+      modalScope().getByText("Bolus Cut Off Flag is required for PASL; select Yes or No"),
+    ).toBeInTheDocument();
+
+    await user.click(testId("field-bolus-cutoff-flag"));
+    await user.click(screen.getByRole("option", { name: "No" }));
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("No");
+    expect(queryTestId("field-bolus-cutoff-delay")).toHaveLength(0);
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const saved = onSubmit.mock.calls[0][0];
+    expect(saved.bidsParams.BolusCutOffFlag).toBe(false);
+
+    cleanup();
+    const reopened = renderModal({ initialValues: saved });
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("No");
+    await user.click(testId("modal-save-btn"));
+    expect(reopened.onSubmit.mock.calls[0][0].bidsParams.BolusCutOffFlag).toBe(false);
+    await user.click(testId("field-bolus-cutoff-flag-clear"));
+    expect(testId("field-bolus-cutoff-flag")).toHaveValue("");
+    await user.click(testId("modal-save-btn"));
+    expect(reopened.onSubmit).toHaveBeenCalledTimes(1);
+    expect(
+      modalScope().getByText("Bolus Cut Off Flag is required for PASL; select Yes or No"),
+    ).toBeInTheDocument();
+  });
+
+  it("requires and edits a positive M0 estimate, preserving it on reopen", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderModal({
+      initialValues: { label: "Estimated M0", bidsParams: validBidsParams },
+    });
+    expect(queryTestId("field-m0-estimate")).toHaveLength(0);
+    await user.click(testId("field-m0-type"));
+    await user.click(screen.getByRole("option", { name: "Estimate" }));
+    expect(testId("field-m0-estimate")).toHaveValue("");
+    expect(testId("field-m0-estimate").closest(".mantine-InputWrapper-root")).toHaveTextContent(
+      "*",
+    );
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(
+      modalScope().getByText("M0 Estimate is required when M0 Type is 'Estimate'"),
+    ).toBeInTheDocument();
+    await user.type(testId("field-m0-estimate"), "0");
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.clear(testId("field-m0-estimate"));
+    await user.type(testId("field-m0-estimate"), "100.5");
+    await user.click(testId("modal-save-btn"));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const saved = onSubmit.mock.calls[0][0];
+    expect(saved.bidsParams).toMatchObject({ M0Type: "Estimate", M0Estimate: 100.5 });
+
+    cleanup();
+    const reopened = renderModal({ initialValues: saved });
+    expect(testId("field-m0-estimate")).toHaveValue("100.5");
+    await user.clear(testId("field-m0-estimate"));
+    await user.type(testId("field-m0-estimate"), "200");
+    await user.click(testId("modal-save-btn"));
+    expect(reopened.onSubmit.mock.calls[0][0].bidsParams.M0Estimate).toBe(200);
+  });
+
   it("shows background suppression pulse fields when enabled", () => {
     renderModal({
       initialValues: {
@@ -174,6 +400,31 @@ describe("MetadataModal", () => {
 
     expect(queryTestId("field-bg-suppression-pulses").length).toBeGreaterThan(0);
     expect(queryTestId("field-bg-suppression-pulse-time").length).toBeGreaterThan(0);
+  });
+
+  it("displays, edits and saves a free-text bolus cut-off technique unchanged", async () => {
+    const { onSubmit } = renderModal({
+      initialValues: {
+        label: "PASL",
+        bidsParams: {
+          ...validBidsParams,
+          ArterialSpinLabelingType: "PASL",
+          BolusCutOffFlag: true,
+          BolusCutOffDelayTime: 1.675,
+          BolusCutOffTechnique: "PICORE",
+        },
+      },
+    });
+    expect(testId("field-bolus-cutoff-technique")).toHaveValue("PICORE");
+    fireEvent.click(testId("modal-save-btn"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].bidsParams.BolusCutOffTechnique).toBe("PICORE");
+    fireEvent.change(testId("field-bolus-cutoff-technique"), {
+      target: { value: "Custom technique" },
+    });
+    fireEvent.click(testId("modal-save-btn"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+    expect(onSubmit.mock.calls[1][0].bidsParams.BolusCutOffTechnique).toBe("Custom technique");
   });
 
   it("shows slice timing when MR acquisition type is 2D", () => {
@@ -296,9 +547,39 @@ describe("MetadataModal", () => {
       },
     });
 
+    expect(testId("field-total-acquired-pairs")).toHaveValue("");
     await user.click(testId("modal-save-btn"));
 
     expect(onSubmit.mock.calls[0][0].bidsParams).toEqual(validBidsParams);
+  });
+
+  it("saves an optional acquired-pairs count", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderModal({
+      initialValues: { label: "Defaults", bidsParams: validBidsParams },
+    });
+
+    await user.type(testId("field-total-acquired-pairs"), "30");
+    await user.click(testId("modal-save-btn"));
+
+    expect(onSubmit.mock.calls[0][0].bidsParams.TotalAcquiredPairs).toBe(30);
+  });
+
+  it("displays a saved acquired-pairs count and omits it when cleared", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderModal({
+      initialValues: {
+        label: "Defaults",
+        bidsParams: { ...validBidsParams, TotalAcquiredPairs: 30 },
+      },
+    });
+
+    expect(testId("field-total-acquired-pairs")).toHaveValue("30");
+    await user.clear(testId("field-total-acquired-pairs"));
+    await user.click(testId("modal-save-btn"));
+
+    expect(onSubmit).toHaveBeenCalled();
+    expect(onSubmit.mock.calls[0][0].bidsParams).not.toHaveProperty("TotalAcquiredPairs");
   });
 
   it("requires a non-empty group label", async () => {
@@ -360,35 +641,39 @@ describe("MetadataModal", () => {
     expect(modalScope().getByText("Invalid number or list of numbers")).toBeInTheDocument();
   });
 
-  it("enforces joint validation of PostLabelingDelay and BolusCutOffDelayTime in the UI", async () => {
-    const user = userEvent.setup();
-    const { onSubmit } = renderModal({
-      initialValues: {
-        label: "Test Group",
-        bidsParams: {
-          ArterialSpinLabelingType: "PASL" as const,
-          PostLabelingDelay: [1.8, 0],
-          MRAcquisitionType: "3D" as const,
-          MagneticFieldStrength: 3,
-          Manufacturer: "Siemens" as const,
-          ASLContext: "control,label",
-          M0Type: "Separate" as const,
-          BolusCutOffFlag: true,
-          BolusCutOffDelayTime: [0.8, 0],
-          BolusCutOffTechnique: "Q2TIPS" as const,
-          BackgroundSuppression: false,
+  it.each([{ PostLabelingDelay: 1.8 }, { PostLabelingDelay: [0, 1.8, 1.8, 2.0] }])(
+    "saves Q2TIPS endpoints independently of PLD %j",
+    async ({ PostLabelingDelay }) => {
+      const user = userEvent.setup();
+      const { onSubmit } = renderModal({
+        initialValues: {
+          label: "Test Group",
+          bidsParams: {
+            ArterialSpinLabelingType: "PASL" as const,
+            PostLabelingDelay,
+            MRAcquisitionType: "3D" as const,
+            MagneticFieldStrength: 3,
+            Manufacturer: "Siemens" as const,
+            ASLContext: "control,label",
+            M0Type: "Separate" as const,
+            BolusCutOffFlag: true,
+            BolusCutOffDelayTime: [0.7, 1.6],
+            BolusCutOffTechnique: "Q2TIPS" as const,
+            BackgroundSuppression: false,
+          },
         },
-      },
-    });
+      });
 
-    // Valid submission with matching array sizes and zero positions
-    await user.click(testId("modal-save-btn"));
+      await user.click(testId("modal-save-btn"));
 
-    expect(onSubmit).toHaveBeenCalled();
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({
-      bidsParams: expect.objectContaining({
-        BolusCutOffFlag: true,
-      }),
-    });
-  });
+      expect(onSubmit).toHaveBeenCalled();
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({
+        bidsParams: expect.objectContaining({
+          BolusCutOffFlag: true,
+          PostLabelingDelay,
+          BolusCutOffDelayTime: [0.7, 1.6],
+        }),
+      });
+    },
+  );
 });

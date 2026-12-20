@@ -1,21 +1,12 @@
-import { render, screen, fireEvent } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, screen, fireEvent } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderWithMantine } from "../../test/render";
 
 import { ApplyQuantificationGroup } from "./ApplyQuantificationGroup";
 
-function renderWithMantine(ui: React.ReactNode) {
-  return render(<MantineProvider>{ui}</MantineProvider>);
-}
+afterEach(cleanup);
 
 describe("ApplyQuantificationGroup", () => {
-  it("renders all 6 checkboxes", () => {
-    renderWithMantine(<ApplyQuantificationGroup value={undefined} onChange={() => {}} />);
-
-    const checkboxes = screen.getAllByRole("checkbox");
-    expect(checkboxes.length).toBeGreaterThanOrEqual(6);
-  });
-
   it("defaults all checkboxes to checked when value is undefined", () => {
     renderWithMantine(<ApplyQuantificationGroup value={undefined} onChange={() => {}} />);
 
@@ -49,13 +40,10 @@ describe("ApplyQuantificationGroup", () => {
 
   it("toggles individual checkbox", () => {
     const onChange = vi.fn();
-    const { container } = renderWithMantine(
-      <ApplyQuantificationGroup value={[1, 1, 1, 1, 1, 1]} onChange={onChange} />,
-    );
+    renderWithMantine(<ApplyQuantificationGroup value={[1, 1, 1, 1, 1, 1]} onChange={onChange} />);
 
-    const labels = container.querySelectorAll(".mantine-Checkbox-label");
-    fireEvent.click(labels[0]);
-    expect(onChange).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Divide perfusion signal by M0" }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([1, 1, 1, 1, 0, 1]);
   });
 
   it("renders correct labels", () => {

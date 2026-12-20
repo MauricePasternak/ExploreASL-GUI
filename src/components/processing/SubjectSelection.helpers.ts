@@ -1,6 +1,7 @@
+import { aslRunsEqual } from "../../lib/aslRun";
 import type { LogFileInfo } from "../../lib/logViewer";
-import type { SubjectInfo, SubjectModuleStatus } from "../../schemas/processingSchemas";
-import { getEntriesFor, type SubjectStatusIndex } from "./subjectStatusIndex";
+import type { SubjectInfo } from "../../schemas/processingSchemas";
+import { getEntriesFor, summarizeAslRuns, type SubjectStatusIndex } from "./subjectStatusIndex";
 
 export type ModuleDisplayStatus = "complete" | "incomplete" | "pending" | "skipped" | "outdated";
 
@@ -10,37 +11,22 @@ export function resolveLogBadge(
   moduleStatus: ModuleDisplayStatus,
   logFiles: LogFileInfo[] | undefined,
 ): LogBadgeVariant {
-  if (!logFiles || logFiles.length === 0) {
-    return moduleStatus === "incomplete" ? "errors" : "no-logs";
+  if (moduleStatus === "incomplete" || logFiles?.some((file) => file.hasError)) return "errors";
+  return logFiles?.length ? "logs" : "no-logs";
+}
+
+export function subjectLogErrorMap(files: LogFileInfo[], index: SubjectStatusIndex) {
+  const map: Record<string, boolean> = {};
+  for (const file of files) {
+    const entries = getEntriesFor(index, file.subjectSession, file.module);
+    map[file.filename] =
+      file.hasError ||
+      entries.some((entry) => entry.status === "incomplete" && aslRunsEqual(entry.run, file.run));
   }
-  return moduleStatus === "incomplete" ? "errors" : "logs";
+  return map;
 }
 
 export function resolveModuleDisplay(
-  subjectInfo: SubjectInfo,
-  module: "structural" | "asl",
-  statuses: SubjectModuleStatus[],
-): ModuleDisplayStatus {
-  if (module === "structural" && !subjectInfo.hasStructural) return "skipped";
-  if (module === "asl" && !subjectInfo.hasASL) return "skipped";
-
-  const entry = statuses.find(
-    (s) => s.subjectSession === subjectInfo.subjectSession && s.module === module,
-  );
-  if (!entry) return "pending";
-  if (entry.status === "complete") {
-    return entry.bids2legacyExists === false ? "outdated" : "complete";
-  }
-  if (entry.status === "incomplete") return "incomplete";
-  if (entry.status === "outdated") return "outdated";
-  return "pending";
-}
-
-/**
- * Indexed variant of `resolveModuleDisplay` — O(1) lookup instead of O(T) scan.
- * Falls back to scanning `statuses` if no index is provided.
- */
-export function resolveModuleDisplayFromIndex(
   subjectInfo: SubjectInfo,
   module: "structural" | "asl",
   index: SubjectStatusIndex,
@@ -49,6 +35,7 @@ export function resolveModuleDisplayFromIndex(
   if (module === "asl" && !subjectInfo.hasASL) return "skipped";
 
   const entries = getEntriesFor(index, subjectInfo.subjectSession, module);
+  if (module === "asl") return summarizeAslRuns(entries, subjectInfo.aslRuns).status;
   const entry = entries[0];
   if (!entry) return "pending";
   if (entry.status === "complete") {

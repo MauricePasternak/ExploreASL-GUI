@@ -8,12 +8,12 @@ Define metadata grouping display and assignment behavior during import.
 
 ### Requirement: Dynamic Display of Group Assignments
 
-The `MetadataGrouping` component SHALL dynamically compute the number of subjects and sessions assigned to each group by filtering the current `subjectRows` state array and SHALL display a read-friendly summary string in the "Scope / Target" column.
+The `MetadataGrouping` component SHALL filter the current `subjectRows` state array by group and independently count distinct subject labels and distinct session labels for the "Scope / Target" summary. The session count SHALL NOT count subject-session rows or sum sessions across subjects.
 
 #### Scenario: Displaying calculated assignments
 
-- **WHEN** a metadata group has 2 unique subjects mapping to 3 total sessions assigned to it in `subjectRows`
-- **THEN** the UI list SHALL display "Assigned to 2 subjects (3 sessions)" instead of a regex string.
+- **WHEN** a metadata group has assigned rows `A/01`, `B/01`, and `B/02` in `subjectRows`
+- **THEN** the UI list SHALL display "Assigned to 2 subjects (2 sessions)" instead of a regex string.
 
 ### Requirement: Override Group Creation Without Regex Fields
 
@@ -43,6 +43,13 @@ The component SHALL NOT build or set regex strings when creating override groups
 - **THEN** `buildExactMatchRegex` SHALL NOT be invoked and the resulting group object SHALL NOT have group-level regexes.
 
 ### Requirement: MetadataGroupSchema and DerivedMetadataGroupSchema
+
+Derived review groups SHALL extend the unchanged persisted metadata-group schema with acquisition display fields and subject/session membership, projecting back to the base schema on confirmation.
+
+#### Scenario: Scanned groups enter review and are later persisted
+
+- **WHEN** the import store or BIDS panel consumes derived metadata groups
+- **THEN** derived fields and persistence projection SHALL satisfy this schema:
 
 The existing `MetadataGroupSchema` (`{ id: string, label: string, bidsParams: BidsAslMetadataBaseSchema }`) is preserved unchanged.
 
@@ -77,50 +84,7 @@ export type DerivedMetadataGroup = z.infer<typeof DerivedMetadataGroupSchema>;
 
 ### Requirement: Zod transforms for PulseSequenceType and Manufacturer
 
-`BidsAslMetadataBaseSchema.PulseSequenceType` SHALL use a Zod transform replacing the strict `z.enum(["spiral", "GRASE", "EPI"])`:
-
-```typescript
-PulseSequenceType: z
-  .string()
-  .transform((val, ctx) => {
-    const v = val.toLowerCase();
-    if (
-      v.includes("epi") ||
-      v.includes("ep2d") ||
-      v.includes("epfid") ||
-      v.includes("pepolar")
-    ) {
-      return "EPI";
-    }
-    if (v.includes("grase") || v.includes("tgse")) {
-      return "GRASE";
-    }
-    if (v.includes("spiral")) {
-      return "spiral";
-    }
-    return undefined; // matches ExploreASL's rmfield semantics
-  })
-  .optional(),
-```
-
-`BidsAslMetadataBaseSchema.Manufacturer` SHALL use a Zod transform replacing the strict `z.enum(["GE_product", "Philips", "Siemens"])`:
-
-```typescript
-Manufacturer: z
-  .string()
-  .transform((val, ctx) => {
-    const v = val.toLowerCase();
-    if (v.includes("siemens")) return "Siemens";
-    if (v.includes("philips")) return "Philips";
-    if (v.includes("ge"))      return "GE_product";
-    return undefined;
-  })
-  .optional(),
-```
-
-Transforms live in `src/lib/bids/normalize.ts` and are consumed by `src/lib/bids/schema.ts` (which re-exports the schemas).
-
-Both are symmetric with ExploreASL's MATLAB `regexpi` pattern: case-insensitive substring match, canonical emission, drop field on no match.
+`BidsAslMetadataBaseSchema` SHALL use the optional string transforms in `src/lib/bids/normalize.ts` for `PulseSequenceType` and `Manufacturer`. They use case-insensitive substring matching followed by token-based Jaro-Winkler fuzzy matching at threshold 0.8, returning canonical values or `undefined` when unrecognized.
 
 #### Scenario: PulseSequenceType normalization (ds000240)
 
@@ -135,7 +99,7 @@ Both are symmetric with ExploreASL's MATLAB `regexpi` pattern: case-insensitive 
 #### Scenario: Unrecognized PulseSequenceType dropped
 
 - **WHEN** schema validates `PulseSequenceType: "unknown_readout"`
-- **THEN** transform returns `undefined`; field absent from parsed object
+- **THEN** transform returns `undefined`
 
 #### Scenario: Manufacturer normalization (SIEMENS longhand)
 
@@ -150,9 +114,16 @@ Both are symmetric with ExploreASL's MATLAB `regexpi` pattern: case-insensitive 
 #### Scenario: Unrecognized manufacturer dropped
 
 - **WHEN** schema validates `Manufacturer: "Canon Medical Systems"`
-- **THEN** transform returns `undefined`; field absent from parsed object; downstream `derive_vendor` falls back to `"UnknownVendor"`
+- **THEN** transform returns `undefined`; native vendor derivation falls back to `"UnknownVendor"`
 
 ### Requirement: summarizeAslContext helper
+
+`summarizeAslContext` SHALL compact adjacent repeated tokens and alternating label/control pairs for review and manifest display while preserving raw persisted context.
+
+#### Scenario: Raw ASL context is summarized for display
+
+- **WHEN** review or manifest renders empty or comma-separated context
+- **THEN** token grouping, repetition formatting, and raw-value preservation SHALL follow these rules:
 
 `src/lib/bids/sidecar.ts` SHALL export `summarizeAslContext(raw: string | undefined): string`:
 
@@ -175,11 +146,11 @@ Manifest §1 and `BIDSReviewPanel` parameter expansions use this summary form. R
 
 ### Requirement: ASLContext persists raw in mappingState
 
-When BIDS review confirms, `mappingState.metadataGroups[].bidsParams.ASLContext` SHALL contain the raw first-subject ASLContext string (109+ tokens for ds000240). The schema's `ASLContext` field stays `.optional()` (file-presence enforcement lives at Rust scan layer; missing `aslcontext.tsv` skips session).
+When BIDS review confirms, `mappingState.metadataGroups[].bidsParams.ASLContext` SHALL contain the parsed raw ASLContext string only when every acquisition contributing to that group has the same context string. If contexts differ, the group field SHALL be omitted rather than copying the first acquisition's context. The schema's `ASLContext` field is `.nullish()`; missing applicable context skips the session at the native scan layer.
 
 #### Scenario: Raw ASLContext persisted
 
-- **WHEN** user confirms BIDS review for ds000240 with 1 group whose first subject has 109 ASLContext tokens
+- **WHEN** user confirms BIDS review for ds000240 with 1 group whose contributing acquisitions all share the same 109-token ASLContext string
 - **THEN** `mappingState.metadataGroups[0].bidsParams.ASLContext` contains the raw 109-token string (full data preserved); `manifest §1` rendering displays the summarized form via `summarizeAslContext`
 
 ### Requirement: schemas updated for BIDS-spec M0Type value
@@ -192,3 +163,77 @@ The `refineBidsMetadata` superRefine is preserved (rules reference `"Included"` 
 
 - **WHEN** schema validates `M0Type: "Included"` (ds000240 sidecar value)
 - **THEN** validation passes (matches enum)
+
+### Requirement: Bolus cut-off technique is free text
+
+Native scan validation, persisted project metadata, form validation, and studyPar validation SHALL accept `BolusCutOffTechnique` as an optional string, not an exclusive enum. The editor SHALL allow free text and show `Q2TIPS`, `QUIPSS`, and `QUIPSSII` as examples. Supplied strings SHALL be preserved without substitution. Existing conditional presence and timing checks remain unchanged; accepting a name does not validate its scientific meaning.
+
+#### Scenario: Non-example technique survives review and persistence
+
+- **WHEN** otherwise valid metadata contains `BolusCutOffTechnique: "PICORE"`
+- **THEN** native scan, modal editing, project save/reopen, and studyPar assembly SHALL preserve that string
+
+#### Scenario: Non-string technique is rejected
+
+- **WHEN** form or persisted project metadata supplies a number, boolean, array, or object for `BolusCutOffTechnique`
+- **THEN** typed validation SHALL reject the non-string value
+
+### Requirement: Bolus cut-off timings are independent of PLD volumes
+
+Metadata validation SHALL interpret `BolusCutOffDelayTime` as saturation-pulse timings, not per-volume delays. Values SHALL be finite, non-negative, and monotonically increasing; existing seconds-range sanity checks remain applicable. Validation SHALL NOT require matching lengths or zero positions with `PostLabelingDelay`. Field instructions SHALL explain that Q2TIPS uses only the first and last saturation-pulse timings.
+
+#### Scenario: Q2TIPS endpoints with scalar or multi-volume PLD
+
+- **WHEN** otherwise valid PASL metadata specifies `BolusCutOffTechnique: "Q2TIPS"`, `BolusCutOffDelayTime: [0.7, 1.6]`, and either scalar PLD `1.8` or per-volume PLDs `[0, 1.8, 1.8, 2.0]`
+- **THEN** modal saving, group validation, and studyPar validation SHALL accept the independent timing arrays
+
+#### Scenario: Invalid saturation-pulse timings
+
+- **WHEN** bolus cut-off timings contain negative or non-finite values, or decrease between successive pulses
+- **THEN** validation SHALL report an error on `BolusCutOffDelayTime`
+
+### Requirement: Optional total acquired pairs override
+
+The default and override metadata forms SHALL expose `TotalAcquiredPairs` as an optional positive-integer input. Leaving it blank SHALL NOT prevent saving or advancing. Blank values SHALL be omitted from saved metadata and `studyPar.json`. Supplied values SHALL be preserved without deriving or replacing the count from `ASLContext`.
+
+#### Scenario: Pair count left blank or cleared
+
+- **WHEN** the user leaves Total Acquired Control–Label Pairs blank or clears a previously saved count
+- **THEN** otherwise valid metadata SHALL save without a `TotalAcquiredPairs` key
+
+#### Scenario: Explicit pair count
+
+- **WHEN** the user enters `30` for Total Acquired Control–Label Pairs
+- **THEN** the saved metadata and compiled studyPar entry SHALL contain `TotalAcquiredPairs: 30`, and reopening the form SHALL display `30`
+
+#### Scenario: Invalid pair count
+
+- **WHEN** a supplied pair count is zero, negative, fractional, or non-finite
+- **THEN** metadata validation SHALL reject it
+
+### Requirement: Explicit PASL bolus cut-off choice
+
+For DICOM metadata groups and compiled studyPar entries, PASL SHALL require an explicit boolean `BolusCutOffFlag`. The editor SHALL offer Yes and No with a distinct unset state, SHALL preserve explicit false on save/reopen, and SHALL NOT infer a scientific choice or default an unset value to false. A true flag retains the existing technique and timing requirements. Sparse BIDS-direct base metadata SHALL NOT acquire these DICOM presence requirements.
+
+#### Scenario: Unset versus explicit No
+
+- **WHEN** PASL metadata has no bolus cut-off choice
+- **THEN** saving and DICOM group/studyPar validation SHALL fail until the user explicitly chooses Yes or No; choosing No SHALL persist `BolusCutOffFlag: false`
+
+### Requirement: Editable M0 estimate
+
+When `M0Type` is `Estimate`, the editor SHALL show a required editable `M0Estimate` number input. DICOM metadata-group and studyPar validation SHALL require a positive finite numeric estimate without coercing strings. The base metadata schema SHALL type supplied estimates but allow their absence for sparse BIDS-direct metadata. `EchoTime`, `RepetitionTimePreparation`, and `TotalAcquiredPairs` remain optional.
+
+#### Scenario: Estimate entered and reopened
+
+- **WHEN** the user chooses Estimate and enters a positive finite estimate
+- **THEN** saving and reopening SHALL preserve its numeric value and allow editing; missing, string, zero, negative, or non-finite estimates SHALL fail DICOM metadata-group/studyPar validation
+
+### Requirement: ASL context has no empty entries
+
+ASL context validation SHALL reject empty comma-separated entries, including leading/trailing commas and whitespace-only entries. Valid single-token contexts and comma-separated patterns SHALL remain accepted, with surrounding token whitespace preserved in the persisted string.
+
+#### Scenario: Malformed context is rejected without rewriting valid context
+
+- **WHEN** metadata contains `control,,label`, `,control,label`, or `control,label,`
+- **THEN** metadata-group and studyPar validation SHALL reject it; `control`, `deltam`, and `control , label` with surrounding whitespace SHALL remain valid and unchanged

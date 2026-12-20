@@ -1,17 +1,21 @@
-import { Alert, Select, Stack, Text } from "@mantine/core";
+import { comboboxTestIds } from "../common/comboboxTestIds";
+import { Alert, Code, Paper, Select, Stack, Text } from "@mantine/core";
 import { IconAlertCircle } from "@tabler/icons-react";
-import { invoke } from "@tauri-apps/api/core";
+import { commands, unwrap } from "../../lib/ipc";
 import { useState } from "react";
 
-import { useVisualizationStore, DataInspection } from "../../stores/visualizationStore";
+import { useVisualizationStore } from "../../stores/visualizationStore";
+import { visualizationSettings } from "../../stores/visualizationStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { parseStatsFileName } from "../../lib/tsvUtils";
 import JoinConfig from "./JoinConfig";
+import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
 
 export default function DataSelection() {
   const availableFiles = useVisualizationStore((s) => s.availableFiles);
   const setInspection = useVisualizationStore((s) => s.setInspection);
-  const qcbfSource = useVisualizationStore((s) => s.qcbfSource);
+  const inspection = useVisualizationStore((s) => s.inspection);
+  const qcbfSource = useProjectStore((s) => visualizationSettings(s.project).qcbfSource);
   const setQcbfSource = useVisualizationStore((s) => s.setQcbfSource);
   const setColumnTypes = useVisualizationStore((s) => s.setColumnTypes);
   const setIdentifiers = useVisualizationStore((s) => s.setIdentifiers);
@@ -29,6 +33,7 @@ export default function DataSelection() {
 
   async function handleSelectQcbf(relativePath: string | null) {
     if (!project) return;
+    const lease = captureProjectLease();
     setError(null);
 
     if (qcbfSource && qcbfSource.relativePath !== relativePath) {
@@ -42,10 +47,10 @@ export default function DataSelection() {
     }
 
     try {
-      const result = await invoke<DataInspection>("load_qcbf_data", {
-        projectRoot: project.projectMeta.rootPath,
-        relativePath,
-      });
+      const result = await unwrap(
+        commands.loadQcbfData(project.projectMeta.rootPath, relativePath),
+      );
+      if (lease && !isCurrentProjectLease(lease)) return;
 
       setInspection(result);
       setQcbfSource({ relativePath, fileHash: result.qcbfHash });
@@ -67,6 +72,7 @@ export default function DataSelection() {
         });
       }
     } catch (err) {
+      if (lease && !isCurrentProjectLease(lease)) return;
       console.error("Failed to load qCBF data:", err);
       setError(`Failed to inspect file: ${err instanceof Error ? err.message : "Unknown error"}`);
       setInspection(null);
@@ -84,21 +90,50 @@ export default function DataSelection() {
 
   return (
     <Stack data-testid="data-selection">
-      {error && (
-        <Alert icon={<IconAlertCircle size={16} />} color="red" data-testid="data-selection-error">
-          {error}
-        </Alert>
-      )}
-      {!qcbfSource && !error && <Text c="dimmed">Select a TSV file to begin.</Text>}
-      <Select
-        label="Stats file"
-        placeholder="Choose a TSV file"
-        data={data}
-        value={qcbfSource?.relativePath ?? null}
-        onChange={handleSelectQcbf}
-        searchable
-        data-testid="qcbf-file-dropdown"
-      />
+      <Paper withBorder p="md" data-testid="data-selection-source" className="dataviz-setup-panel">
+        <Stack gap="sm" data-testid="data-selection-source-content">
+          <Text component="h2" size="md" fw={600} m={0} data-testid="data-selection-heading">
+            Population statistics
+          </Text>
+          <Code data-testid="data-selection-directory" className="dataviz-path">
+            derivatives/ExploreASL/Population/Stats/
+          </Code>
+          {error && (
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              data-testid="data-selection-error"
+            >
+              {error}
+            </Alert>
+          )}
+          {!qcbfSource && !error && <Text c="dimmed">Select a TSV file to begin.</Text>}
+          <Select
+            label="Stats file"
+            placeholder="Choose a TSV file"
+            data={data}
+            value={qcbfSource?.relativePath ?? null}
+            onChange={handleSelectQcbf}
+            searchable
+            {...comboboxTestIds("qcbf-file-dropdown")}
+          />
+          {qcbfSource && (
+            <Code className="dataviz-path" data-testid="data-selection-file">
+              {qcbfSource.relativePath}
+            </Code>
+          )}
+          {inspection && (
+            <Text size="sm" data-testid="data-selection-inspection">
+              {inspection.rowCount.toLocaleString()} loaded rows · {inspection.columns.length}{" "}
+              columns · {inspection.qcbfRowCount.toLocaleString()} original qCBF rows
+            </Text>
+          )}
+          <Text size="xs" c="dimmed" data-testid="data-selection-help">
+            Changing the Stats file resets dependent setup. GUI Session = ExploreASL Visit; GUI Run
+            = ExploreASL Session.
+          </Text>
+        </Stack>
+      </Paper>
       {qcbfSource && <JoinConfig />}
     </Stack>
   );

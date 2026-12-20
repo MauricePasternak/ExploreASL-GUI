@@ -1,5 +1,59 @@
 /* Mantine handles styling for the application shell. */
 
+.import-stepper-footer > .mantine-Group-root {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  min-height: 2rem;
+  padding: 0.375rem var(--mantine-spacing-xs);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  list-style: none;
+  cursor: pointer;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details > summary::after {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline: 0.25rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+details[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details > summary::after {
+    transition: transform 150ms ease;
+  }
+}
+
+details > summary:hover {
+  background-color: var(--mantine-color-default-hover);
+}
+
+details > summary:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
+
 /* Fix invisible text insertion caret (cursor) and mouse text cursor (I-beam) in WebKit/WebView2 on Windows */
 :root[data-mantine-color-scheme="light"] {
   color-scheme: light;
@@ -9,27 +63,10 @@
   color-scheme: dark;
 }
 
-/* Subtle, teasing hover transition for cards (<Paper>) */
-.mantine-Paper-root {
-  transition:
-    box-shadow 350ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 350ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: box-shadow, transform;
-}
-
-:root[data-mantine-color-scheme="light"] .mantine-Paper-root:hover,
-:root[data-mantine-color-scheme="light"] .mantine-Paper-root:focus-within {
-  box-shadow: 0 3px 10px rgba(197, 221, 247, 0.4);
-  transform: translateY(-0.5px);
-}
-
-:root[data-mantine-color-scheme="dark"] .mantine-Paper-root:hover,
-:root[data-mantine-color-scheme="dark"] .mantine-Paper-root:focus-within {
-  box-shadow: 0 3px 10px rgba(240, 214, 219, 0.22);
-  transform: translateY(-0.5px);
-}
-
-:root[data-mantine-color-scheme="light"] input,
+:root[data-mantine-color-scheme="light"]
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(
+    [type="file"]
+  ):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]),
 :root[data-mantine-color-scheme="light"] textarea,
 :root[data-mantine-color-scheme="light"] [contenteditable] {
   color-scheme: light !important;
@@ -40,55 +77,30 @@
     text !important;
 }
 
-:root[data-mantine-color-scheme="dark"] input,
+:root[data-mantine-color-scheme="dark"]
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(
+    [type="file"]
+  ):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]),
 :root[data-mantine-color-scheme="dark"] textarea,
 :root[data-mantine-color-scheme="dark"] [contenteditable] {
   color-scheme: dark !important;
   caret-color: #ffffff !important;
 }
 
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+/* Checkboxes and radios should show pointer cursor on hover */
+.mantine-Checkbox-input,
+.mantine-Checkbox-label,
+input[type="checkbox"],
+input[type="radio"] {
+  cursor: pointer;
 }
 
-@keyframes pulse {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 0.8;
-  }
-  50% {
-    transform: scale(1.12);
-    opacity: 1;
-  }
-}
-
-.spin-forward {
-  animation: spin 2s linear infinite;
-  will-change: transform;
-  transform: translateZ(0);
-}
-
-.spin-reverse {
-  animation: spin 2s linear infinite reverse;
-  will-change: transform;
-  transform: translateZ(0);
-}
-
-.spin {
-  animation: spin 1s linear infinite;
-  will-change: transform;
-  transform: translateZ(0);
-}
-
-.pulse-icon {
-  animation: pulse 2s ease-in-out infinite;
-  will-change: transform, opacity;
+.mantine-Checkbox-input:disabled,
+.mantine-Checkbox-root[data-disabled] .mantine-Checkbox-label,
+.mantine-Checkbox-root[data-disabled] .mantine-Checkbox-input,
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  cursor: not-allowed;
 }
 
 @keyframes pageFadeIn {

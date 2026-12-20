@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
@@ -13,10 +13,16 @@ import ProfileManager from "./ProfileManager";
 
 function renderManager() {
   return render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <ProfileManager />
     </MantineProvider>,
   );
+}
+
+function validationInvokeCount() {
+  return vi
+    .mocked(invoke)
+    .mock.calls.filter(([command]) => command === "validate_execution_profile").length;
 }
 
 beforeEach(() => {
@@ -45,6 +51,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -133,7 +140,13 @@ describe("ProfileManager", () => {
       expect(useGlobalStore.getState().settings.executionProfiles[0].exploreAslVersion).toBe(
         "1.15.0",
       );
+      const profileId = useGlobalStore.getState().settings.executionProfiles[0].id;
+      expect(useGlobalStore.getState().profileValidationState[profileId]).toEqual({
+        valid: true,
+        errors: [],
+      });
     });
+    expect(validationInvokeCount()).toBe(1);
   });
 
   it("creates an Apptainer profile with SIF and executable paths", async () => {
@@ -389,6 +402,7 @@ describe("ProfileManager", () => {
   });
 
   it("opens delete confirmation and removes profile on confirm", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const profile = makeMatlabProfile();
     useGlobalStore.setState({
       settings: { ...DEFAULT_SETTINGS, executionProfiles: [profile] },
@@ -405,6 +419,9 @@ describe("ProfileManager", () => {
     await waitFor(() => {
       expect(useGlobalStore.getState().settings.executionProfiles).toHaveLength(0);
     });
+    expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
+      "[globalStore] Deleting the last execution profile. Project actions will be gated.",
+    );
   });
 
   it("warns when deleting the last profile", async () => {
@@ -425,7 +442,7 @@ describe("ProfileManager", () => {
     const profile = makeMatlabProfile({ label: "Original" });
     useGlobalStore.setState({
       settings: { ...DEFAULT_SETTINGS, executionProfiles: [profile] },
-      profileValidationState: { [profile.id]: { valid: true, errors: [] } },
+      profileValidationState: { [profile.id]: { valid: false, errors: ["stale"] } },
     });
 
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
@@ -435,7 +452,7 @@ describe("ProfileManager", () => {
           id: executionProfile.id,
           valid: true,
           errors: [],
-          exploreAslVersion: "1.15.0",
+          exploreAslVersion: "2.0.0",
         };
       }
       return null;
@@ -455,6 +472,14 @@ describe("ProfileManager", () => {
 
     await waitFor(() => {
       expect(useGlobalStore.getState().settings.executionProfiles[0].label).toBe("Updated Label");
+      expect(useGlobalStore.getState().settings.executionProfiles[0].exploreAslVersion).toBe(
+        "2.0.0",
+      );
+      expect(useGlobalStore.getState().profileValidationState[profile.id]).toEqual({
+        valid: true,
+        errors: [],
+      });
     });
+    expect(validationInvokeCount()).toBe(1);
   });
 });

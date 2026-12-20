@@ -1,3 +1,5 @@
+import { comboboxTestIds } from "../common/comboboxTestIds";
+import { numberInputTestIds } from "../common/numberInputTestIds";
 import {
   Card,
   Checkbox,
@@ -14,12 +16,8 @@ import { FieldInfoIcon } from "../common/FieldInfoIcon";
 
 import { CommaArrayInput, CommaNumberInput } from "../CommaNumberInput";
 import { BIDS_FIELD_DESCRIPTIONS } from "./metadataFieldDescriptions";
-import { BIDS_FIELD_HINTS, type MetadataFieldHint } from "./metadataFieldHints";
+import { BIDS_FIELD_HINTS } from "./metadataFieldHints";
 import type { MetadataGroupFormValues } from "./metadataModalTypes";
-
-function resolveFieldDescription(_hint?: MetadataFieldHint, extra?: string): string | undefined {
-  return extra;
-}
 
 export function MetadataHintLegend() {
   return (
@@ -73,7 +71,11 @@ export function BidsFieldLabel({ label, fieldName }: BidsFieldLabelProps) {
           </Text>
         )}
       </Text>
-      <FieldInfoIcon tooltipLabel={description} aria-label={`Info for ${label}`} />
+      <FieldInfoIcon
+        tooltipLabel={description}
+        aria-label={`Info for ${label}`}
+        data-testid={`metadata-${fieldName}-info`}
+      />
     </Group>
   );
 }
@@ -102,18 +104,10 @@ interface BidsSelectFieldProps {
   name: BidsFieldName;
   label: string;
   data: ComboboxItem[] | string[];
-  hint?: MetadataFieldHint;
   testId?: string;
 }
 
-export function BidsSelectField({
-  control,
-  name,
-  label,
-  data,
-  hint,
-  testId,
-}: BidsSelectFieldProps) {
+export function BidsSelectField({ control, name, label, data, testId }: BidsSelectFieldProps) {
   return (
     <Controller
       control={control}
@@ -121,14 +115,42 @@ export function BidsSelectField({
       render={({ field, fieldState }) => (
         <Select
           label={<BidsFieldLabel label={label} fieldName={name} />}
-          description={resolveFieldDescription(hint)}
           data={data}
           value={(field.value as string | undefined) ?? null}
           onChange={field.onChange}
           clearable
           error={fieldState.error?.message}
           comboboxProps={{ withinPortal: false }}
-          data-testid={testId}
+          {...comboboxTestIds(testId ?? `metadata-${name}`)}
+        />
+      )}
+    />
+  );
+}
+
+export function BidsBooleanSelectField({
+  control,
+  name,
+  label,
+  testId,
+}: Omit<BidsSelectFieldProps, "data">) {
+  return (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field, fieldState }) => (
+        <Select
+          label={<BidsFieldLabel label={label} fieldName={name} />}
+          data={[
+            { value: "true", label: "Yes" },
+            { value: "false", label: "No" },
+          ]}
+          value={typeof field.value === "boolean" ? String(field.value) : null}
+          onChange={(value) => field.onChange(value === null ? undefined : value === "true")}
+          clearable
+          error={fieldState.error?.message}
+          comboboxProps={{ withinPortal: false }}
+          {...comboboxTestIds(testId ?? `metadata-${name}`)}
         />
       )}
     />
@@ -141,7 +163,6 @@ interface BidsNumberFieldProps {
   label: string;
   decimalScale?: number;
   min?: number;
-  hint?: MetadataFieldHint;
   testId?: string;
 }
 
@@ -149,9 +170,8 @@ export function BidsNumberField({
   control,
   name,
   label,
-  decimalScale = 3,
+  decimalScale,
   min,
-  hint,
   testId,
 }: BidsNumberFieldProps) {
   return (
@@ -161,13 +181,25 @@ export function BidsNumberField({
       render={({ field, fieldState }) => (
         <NumberInput
           label={<BidsFieldLabel label={label} fieldName={name} />}
-          description={resolveFieldDescription(hint)}
-          value={typeof field.value === "number" ? field.value : ""}
-          onChange={(value) => field.onChange(typeof value === "number" ? value : undefined)}
+          value={
+            typeof field.value === "number" || typeof field.value === "string" ? field.value : ""
+          }
+          onChange={(value) => {
+            const number = Number(value);
+            field.onChange(value === "" ? undefined : Number.isFinite(number) ? number : value);
+          }}
+          onBlurCapture={(event) => {
+            // NumericFormat clears incomplete drafts on blur; keep them for schema rejection.
+            if (typeof field.value === "string") {
+              event.stopPropagation();
+              field.onBlur();
+            }
+          }}
+          onBlur={field.onBlur}
           decimalScale={decimalScale}
           min={min}
           error={fieldState.error?.message}
-          data-testid={testId}
+          {...numberInputTestIds(testId ?? `metadata-${name}`)}
         />
       )}
     />
@@ -178,11 +210,10 @@ interface BidsCheckboxFieldProps {
   control: Control<MetadataGroupFormValues>;
   name: BidsFieldName;
   label: string;
-  hint?: MetadataFieldHint;
   testId?: string;
 }
 
-export function BidsCheckboxField({ control, name, label, hint, testId }: BidsCheckboxFieldProps) {
+export function BidsCheckboxField({ control, name, label, testId }: BidsCheckboxFieldProps) {
   return (
     <Controller
       control={control}
@@ -190,10 +221,9 @@ export function BidsCheckboxField({ control, name, label, hint, testId }: BidsCh
       render={({ field }) => (
         <Checkbox
           label={<BidsFieldLabel label={label} fieldName={name} />}
-          description={resolveFieldDescription(hint)}
           checked={(field.value as boolean | undefined) ?? false}
           onChange={(event) => field.onChange(event.currentTarget.checked)}
-          data-testid={testId}
+          data-testid={testId ?? `metadata-${name}`}
         />
       )}
     />
@@ -205,18 +235,10 @@ interface BidsTextFieldProps {
   name: BidsFieldName;
   label: string;
   placeholder?: string;
-  hint?: MetadataFieldHint;
   testId?: string;
 }
 
-export function BidsTextField({
-  control,
-  name,
-  label,
-  placeholder,
-  hint,
-  testId,
-}: BidsTextFieldProps) {
+export function BidsTextField({ control, name, label, placeholder, testId }: BidsTextFieldProps) {
   return (
     <Controller
       control={control}
@@ -225,11 +247,10 @@ export function BidsTextField({
         <TextInput
           label={<BidsFieldLabel label={label} fieldName={name} />}
           placeholder={placeholder}
-          description={resolveFieldDescription(hint)}
           value={(field.value as string | undefined) ?? ""}
           onChange={field.onChange}
           error={fieldState.error?.message}
-          data-testid={testId}
+          data-testid={testId ?? `metadata-${name}`}
         />
       )}
     />
@@ -240,7 +261,6 @@ interface BidsCommaNumberFieldProps {
   control: Control<MetadataGroupFormValues>;
   name: BidsFieldName;
   label: string;
-  hint?: MetadataFieldHint;
   description?: string;
   testId?: string;
 }
@@ -250,7 +270,6 @@ export function BidsCommaNumberField({
   control,
   name,
   label,
-  hint,
   description,
   testId,
 }: BidsCommaNumberFieldProps) {
@@ -261,14 +280,11 @@ export function BidsCommaNumberField({
       render={({ field, fieldState }) => (
         <CommaNumberInput
           label={<BidsFieldLabel label={label} fieldName={name} />}
-          description={resolveFieldDescription(
-            hint,
-            description ?? "Comma-separated for multiple values",
-          )}
+          description={description ?? "Comma-separated for multiple values"}
           value={field.value as number | number[] | undefined}
           onChange={field.onChange}
           error={fieldState.error?.message}
-          testId={testId}
+          testId={testId ?? `metadata-${name}`}
         />
       )}
     />
@@ -279,7 +295,6 @@ interface BidsCommaArrayFieldProps {
   control: Control<MetadataGroupFormValues>;
   name: BidsFieldName;
   label: string;
-  hint?: MetadataFieldHint;
   description?: string;
   testId?: string;
 }
@@ -289,7 +304,6 @@ export function BidsCommaArrayField({
   control,
   name,
   label,
-  hint,
   description,
   testId,
 }: BidsCommaArrayFieldProps) {
@@ -300,11 +314,11 @@ export function BidsCommaArrayField({
       render={({ field, fieldState }) => (
         <CommaArrayInput
           label={<BidsFieldLabel label={label} fieldName={name} />}
-          description={resolveFieldDescription(hint, description ?? "Comma-separated numbers")}
+          description={description ?? "Comma-separated numbers"}
           value={field.value as number[] | undefined}
           onChange={field.onChange}
           error={fieldState.error?.message}
-          testId={testId}
+          testId={testId ?? `metadata-${name}`}
         />
       )}
     />

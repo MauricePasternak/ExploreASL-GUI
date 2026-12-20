@@ -1,178 +1,27 @@
-mod apptainer;
+//! ExploreASL desktop backend. Feature modules own workflow policy;
+//! execution helpers and the runtime crate provide shared engine/OS mechanisms.
+mod app;
 pub mod bids;
-pub mod bids_commands;
-mod commands;
-pub mod execution_profile;
+mod bindings;
+mod error;
+pub mod execution;
 pub mod import;
-pub mod import_parser;
 pub mod manifest;
-pub mod matlab;
-mod niivue_protocol;
 pub mod processing;
-mod project_writer;
+pub mod project;
 pub mod qc;
+mod system;
 mod tracing;
 pub mod visualization;
-mod visualization_tests;
 
-#[cfg(test)]
-mod project_writer_tests;
+pub(crate) use easl_execution_runtime::{fs_safety, process};
 
-use apptainer::which_apptainer;
-use bids_commands::{check_bids_dataset, ensure_rawdata_dir, scan_bids_sidecars};
-use commands::{
-    create_symlink_tree, get_available_memory_mb, get_cpu_cores, is_writable, walk_directory,
-};
-use execution_profile::{validate_all_execution_profiles, validate_execution_profile};
-use import::{
-    AppState, clean_import_status, copy_lock_files, move_import_output, read_import_status,
-    run_import_pipeline, stop_active_import, stop_import, stop_running_import_for_exit,
-};
-use manifest::{
-    capture_environment_versions, read_population_ready_mtime, read_prior_modules_mtimes,
-};
-use matlab::which_matlab;
-use processing::{
-    clear_stale_locks, detect_exploreasl_version, kill_pipeline, list_module_logs,
-    list_subject_reports, list_subjects, read_lock_status, read_module_logs, read_report_image,
-    run_pipeline, stop_running_processing_for_exit, stop_watch_lock_dir, watch_lock_dir,
-};
-use project_writer::{atomic_write_project, cleanup_project_temps};
-use qc::{get_all_subjects_qc, get_subject_session_qc};
-use tauri::Manager;
-#[cfg(debug_assertions)]
-use tauri::{LogicalSize, Size};
-use visualization::{
-    check_join_sanity, clear_active_project, execute_join, inspect_external_data, list_stats_files,
-    load_qcbf_data, read_data_columns, set_active_project, stat_file,
-};
+pub use bids::commands as bids_commands;
+pub use bindings::export_bindings;
+pub use import::parser as import_parser;
+pub use import::relocation as import_relocation;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .manage(AppState::default())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_os::init())
-        .plugin(tauri_plugin_store::Builder::default().build())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin({
-            #[allow(unused_mut)]
-            let mut builder = tauri_plugin_log::Builder::default();
-            #[cfg(debug_assertions)]
-            {
-                let log_dir = std::env::temp_dir().join("exploreasl-gui-logs");
-                let _ = std::fs::create_dir_all(&log_dir);
-                builder =
-                    builder
-                        .level(log::LevelFilter::Debug)
-                        .target(tauri_plugin_log::Target::new(
-                            tauri_plugin_log::TargetKind::Folder {
-                                path: log_dir,
-                                file_name: Some("dev.log".into()),
-                            },
-                        ));
-            }
-            builder.build()
-        })
-        .invoke_handler(tauri::generate_handler![
-            which_matlab,
-            which_apptainer,
-            validate_execution_profile,
-            validate_all_execution_profiles,
-            is_writable,
-            walk_directory,
-            create_symlink_tree,
-            get_cpu_cores,
-            get_available_memory_mb,
-            run_import_pipeline,
-            stop_import,
-            stop_active_import,
-            clean_import_status,
-            move_import_output,
-            copy_lock_files,
-            read_import_status,
-            list_subjects,
-            read_lock_status,
-            run_pipeline,
-            kill_pipeline,
-            watch_lock_dir,
-            stop_watch_lock_dir,
-            clear_stale_locks,
-            capture_environment_versions,
-            detect_exploreasl_version,
-            list_module_logs,
-            read_module_logs,
-            read_population_ready_mtime,
-            read_prior_modules_mtimes,
-            list_subject_reports,
-            read_report_image,
-            list_stats_files,
-            load_qcbf_data,
-            read_data_columns,
-            inspect_external_data,
-            execute_join,
-            set_active_project,
-            clear_active_project,
-            check_join_sanity,
-            stat_file,
-            get_subject_session_qc,
-            get_all_subjects_qc,
-            check_bids_dataset,
-            scan_bids_sidecars,
-            ensure_rawdata_dir,
-            atomic_write_project,
-            cleanup_project_temps,
-        ])
-        .register_uri_scheme_protocol("niivue", niivue_protocol::handle_niivue_protocol)
-        .setup(|app| {
-            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
-            if let Some(window) = app.get_webview_window("main") {
-                window.set_icon(icon)?;
-                #[cfg(debug_assertions)]
-                {
-                    window.set_size(Size::Logical(LogicalSize::new(800.0, 900.0)))?;
-                    window.open_devtools();
-                }
-            }
-            Ok(())
-        })
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                let mut should_prevent = false;
-
-                match stop_running_import_for_exit(app_handle) {
-                    Ok(true) => {
-                        should_prevent = true;
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        log::error!("Failed to stop running import during app exit: {}", error);
-                    }
-                }
-
-                match stop_running_processing_for_exit(app_handle) {
-                    Ok(true) => {
-                        should_prevent = true;
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        log::error!(
-                            "Failed to stop running processing during app exit: {}",
-                            error
-                        );
-                    }
-                }
-
-                if should_prevent {
-                    api.prevent_exit();
-                    app_handle.exit(code.unwrap_or(0));
-                }
-            }
-        });
+    app::bootstrap::run();
 }

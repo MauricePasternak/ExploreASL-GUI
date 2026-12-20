@@ -1,10 +1,20 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreflightResult } from "./ProcessingStatusAlert";
 import { makeMatlabProfile } from "../../test/profileFixtures";
+import { PARAMETER_SWITCH_DEFAULTS } from "../../generated/bindings";
+import type { DataParState } from "../../schemas/dataParSchema";
+import { getProcessingPreflight } from "./ProcessingStatusAlert.helpers";
 
 let mockConfig: Record<string, unknown> | null = null;
+let mockDataPar: DataParState = {};
+vi.mock("../../stores/projectStore", () => ({
+  useProjectStore: {
+    getState: () => ({
+      project: { dataPar: mockDataPar, uiState: { processing: { config: mockConfig } } },
+    }),
+  },
+}));
 let mockAvailableSubjects: { subjectSession: string; module: string }[] = [];
 let mockSubjectStatuses: { subjectSession: string; module: string }[] = [];
 const validProfile = makeMatlabProfile({ id: "profile-1", label: "R2024a" });
@@ -23,8 +33,8 @@ vi.mock("../../stores/processingStore", () => ({
 }));
 
 vi.mock("../../stores/globalStore", () => ({
-  useGlobalStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
+  useGlobalStore: {
+    getState: () => ({
       settings: {
         executionProfiles: mockExecutionProfiles,
       },
@@ -35,13 +45,7 @@ vi.mock("../../stores/globalStore", () => ({
         ),
       getProfileById: (id: string) => mockExecutionProfiles.find((profile) => profile.id === id),
     }),
-}));
-
-vi.mock("../../stores/projectStore", () => ({
-  useProjectStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
-      project: { projectMeta: { rootPath: "/test/project" } },
-    }),
+  },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -51,31 +55,33 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 
-let mockExistsResult: boolean = true;
-vi.mock("@tauri-apps/plugin-fs", () => ({
-  exists: vi.fn().mockImplementation(() => Promise.resolve(mockExistsResult)),
-}));
-
 const ProcessingStatusAlertModule = await import("./ProcessingStatusAlert");
 const ProcessingStatusAlert = ProcessingStatusAlertModule.default;
 
-function renderAlert(onResult?: (r: PreflightResult) => void) {
+function renderAlert() {
+  const result = getProcessingPreflight(
+    (mockAvailableSubjects.length
+      ? mockAvailableSubjects
+      : [{ subjectSession: "sub-001_01" }]) as any,
+    mockSubjectStatuses as any,
+    8,
+  );
   return render(
-    <MantineProvider>
-      <ProcessingStatusAlert onResult={onResult} />
+    <MantineProvider env="test">
+      <ProcessingStatusAlert result={result} />
     </MantineProvider>,
   );
 }
 
 afterEach(() => {
   cleanup();
-  mockExistsResult = true;
 });
 
 describe("ProcessingStatusAlert", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockConfig = null;
+    mockDataPar = { ...PARAMETER_SWITCH_DEFAULTS };
     mockAvailableSubjects = [];
     mockSubjectStatuses = [];
     mockExecutionProfiles = [validProfile];
@@ -93,24 +99,7 @@ describe("ProcessingStatusAlert", () => {
       renderAlert();
       const alert = screen.getByTestId("processing-status-alert");
       expect(alert.getAttribute("data-state")).toBe("idle");
-      expect(alert).toHaveTextContent(/Select the Modules and Subject\/Sessions to run/i);
-    });
-  });
-
-  describe("checking state", () => {
-    it("shows grey checking state while async fs checks pending", async () => {
-      mockConfig = {
-        subjects: ["sub-001_01"],
-        modules: ["structural"],
-        selectedProfileId: validProfile.id,
-        workers: 1,
-      };
-      const { exists } = await import("@tauri-apps/plugin-fs");
-      vi.mocked(exists).mockImplementationOnce(() => new Promise<boolean>(() => undefined));
-      renderAlert();
-      const alert = screen.getByTestId("processing-status-alert");
-      expect(alert.getAttribute("data-state")).toBe("checking");
-      expect(alert).toHaveTextContent(/Checking environment/i);
+      expect(alert).toHaveTextContent("Choose what you want to process.");
     });
   });
 
@@ -273,26 +262,70 @@ describe("ProcessingStatusAlert", () => {
     });
   });
 
-  describe("warning state", () => {
-    it("shows yellow warning when dataPar.json dir missing", async () => {
+  describe("ASL input preflight", () => {
+    const single = { relativeFilename: "sub-01_acq-singlePLD_asl.nii.gz", aslRun: "1" };
+    const multi = {
+      relativeFilename: "sub-01_acq-multiPLD_asl.nii.gz",
+      aslRun: "1",
+      multiPld: true,
+    };
+    const subject = {
+      subject: "01",
+      session: "1",
+      subjectSession: "sub-01_1",
+      hasASL: true,
+      hasStructural: true,
+      aslRuns: ["1"],
+      sourceFiles: [single, multi],
+    };
+    beforeEach(() => {
       mockConfig = {
-        subjects: ["sub-001_01"],
-        modules: ["structural"],
+        subjects: [subject.subjectSession],
+        modules: ["structural", "asl"],
         selectedProfileId: validProfile.id,
         workers: 1,
       };
-      mockExistsResult = false;
-      renderAlert();
-      await waitFor(() => {
-        expect(screen.getByTestId("processing-status-alert").getAttribute("data-state")).toBe(
-          "warning",
-        );
-      });
-      expect(
-        screen.getByText(/derivatives\/ExploreASL\/ directory does not exist/i),
-      ).toBeInTheDocument();
     });
 
+    it("blocks colliding acquisitions even though discovery reports only one run", () => {
+      const result = getProcessingPreflight([subject], [], 8);
+      expect(result?.ready).toBe(false);
+      expect(result?.errors).toEqual([
+        expect.stringMatching(/sub-01_1 \(ASL_1\).*run-1 and run-2/),
+      ]);
+      expect(result?.warnings).toEqual([expect.stringContaining("Multi-PLD")]);
+    });
+
+    it("warns without blocking distinct ASL runs when external quantification is off", () => {
+      const separate = {
+        ...subject,
+        aslRuns: ["1", "2"],
+        sourceFiles: [
+          single,
+          { ...multi, aslRun: "2" },
+          { relativeFilename: "sub-01_T1w.nii", aslRun: null },
+          { relativeFilename: "sub-01_m0scan.nii", aslRun: null },
+        ],
+      };
+      const result = getProcessingPreflight([separate], [], 8);
+      expect(result).toMatchObject({ ready: true, state: "warning" });
+      expect(result?.warnings).toEqual([
+        expect.stringMatching(/Multi-PLD.*external quantification/),
+      ]);
+      mockDataPar.bUseExternalQuantification = true;
+      expect(getProcessingPreflight([separate], [], 8)?.state).toBe("ready");
+    });
+
+    it("ignores unselected sessions and non-ASL selections", () => {
+      const selected = { ...subject, sourceFiles: [single] };
+      const other = { ...subject, subject: "02", subjectSession: "sub-02_1" };
+      expect(getProcessingPreflight([selected, other], [], 8)?.state).toBe("ready");
+      mockConfig = { ...mockConfig, modules: ["structural"] };
+      expect(getProcessingPreflight([subject], [], 8)?.state).toBe("ready");
+    });
+  });
+
+  describe("warning state", () => {
     it("shows yellow warning when workers > subjects", async () => {
       mockConfig = {
         subjects: ["sub-001_01"],
@@ -306,7 +339,9 @@ describe("ProcessingStatusAlert", () => {
           "warning",
         );
       });
-      expect(screen.getByText(/Spawning fewer workers/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Only 1 worker will run for 1 selected session/i),
+      ).toBeInTheDocument();
     });
 
     it("shows yellow warning for orphaned subjects in subjectStatuses", async () => {
@@ -324,7 +359,9 @@ describe("ProcessingStatusAlert", () => {
           "warning",
         );
       });
-      expect(screen.getByText(/orphaned lock file entr/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/session in earlier processing results is not in this project/i),
+      ).toBeInTheDocument();
     });
   });
 
@@ -342,7 +379,7 @@ describe("ProcessingStatusAlert", () => {
           "ready",
         );
       });
-      expect(screen.getByText(/All checks passed/i)).toBeInTheDocument();
+      expect(screen.getByText(/Selection checks passed/i)).toBeInTheDocument();
     });
 
     it("does not show ready when warnings present", async () => {
@@ -358,39 +395,24 @@ describe("ProcessingStatusAlert", () => {
           "warning",
         );
       });
-      expect(screen.queryByText(/All checks passed/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Selection checks passed/i)).not.toBeInTheDocument();
     });
   });
 
-  describe("onResult callback", () => {
-    it("calls onResult with ready=true when all checks pass", async () => {
-      mockConfig = {
-        subjects: ["sub-001_01"],
-        modules: ["structural"],
-        selectedProfileId: validProfile.id,
-        workers: 1,
-      };
-      const onResult = vi.fn();
-      renderAlert(onResult);
-      await waitFor(() => {
-        expect(onResult).toHaveBeenCalledWith(
-          expect.objectContaining({ ready: true, errors: [], warnings: [] }),
-        );
-      });
-    });
-
-    it("calls onResult with ready=false when errors present", async () => {
+  describe("accepted switches", () => {
+    it("retains Parameters confirmation guidance for missing choices", () => {
+      mockDataPar = {};
       mockConfig = {
         subjects: [],
         modules: [],
         selectedProfileId: validProfile.id,
         workers: 1,
       };
-      const onResult = vi.fn();
-      renderAlert(onResult);
-      await waitFor(() => {
-        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ ready: false }));
-      });
+      mockConfig.modules = ["structural"];
+      renderAlert();
+      expect(screen.getByTestId("processing-status-alert")).toHaveTextContent(
+        /confirm.*Parameters/,
+      );
     });
   });
 
@@ -404,13 +426,11 @@ describe("ProcessingStatusAlert", () => {
         selectedProfileId: "stale-profile",
         workers: 1,
       };
-      const onResult = vi.fn();
-      renderAlert(onResult);
+      renderAlert();
       await waitFor(() => {
         expect(screen.getByTestId("processing-status-alert").getAttribute("data-state")).toBe(
           "error",
         );
-        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ ready: false }));
       });
       expect(screen.getByText(/No valid execution profile configured/i)).toBeInTheDocument();
     });

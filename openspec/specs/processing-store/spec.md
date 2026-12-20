@@ -6,87 +6,119 @@ Define processing lifecycle state, progress, and persistence behavior.
 
 ## Requirements
 
+### Requirement: Accepted switch readiness
+
+After flushing pending edits and before saving or submitting a fresh processing request, the store SHALL reject missing accepted scalar switch choices with guidance to review and confirm Parameters. It SHALL assemble only accepted configuration, preserving false and numeric zero without serializer backfill. Individual edits SHALL NOT accept unrelated missing choices. Historical native replay and recovery SHALL remain compatible with sparse requests.
+
+#### Scenario: Sparse accepted parameters block submission
+
+- **WHEN** Start is requested while any scoped switch lacks an accepted value
+- **THEN** the store SHALL report Parameters confirmation guidance without reserving or launching a run
+
 ### Requirement: Processing Phase State Machine
 
-The processing store SHALL manage a phase state machine with exactly six states: `idle`, `preparing`, `running`, `completed`, `failed`, `cancelled`. The store SHALL persist `processingPhase` and `lastRunConfig` to the `.easl` project file. Per-subject progress SHALL NOT be persisted — it SHALL be reconstructed from lock files on page load or route re-entry. When `processingPhase` transitions to `"completed"` and the processing config's `modules` includes `"population"`, the store SHALL call `setPopulationCompleted(true)` on the project store. When `startProcessing` is called with `modules` including `"population"`, the store SHALL call `setPopulationCompleted(false)` to clear any prior flag before spawning workers.
+The processing store SHALL project native lifecycle and outcomes, keeping runtime identity session-only and separating idle historical progress from exact native terminal persistence and provenance.
 
-When `startProcessing` is invoked with `modules` including `"population"`, the store SHALL additionally invoke the Rust command `capture_environment_versions` (or named equivalent) to obtain `{ explore_asl: string; matlab: string }`. Version capture SHALL be initiated during the `preparing` phase in parallel with other prep work (participants generation, file watcher setup) to avoid blocking the UI on slow MATLAB probes. The capture SHALL be joined (awaited) before worker processes are spawned so the manifest has version data. The returned values SHALL be persisted to `uiState.processing.population.lastRun.exploreASLVersion` and `uiState.processing.population.lastRun.matlabVersion` on the project store via `setLastRunProfileId`. The GUI version SHALL be sourced synchronously from the frontend (e.g. `package.json` version) and written to `uiState.processing.population.lastRun.guiVersion`. Version capture SHALL NOT abort the run if a probe fails; on probe failure, the corresponding field SHALL be set to the literal string `"unknown"`.
+#### Scenario: Processing state is attached, updated, or persisted
 
-After `processingPhase` transitions to `"completed"` and `modules` includes `"population"`, the store SHALL additionally read the mtime of `derivatives/ExploreASL/.../xASL_module_Population/xASL_module_Population/999_ready.status` and persist it to `uiState.processing.population.lastRun.Mtime` as integer milliseconds since epoch (via `setLastPopulationRunMtime`). If the file cannot be located, the field SHALL be set to `null` and a warning SHALL be logged via the existing debug bridge; the run SHALL still transition to `completed`. Each invocation of `startProcessing` with Population in modules SHALL overwrite the prior `lastRun` values and (on completion) the `Mtime` value.
+- **WHEN** native lifecycle or idle presentation enters the store
+- **THEN** phases, authority, metadata, and restart boundaries SHALL follow these rules:
+
+The processing store SHALL project native `preparing`, `running`, `finalizing`, `completed`, `cancelling`, `cancelled`, `failed` and `interrupted` lifecycle states, plus local `idle` when no native run is attached. Runtime run identity and worker membership SHALL NOT persist as restart authority. Terminal phase and last run configuration SHALL save through exact terminal persistence. Idle progress SHALL reconstruct from safe status reads; active outcomes SHALL derive only from accepted native snapshots. Population commit, completion, version and ready-mtime metadata SHALL follow Exact processing terminal persistence; the frontend SHALL NOT probe files or classify worker completion.
 
 #### Scenario: Initial state on page load
 
-- **WHEN** the processing page is loaded
-- **THEN** the store SHALL call `read_lock_status` to reconstruct per-subject progress from lock files, and set `processingPhase` based on persisted value (or `idle` if no prior run exists)
+- **WHEN** activation discovers no active or unacknowledged native run
+- **THEN** the store SHALL show persisted terminal phase or idle and reconstruct historical subject progress
 
 #### Scenario: Phase transition on start
 
-- **WHEN** the user clicks Start after validation passes
-- **THEN** the store SHALL transition from `idle` to `preparing`, then to `running` after workers are spawned
+- **WHEN** validation and native reservation succeed
+- **THEN** the store SHALL bind the returned run and project preparing, running and finalizing from increasing native snapshots
 
 #### Scenario: Phase transition on all workers complete successfully
 
-- **WHEN** all worker processes exit and `read_lock_status` confirms all subjects have `999_ready.status`
-- **THEN** the store SHALL transition to `completed`, and if `config.modules` includes `"population"`, SHALL call `setPopulationCompleted(true)` and SHALL persist the `999_ready.status` file's mtime to `uiState.processing.population.lastRun.Mtime` via `setLastPopulationRunMtime`
+- **WHEN** native target and worker audit publishes Completed for the attached run
+- **THEN** the store SHALL render completed and save accepted Population completion and native mtime when selected
 
 #### Scenario: Phase transition on worker failure
 
-- **WHEN** all worker processes exit but some subjects lack `999_ready.status`
-- **THEN** the store SHALL transition to `failed` and SHALL NOT call `setPopulationCompleted(true)`
+- **WHEN** native worker/target evidence publishes Failed for the attached run
+- **THEN** the store SHALL render failed without frontend lock-status finalization
+- **AND** acknowledgement SHALL release terminal ownership while retaining the accepted snapshot for presentation until another run is bound or project state resets
+- **AND** after reopening, a saved failed phase SHALL be historical presentation only and SHALL NOT create runtime identity, actions or admission gates
+
+#### Scenario: Processing operation errors
+
+- **WHEN** a start request, listener attachment or terminal reconciliation fails
+- **THEN** the store SHALL expose safe, actionable feedback without duplicating errors already handled by project or configuration controls or replacing the accepted run outcome
+- **AND** listener failure SHALL NOT gate native launch, and successful reconciliation SHALL clear the reconciliation error independently of any failed run result
 
 #### Scenario: Phase transition on user kill
 
-- **WHEN** the user clicks Kill and all worker processes are terminated
-- **THEN** the store SHALL transition to `cancelled`
+- **WHEN** native exact-run cancellation publishes Cancelled
+- **THEN** the store SHALL render cancelled
 
 #### Scenario: Population flag cleared on re-run
 
-- **WHEN** the user starts processing with `config.modules` including `"population"` and `uiState.processing.population.completed` is currently `true`
-- **THEN** the store SHALL call `setPopulationCompleted(false)` before transitioning to `preparing`, which in turn SHALL disable both the Visualization and Manifest phase nav entries via `canAccessPhase`
+- **WHEN** an accepted native Population execution-commit snapshot arrives
+- **THEN** the store SHALL invalidate prior Population completion from that evidence before accepting any later completion
+
+#### Scenario: Population flag not cleared on rejected start
+
+- **WHEN** reservation rejects or native preparation fails before execution commit
+- **THEN** the store SHALL preserve prior Population completion and provenance
 
 #### Scenario: Population flag not cleared on non-Population re-run
 
-- **WHEN** the user starts processing with `config.modules` not including `"population"`
-- **THEN** the store SHALL NOT call `setPopulationCompleted(false)`
+- **WHEN** an accepted run does not select Population
+- **THEN** the store SHALL preserve Population completion
 
 #### Scenario: Versions captured on Population run start
 
-- **WHEN** `startProcessing` is called with `modules: ["population"]` and both version probes succeed
-- **THEN** version capture SHALL be initiated during the `preparing` phase in parallel with other prep work (participants generation, file watcher setup) and SHALL complete before worker processes are spawned. `project.uiState.processing.population.lastRun` SHALL be populated with non-`"unknown"` values for `exploreASLVersion`, `matlabVersion`, and `guiVersion`
+- **WHEN** native Population preparation captures successful version probes
+- **THEN** accepted run provenance SHALL retain ExploreASL, MATLAB and GUI versions for exact persistence
 
 #### Scenario: Version probe failure does not block run
 
-- **WHEN** the ExploreASL version probe returns an error but the MATLAB probe succeeds
-- **THEN** `project.uiState.processing.population.lastRun.exploreASLVersion === "unknown"`, `lastRun.matlabVersion` SHALL be the probed value, and the run SHALL proceed to spawning workers normally
+- **WHEN** a native version probe fails with settled process ownership and permits the unknown fallback
+- **THEN** native provenance SHALL use unknown for that probe while retaining other captured versions and continuing launch
 
 #### Scenario: Version capture runs in parallel with participants generation
 
-- **WHEN** `startProcessing` is invoked with `modules: ["population"]` and the MATLAB probe is slow (e.g. takes 15 seconds)
-- **THEN** `ensureParticipantsFiles` SHALL begin executing before `capture_environment_versions` resolves, and the `preparingMessage` SHALL advance to `"Generating participants list..."` while the version probe is still pending
+- **WHEN** a native Population preparation probe is slow
+- **THEN** independent native participant preparation SHALL proceed while the store projects preparing without owning either effect
 
 #### Scenario: Mtime persisted after Population completes
 
-- **WHEN** a Population run completes successfully and `999_ready.status` exists with mtime `1700000060000` (ms)
-- **THEN** `project.uiState.processing.population.lastRun.Mtime` SHALL equal `1700000060000` after the project is saved
+- **WHEN** accepted native Population Completed evidence contains ready mtime 1700000060000
+- **THEN** the persisted Population last-run mtime SHALL equal 1700000060000 without a frontend filesystem probe
 
 #### Scenario: Missing 999_ready at capture time
 
-- **WHEN** a Population run reports `completed` but the `999_ready.status` file cannot be located
-- **THEN** `lastRun.Mtime` SHALL be set to `null`, a warning SHALL be logged, and the run SHALL still transition to `completed`
+- **WHEN** a completed native audit captured valid ready evidence but optional later provenance mtime is unavailable
+- **THEN** native provenance SHALL supply null plus a diagnostic without frontend reclassification; missing ready evidence at the completion audit SHALL instead fail under Expected-target native processing completion
 
 #### Scenario: Re-run overwrites prior version capture
 
-- **WHEN** a Population run has previously captured `lastRun.exploreASLVersion === "1.0.0"` and a subsequent run uses ExploreASL `1.1.0`
-- **THEN** after the second `startProcessing` call, `lastRun.exploreASLVersion === "1.1.0"` and no field referencing `"1.0.0"` SHALL remain
+- **WHEN** accepted native committed Population evidence contains new version provenance
+- **THEN** exact persistence SHALL replace prior Population version fields with that run evidence
 
 #### Scenario: Verdicts remain on disk during re-run
 
-- **WHEN** a Population re-run is in flight
-- **THEN** `uiState.manifest.verdicts` in the persisted `.easl` SHALL remain unchanged (no automatic deletion); the verdicts SHALL become stale per the `manifest-verdicts` staleness rules once the new run completes
+- **WHEN** a Population rerun is in flight
+- **THEN** persisted manifest verdicts SHALL remain unchanged and use existing verdict staleness rules
 
 ### Requirement: Process Configuration
 
-The store SHALL hold a `ProcessConfig` object containing: `subjects` (array of selected SubjectSession strings), `modules` (array of `structural`, `asl`, `population` — at least one required), `selectedProfileId` (string), `workers` (integer, 1–available cores), and `subjectRegexp` (string generated from subject selection). If Population is selected, `workers` SHALL be forced to 1. The frontend SHALL translate `modules` string array to `bProcess` boolean vector (`[true, false, false]` → Structural only, `[true, true, false]` → Structural+ASL, etc.) before passing to `run_pipeline`.
+The store SHALL edit one accepted processing configuration, enforce Population/module exclusivity, resolve valid profiles, and build pure immutable requests whose derived execution fields remain native-owned.
+
+#### Scenario: Processing selections are edited and submitted
+
+- **WHEN** configuration changes or Start builds a reservation request
+- **THEN** schema, worker normalization, module exclusivity, validation, and launch SHALL follow these rules:
+
+The store SHALL edit the accepted project `ProcessConfig` containing `subjects` (array of selected SubjectSession strings), `modules` (array of `structural`, `asl`, `population`), `selectedProfileId` (string), `workers` (positive integer), and optional `rerunBids2Legacy` (boolean). Start SHALL require at least one module. Available-core limits SHALL be renderer preflight rules, not configuration-schema or native-request CPU bounds. Accepted configuration edits selecting Population SHALL normalize `workers` to 1. `subjectRegexp` SHALL NOT be a `ProcessConfig` field. The immutable renderer request SHALL carry `selectedModules` and `selectedSubjectSessions`; native preparation/launch SHALL derive the `bProcess` vector, `x.dataset.subjectRegexp` and nonempty-selection `x.dataset.ForceInclusionList`. Native canonicalization SHALL remove renderer-supplied `x.opts` and `x.dataset` from durable request content before regenerating those sections from native project/request authority.
 
 The `ProcessConfigSchema` SHALL be:
 
@@ -96,22 +128,23 @@ z.object({
   modules: z.array(z.enum(PROCESSING_MODULES)),
   selectedProfileId: z.string(),
   workers: z.number().int().min(1),
+  rerunBids2Legacy: z.boolean().optional(),
 })
 ```
 
 `setConfig` SHALL enforce mutual exclusivity between Population and Structural/ASL. If `modules` contains `"population"`, it SHALL NOT contain `"structural"` or `"asl"`. If `modules` contains `"structural"` or `"asl"`, it SHALL NOT contain `"population"`. When a conflicting module is added, the opposite module(s) SHALL be removed automatically.
 
-Before calling `run_pipeline`, `startProcessing` SHALL:
+Before reservation, `startProcessing` SHALL:
 
 1. Resolve the profile via `globalStore.getProfileById(selectedProfileId)`. If not found, show an inline error ("Selected profile was deleted or is invalid") and block execution. Do NOT transition to `failed` pipeline state — this is a config error, not a pipeline failure.
 2. Check `globalStore.profileValidationState[selectedProfileId]`. If not valid, show an inline error with the validation errors and block execution. Do NOT transition to `failed`.
-3. If the population module is selected, call `capture_environment_versions` with the resolved profile's `exploreAslPath` and `matlabPath`, and store the result alongside `profileId` via `setLastRunProfileId("population", profileId, { exploreASLVersion, matlabVersion, guiVersion })`.
-4. Only if all checks pass, invoke `run_pipeline` with the typed `ExecutionProfile` object.
+3. Build pure request inputs with the resolved profile and selected work, capping requested workers to the explicit selected-subject count when nonzero; native preparation SHALL own derived configuration, environment capture and its failure policy.
+4. Only if local checks pass, reserve the immutable native request and launch its exact returned run identity; native SHALL revalidate admitted inputs.
 
 #### Scenario: Population module forces single worker
 
 - **WHEN** the user selects the Population module
-- **THEN** the worker count SHALL be forced to 1 and the UI SHALL display a warning that Population cannot be parallelized
+- **THEN** accepted project configuration SHALL normalize the worker count to 1; renderer preflight SHALL report a hard block if a Population configuration instead has any other worker count, without implying a native-request single-worker constraint
 
 #### Scenario: Population auto-deselects Structural and ASL
 
@@ -136,90 +169,177 @@ Before calling `run_pipeline`, `startProcessing` SHALL:
 #### Scenario: Profile resolved and validated at execution time
 
 - **WHEN** `startProcessing` is called with `config.selectedProfileId = "abc-123"` and the profile is valid
-- **THEN** the store SHALL resolve the profile, confirm it is valid, and pass it as a typed `ExecutionProfile` object to `run_pipeline`
+- **THEN** the store SHALL resolve the profile, confirm it is valid, and include it as a typed `ExecutionProfile` in the immutable request
 
 #### Scenario: Population module stores profileId alongside version strings
 
-- **WHEN** `startProcessing` is called with population module selected and profile "abc-123"
-- **THEN** `setLastRunProfileId("population", "abc-123", { exploreASLVersion: "1.11.0", matlabVersion: "R2024b", guiVersion: "0.1.0" })` SHALL be called, storing `profileId` AND version strings in `population.lastRun`
+- **WHEN** accepted native Population evidence includes profile "abc-123" and captured version strings
+- **THEN** exact terminal persistence SHALL save that profile ID and those native version strings in `population.lastRun`
 
 #### Scenario: Profile not found at execution time
 
 - **WHEN** `startProcessing` is called but `config.selectedProfileId` references a deleted profile
-- **THEN** the store SHALL show an inline error ("Selected profile was deleted or is invalid") and SHALL NOT invoke `run_pipeline`. The store SHALL NOT transition to `failed` pipeline state — no pipeline process exists yet.
+- **THEN** the store SHALL show an inline error ("Selected profile was deleted or is invalid") and SHALL NOT reserve or launch native work. The store SHALL NOT transition to `failed` pipeline state — no pipeline process exists yet.
 
 #### Scenario: Profile invalid at execution time
 
 - **WHEN** `startProcessing` is called but `profileValidationState[selectedProfileId].valid` is `false`
-- **THEN** the store SHALL show an inline error with the validation errors and SHALL NOT invoke `run_pipeline`. The store SHALL NOT transition to `failed` pipeline state.
+- **THEN** the store SHALL show an inline error with the validation errors and SHALL NOT reserve or launch native work. The store SHALL NOT transition to `failed` pipeline state.
 
-#### Scenario: SubjectRegexp generation for all subjects
+#### Scenario: Native SubjectRegexp generation for an empty selection
 
-- **WHEN** all subjects are selected
-- **THEN** `subjectRegexp` SHALL be `^sub-.*$`
+- **WHEN** an admitted native request has an empty `selectedSubjectSessions` list
+- **THEN** native configuration SHALL set `x.dataset.subjectRegexp` to `^sub-.*$` and omit `ForceInclusionList`, using all eligible discovered subject-module targets under the backend contract
+- **AND** renderer Start SHALL still hard-block that empty selection for Structural or ASL
 
-#### Scenario: SubjectRegexp generation for subset
+#### Scenario: Native SubjectRegexp generation for an explicit selection
 
-- **WHEN** a subset of subjects is selected
-- **THEN** `subjectRegexp` SHALL be an alternation regex e.g. `^(sub-X_Y|sub-Z_W)$`
+- **WHEN** the immutable request contains one or more selected SubjectSessions, including when every discovered entry was explicitly selected
+- **THEN** native configuration SHALL set `x.dataset.subjectRegexp` to an anchored noncapturing alternation of regex-escaped selected identifiers and `ForceInclusionList` to that exact list, without storing a regexp in `ProcessConfig`
+
+#### Scenario: Configuration edited while Interrupted awaits confirmation
+
+- **WHEN** the user edits accepted processing selections while an attached Interrupted run requires `confirmStopped`
+- **THEN** configuration edits SHALL remain available without replacing that run's immutable selected work or derived launch configuration
+- **AND** Start and exact terminal persistence SHALL remain blocked by the native confirmation/acknowledgement contract
 
 ### Requirement: Subject List Discovery
 
-The store SHALL provide `availableSubjects` populated by calling `list_subjects` which scans `rawdata/sub-X/ses-Y/` directories. Each entry SHALL include the SubjectSession string (`sub-X_Y`), the subject label, session label, and module availability flags (`hasStructural`, `hasASL`) derived from the presence of `anat/` and `perf/` subdirectories.
+Processing subject discovery SHALL translate source-specific native BIDS inventory into available subject/session entries and filename-based module flags without treating default ASL Run as evidence of available ASL data.
+
+#### Scenario: The store loads available project subjects
+
+- **WHEN** `list_subjects` returns BIDS-direct or imported inventory
+- **THEN** roots, entry fields, availability, and empty-perfusion fallback SHALL follow these rules:
+
+The store SHALL provide `availableSubjects` populated by calling `list_subjects` with the project's data source. Discovery SHALL scan `rawdata/sub-X/` for DICOM projects and root-level `sub-X/` for BIDS-direct projects, using the BIDS session conventions defined in `processing-backend`. Each entry SHALL include the SubjectSession string (`sub-X_Y`), the subject label, session label, and module availability flags (`hasStructural`, `hasASL`) derived from nonempty discovered anatomical/ASL file lists, not directory presence alone. An empty `perf/` directory MAY yield default `aslRuns: ["1"]` while `hasASL` remains false; that run fallback SHALL NOT create an ASL expected target or bypass renderer missing-ASL validation.
 
 #### Scenario: No rawdata directory
 
-- **WHEN** `rawdata/` does not exist or is empty
-- **THEN** `availableSubjects` SHALL be empty and the UI SHALL show an error state
+- **WHEN** a DICOM project's `rawdata/` does not exist or is empty
+- **THEN** `availableSubjects` SHALL be empty; no dedicated missing/empty-rawdata error or warning SHALL be required, while ordinary selection validation and orphaned-lock warnings SHALL still apply
+
+#### Scenario: BIDS-direct subjects do not depend on rawdata content
+
+- **WHEN** a BIDS-direct project has usable root-level subjects and an empty compatibility `rawdata/` directory
+- **THEN** `availableSubjects` SHALL contain the root-level subjects rather than an empty list
 
 #### Scenario: Session detection from BIDS
 
-- **WHEN** `rawdata/sub-001Philips/ses-01/` exists with an `anat/` subdirectory
-- **THEN** the subject list SHALL include `{ subjectSession: "sub-001Philips_01", hasStructural: true, hasASl: false }`
+- **WHEN** `rawdata/sub-001Philips/ses-01/anat/` contains a discovered T1w NIfTI entry and no ASL NIfTI entries are discovered for that session
+- **THEN** the subject list SHALL include `{ subjectSession: "sub-001Philips_01", hasStructural: true, hasASL: false }`
 
 ### Requirement: Per-Subject Progress Tracking
 
-The store SHALL maintain `subjectStatuses` as an array of `SubjectModuleStatus` objects. Each entry SHALL track: `subjectSession`, `module` (structural/asl/population), optional `run` (for ASL), `status` (pending/incomplete/complete), `completedSteps` (array of step code strings), and `locked` (boolean). The `locked` field is a separate attribute from `status` — when `locked` is true and `status` is not `complete`, the subject is being processed. Progress SHALL be updated via `StatusFileCreated` and `LockCreated` events from the lock file watcher.
+Subject-module progress SHALL retain status, steps, Run, and separate lock state, deriving active progress from native targets while keeping watcher and historical observations nonauthoritative for completion.
+
+#### Scenario: Subject progress is projected from native or historical observations
+
+- **WHEN** target snapshots, watcher progress, or idle status reads arrive
+- **THEN** row shape, lock meaning, and completion authority SHALL follow these rules:
+
+The store SHALL maintain `subjectStatuses` as an array of `SubjectModuleStatus` objects. Each entry SHALL track: `subjectSession`, `module` (structural/asl/population), optional `run` (for ASL), `status` (pending/incomplete/complete/outdated), `completedSteps` (array of step code strings), and `locked` (boolean). The `locked` field is a separate attribute from `status` — when `locked` is true and `status` is not `complete`, the subject is being processed. Active progress SHALL be projected from native target snapshots. Native watcher observations SHALL inform progress only; they SHALL NOT establish successful run completion. Idle historical status reads SHALL remain presentation-only.
 
 #### Scenario: LockCreated event received
 
-- **WHEN** a `LockCreated` event is received for module `structural`, subject `sub-X_01`
+- **WHEN** a current native snapshot reports a locked target for module `structural`, subject `sub-X_01`
 - **THEN** the matching `SubjectModuleStatus` SHALL have `locked` set to `true`
 
 #### Scenario: StatusFileCreated for step completion
 
-- **WHEN** a `StatusFileCreated` event is received with step code `060_Segment_T1w` for module `structural`, subject `sub-X_01`
+- **WHEN** an accepted native target snapshot includes step code `060_Segment_T1w` for module `structural`, subject `sub-X_01`
 - **THEN** the matching `SubjectModuleStatus` SHALL have `060_Segment_T1w` added to `completedSteps`
 
 #### Scenario: 999_ready marks module complete
 
-- **WHEN** a `StatusFileCreated` event is received with step code `999_ready` for any module/subject
-- **THEN** the matching `SubjectModuleStatus` SHALL have `status` set to `complete`
+- **WHEN** an accepted native target snapshot includes step code `999_ready` for any module/subject
+- **THEN** the matching displayed `SubjectModuleStatus` SHALL have `status` set to `complete` without independently setting the run outcome
 
-### Requirement: Worker Process Tracking
+#### Scenario: Separate Population run retains subject progress
 
-The store SHALL track `workerPids` (array of numbers) returned from `run_pipeline`. When all workers have exited (detected via `WorkerExited` events), the store SHALL call `read_lock_status` to determine final per-subject status and transition the processing phase.
-
-#### Scenario: Single worker crash
-
-- **WHEN** one of N workers crashes (non-zero exit)
-- **THEN** the remaining workers SHALL continue running; the store SHALL NOT kill them
+- **WHEN** a Population-only run is reserved, projected, settled and acknowledged after completed Structural and ASL work
+- **THEN** existing subject-module statuses SHALL remain displayed and available for Population eligibility; only Population target progress SHALL be replaced by the new run
+- **AND** this retention SHALL NOT restore historical Population target progress or change subject-module rerun invalidation
 
 ### Requirement: Last Run Config Persistence
 
-The store SHALL persist the last run configuration (`ProcessConfig`) to the `.easl` project file under `uiState.processing.config` and `uiState.processing.currentPhase`. The persisted `ProcessConfig` SHALL use `selectedProfileId` instead of `matlabPath` and `exploreAslPath`. On page load, the config form SHALL be pre-filled with the last run's values, including the `selectedProfileId`. The sync SHALL spread the existing `uiState.processing` object to preserve sibling fields (e.g. `structural`, `asl`, `population` last-run metadata) that are managed by other parts of the processing lifecycle. If the referenced profile no longer exists in global settings, the profile selector SHALL show a "Profile not found" indicator and the Start button SHALL be disabled until a valid profile is selected.
+Processing selections and native terminal phases SHALL persist through the accepted project configuration, preserving independent completion and provenance and blocking Start for a missing saved profile.
+
+#### Scenario: Accepted selections or terminal phase are persisted
+
+- **WHEN** configuration is saved or its selected profile is unavailable
+- **THEN** storage paths, form authority, preserved results, and profile gating SHALL follow these rules:
+
+Accepted processing selections SHALL persist under `uiState.processing.config`, using `selectedProfileId`, and accepted native terminal phases SHALL persist under `uiState.processing.currentPhase`. The form SHALL read one accepted project configuration, not an independently editable persisted mirror. Selection edits SHALL preserve structural, ASL, and Population completion/provenance. A missing saved profile SHALL show "Profile not found" and disable Start until a valid profile is selected. Existing application startup/open/create profile gating SHALL remain unchanged.
 
 #### Scenario: Config restoration on page load
 
-- **WHEN** the user navigates to the processing page after a previous run
-- **THEN** the subject selection, module checkboxes, profile selector, and worker count SHALL be pre-filled from the persisted config
+- **WHEN** Processing is visited after an earlier saved selection
+- **THEN** subjects, modules, profile, and worker count SHALL show the accepted saved values
 
 #### Scenario: Persisted profile no longer exists
 
-- **WHEN** the persisted `selectedProfileId` does not match any profile in `executionProfiles`
-- **THEN** the profile selector SHALL show "(Profile not found)" and the Start button SHALL be disabled until a valid profile is selected
+- **WHEN** selected profile ID is absent from global profiles
+- **THEN** the selector SHALL show "Profile not found" and Start SHALL remain disabled
 
 #### Scenario: Sync preserving structural/population sibling fields
 
-- **WHEN** `syncProcessingState` is called with `{ config, processingPhase: "running" }` and `uiState.processing.population.completed` is `true` with `lastRun` metadata present
-- **THEN** after the sync, `uiState.processing.population.completed` SHALL remain `true` and `uiState.processing.population.lastRun` SHALL retain its prior values (profileId, versions, Mtime)
+- **WHEN** selections change with existing module completion and provenance
+- **THEN** those native-owned values SHALL remain unchanged
+
+### Requirement: Native processing snapshot projection
+
+The store SHALL accept only current-identity increasing native revisions, reconcile listener races, and keep filesystem preparation and completion authority native-owned, never attaching historical replay as current work.
+
+#### Scenario: Processing attaches or receives asynchronous native updates
+
+- **WHEN** reservation, snapshots, missed events, or replay envelopes are handled
+- **THEN** identity admission, listener reconciliation, ownership boundaries, and Interrupted actions SHALL follow these rules:
+
+The processing store SHALL build pure request inputs and project native processing snapshots. It SHALL accept only the current project/run identity, current activation generation and increasing revisions, reconcile after missed events, and expose native logical worker/target progress. It SHALL NOT own watcher startup/shutdown, participant/configuration filesystem writes, completion inference, raw process ownership, or renderer-local rollback disposition. Run launch and completion SHALL remain correct when listeners mount late or the renderer reloads. Start SHALL remain registered through existing project-transition work admission; rejected admission SHALL have no preparation or Population metadata effects. Attachment SHALL reconcile a snapshot after listener registration to close missed-event races. Tagged historical replay envelopes SHALL be handled as idempotent responses, never attached or projected into current state. Idle dashboard status reads MAY supply historical progress but SHALL NOT determine an active run outcome. A `confirmStopped` action SHALL be projected only from an exact Interrupted native snapshot and SHALL never be synthesized locally.
+
+#### Scenario: Stale snapshot arrives
+
+- **WHEN** a snapshot belongs to an old project/run or carries an older revision
+- **THEN** the store SHALL ignore it without modifying current processing or project metadata
+
+#### Scenario: Renderer reloads during processing
+
+- **WHEN** project activation discovers an active native run
+- **THEN** the store SHALL attach and project its snapshot without launching duplicate workers or finalizing it locally
+
+#### Scenario: Native restart discovers interrupted execution
+
+- **WHEN** the exact native snapshot exposes `confirmStopped`
+- **THEN** the store SHALL block Start, display external-process guidance, and invoke only exact-run/revision confirmation when the user accepts
+
+### Requirement: Exact processing terminal persistence
+
+Native terminal reconciliation SHALL save eligible result metadata before exact acknowledgement, preserving replay on failure and updating Population prerequisite/provenance only from accepted execution-commit and terminal evidence.
+
+#### Scenario: A terminal processing result is reconciled
+
+- **WHEN** eligible native evidence is persisted and acknowledged
+- **THEN** interruption gates, idempotence, commit/completion effects, and independent verdict preservation SHALL follow these rules:
+
+Eligible native terminal evidence SHALL update and persist project configuration before acknowledgement of the exact run and terminal revision. The frontend SHALL request or display reconciliation, not derive and save result metadata. Interrupted evidence requiring external-stop confirmation SHALL not acknowledge or claim completion. Persistence or acknowledgement failure SHALL retain replay and expose actionable errors; repeated replay SHALL remain idempotent. Population completion/provenance SHALL derive solely from accepted native execution commit and terminal evidence. Pre-commit preparation failure SHALL preserve prior completion; accepted Population execution commit SHALL invalidate it; accepted Completed evidence SHALL set it with native versions and ready-file mtime. Post-commit spawn failure SHALL not restore historical claims. Non-Population runs SHALL preserve Population completion and all reviewer verdicts.
+
+#### Scenario: Terminal save fails
+
+- **WHEN** native configuration persistence rejects terminal metadata
+- **THEN** the run SHALL remain replayable and unacknowledged with a visible error
+
+#### Scenario: Population preparation fails before mutation
+
+- **WHEN** Population preflight fails before execution commit
+- **THEN** previous Population completion SHALL remain unchanged
+
+#### Scenario: Historical replay arrives during a newer run
+
+- **WHEN** an older acknowledged request replays during newer work
+- **THEN** current attachment, controls, and newer metadata SHALL remain unchanged
+
+#### Scenario: Interrupted snapshot awaits confirmation
+
+- **WHEN** an Interrupted result requires exact stopped-worker confirmation
+- **THEN** terminal persistence/acknowledgement SHALL wait for existing native confirmation policy

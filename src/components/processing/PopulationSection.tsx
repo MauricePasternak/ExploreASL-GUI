@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Badge, Card, Checkbox, Group, Stack, Text, Tooltip } from "@mantine/core";
+import { useCallback, useMemo } from "react";
+import { Badge, Button, Card, Checkbox, Group, Stack, Text, Tooltip } from "@mantine/core";
 import {
   IconBook,
   IconCheck,
@@ -11,32 +11,30 @@ import {
 
 import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
-import { useDataParStore } from "../../stores/dataParStore";
-import type { SubjectModuleStatus } from "../../schemas/processingSchemas";
-import type { LogFileInfo, LogContent } from "../../lib/logViewer";
-import { fetchModuleLogs, fetchLogContent } from "../../lib/logViewer";
+import type { ProcessingPhase, SubjectModuleStatus } from "../../schemas/processingSchemas";
+import { isActiveRunPhase } from "../../lib/runActivity";
+import type { LogFileInfo } from "../../lib/logViewer";
 import { ATLAS_DISPLAY_LABELS } from "../../lib/dataParFieldMetadata";
 import LogViewerModal from "./LogViewerModal";
+import { useLogViewer } from "./useLogViewer";
 
 function countEligibleSubjects(
   availableSubjects: { subjectSession: string }[],
   subjectStatuses: SubjectModuleStatus[],
 ): number {
+  const structuralComplete = new Set<string>();
+  const aslEligible = new Set<string>();
+  for (const status of subjectStatuses) {
+    if (status.module === "structural" && status.status === "complete") {
+      structuralComplete.add(status.subjectSession);
+    }
+    if (status.module === "asl" && (status.status === "complete" || status.status === "outdated")) {
+      aslEligible.add(status.subjectSession);
+    }
+  }
   const eligible = new Set<string>();
   for (const subj of availableSubjects) {
-    const hasStructural = subjectStatuses.some(
-      (s) =>
-        s.subjectSession === subj.subjectSession &&
-        s.module === "structural" &&
-        s.status === "complete",
-    );
-    const hasAsl = subjectStatuses.some(
-      (s) =>
-        s.subjectSession === subj.subjectSession &&
-        s.module === "asl" &&
-        (s.status === "complete" || s.status === "outdated"),
-    );
-    if (hasStructural && hasAsl) {
+    if (structuralComplete.has(subj.subjectSession) && aslEligible.has(subj.subjectSession)) {
       eligible.add(subj.subjectSession);
     }
   }
@@ -50,7 +48,7 @@ function PopulationStatusIcon({
   processingPhase,
 }: {
   status: PopulationDisplayStatus;
-  processingPhase: string;
+  processingPhase: ProcessingPhase;
 }) {
   switch (status) {
     case "complete":
@@ -64,7 +62,7 @@ function PopulationStatusIcon({
         </Tooltip>
       );
     case "incomplete":
-      if (processingPhase === "running" || processingPhase === "preparing") {
+      if (isActiveRunPhase(processingPhase)) {
         return (
           <Tooltip label="In progress">
             <IconLoader
@@ -107,14 +105,24 @@ function PopulationStatusIcon({
   }
 }
 
-export default function PopulationSection() {
-  const config = useProcessingStore((s) => s.config);
+export default function PopulationSection({
+  availableSubjects,
+  subjectStatuses,
+  logFiles,
+  checking = false,
+  logError = false,
+}: {
+  availableSubjects: { subjectSession: string }[];
+  subjectStatuses: SubjectModuleStatus[];
+  logFiles: LogFileInfo[] | null;
+  checking?: boolean;
+  logError?: boolean;
+}) {
+  const config = useProjectStore((s) => s.project?.uiState.processing?.config);
   const setConfig = useProcessingStore((s) => s.setConfig);
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
-  const subjectStatuses = useProcessingStore((s) => s.subjectStatuses);
   const processingPhase = useProcessingStore((s) => s.processingPhase);
   const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
-  const atlases = useDataParStore((s) => s.dataPar.Atlases);
+  const atlases = useProjectStore((state) => state.project?.dataPar.Atlases);
 
   const populationSelected = config?.modules.includes("population") ?? false;
   const structuralSelected = config?.modules.includes("structural") ?? false;
@@ -129,7 +137,7 @@ export default function PopulationSection() {
   const totalCount = availableSubjects.length;
   const hasEligible = eligibleCount > 0;
 
-  const checkboxDisabled = subjectModuleSelected || !hasEligible;
+  const checkboxDisabled = checking || subjectModuleSelected || !hasEligible;
 
   const popDisplayStatus: PopulationDisplayStatus = useMemo(() => {
     const entry = subjectStatuses.find((s) => s.module === "population");
@@ -148,71 +156,28 @@ export default function PopulationSection() {
       );
     }
     if (!hasEligible) {
-      parts.push("At least one subject/session must have both Structural and ASL complete.");
+      parts.push("Population analysis requires at least one eligible session.");
     }
     return parts.join(" ");
   }, [subjectModuleSelected, hasEligible]);
 
   const handleToggle = useCallback(() => {
-    if (!config) return;
-    if (populationSelected) {
-      setConfig({ ...config, modules: [] });
-    } else {
-      setConfig({ ...config, modules: ["population"] });
-    }
-  }, [config, populationSelected, setConfig]);
+    if (!config || checkboxDisabled) return;
+    void setConfig((current) => ({
+      ...current!,
+      modules: current!.modules.includes("population") ? [] : ["population"],
+    })).catch(() => undefined);
+  }, [config, setConfig, checkboxDisabled]);
 
   // Log viewing logic
-  const [logs, setLogs] = useState<LogFileInfo[]>([]);
-  const [modalOpened, setModalOpened] = useState(false);
-  const [modalContent, setModalContent] = useState<LogContent | null>(null);
-  const [modalLoading, setModalLoading] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
-
-  const loadLogs = useCallback(() => {
-    if (!projectRoot) return;
-    fetchModuleLogs(projectRoot)
-      .then((files) => {
-        const popLogs = files.filter((f) => f.module === "population");
-        setLogs(popLogs);
-      })
-      .catch((err) => {
-        console.warn("[PopulationSection] Failed to fetch module logs:", err);
-        setLogs([]);
-      });
-  }, [projectRoot]);
-
-  // Load logs on mount, when project root changes, or when phase changes (e.g. processing ends)
-  useEffect(() => {
-    loadLogs();
-  }, [loadLogs, processingPhase]);
+  const logs = useMemo(
+    () => (logFiles ?? []).filter((file) => file.module === "population"),
+    [logFiles],
+  );
+  const { handleViewLog, logModal } = useLogViewer(projectRoot);
 
   const hasLog = logs.length > 0;
   const hasError = logs.some((l) => l.hasError);
-
-  const handleViewLog = useCallback(async () => {
-    console.log("[PopulationSection] Viewing population logs");
-    if (!projectRoot || !hasLog) return;
-    setModalOpened(true);
-    setModalLoading(true);
-    setModalError(null);
-    try {
-      const content = await fetchLogContent(projectRoot, "", "population");
-      setModalContent(content);
-    } catch {
-      setModalError("Failed to load population log content");
-      setModalContent(null);
-    } finally {
-      setModalLoading(false);
-    }
-  }, [projectRoot, hasLog]);
-
-  const handleCloseModal = useCallback(() => {
-    setModalOpened(false);
-    setModalContent(null);
-    setModalLoading(false);
-    setModalError(null);
-  }, []);
 
   const runErrorMap = useMemo(() => {
     const map: Record<string, boolean> = {};
@@ -223,37 +188,68 @@ export default function PopulationSection() {
   }, [logs]);
 
   return (
-    <Card withBorder p="md" data-testid="population-section">
+    <Card withBorder p="md" className="processing-population" data-testid="population-section">
       <Stack gap="sm">
-        <Text fw={600} size="sm">
-          Population Analysis
-        </Text>
+        <Group justify="space-between" align="flex-start" gap="md" data-testid="population-content">
+          <Stack gap={4} className="processing-population-summary" data-testid="population-summary">
+            <Group gap="xs" align="center" data-testid="population-heading">
+              <Text fw={600} size="sm">
+                Population analysis
+              </Text>
+              <Badge size="xs" variant="light" color="gray">
+                Study-level · separate run
+              </Badge>
+              <Group gap={4} align="center" data-testid="population-status-row">
+                <Text size="xs">Status:</Text>
+                {checking ? (
+                  <Text size="xs" data-testid="population-status-checking">
+                    Unverified
+                  </Text>
+                ) : (
+                  <PopulationStatusIcon
+                    status={popDisplayStatus}
+                    processingPhase={processingPhase}
+                  />
+                )}
+              </Group>
+            </Group>
 
-        <Group gap="xs" align="center" data-testid="population-status-row">
-          <Text size="sm">Population Module Status:</Text>
-          <PopulationStatusIcon status={popDisplayStatus} processingPhase={processingPhase} />
+            <Text size="sm" data-testid="population-eligibility">
+              {checking
+                ? "Eligibility unverified"
+                : `${eligibleCount} of ${totalCount} sessions ready for population analysis`}
+            </Text>
+            <Text size="xs" c="dimmed" data-testid="population-eligibility-rule">
+              A session is eligible if Structural is complete and at least one ASL run is complete
+              or outdated.
+            </Text>
+          </Stack>
+
+          <Stack gap="xs" className="processing-population-option" data-testid="population-option">
+            <Tooltip label={tooltipLabel} disabled={!tooltipLabel} withinPortal>
+              <div>
+                <Checkbox
+                  label="Enable population analysis"
+                  checked={populationSelected}
+                  onChange={handleToggle}
+                  disabled={checkboxDisabled}
+                  aria-describedby={tooltipLabel ? "population-disabled-reason" : undefined}
+                  data-testid="population-checkbox"
+                />
+              </div>
+            </Tooltip>
+            {tooltipLabel && (
+              <Text
+                size="xs"
+                c="dimmed"
+                id="population-disabled-reason"
+                data-testid="population-disabled-reason"
+              >
+                {tooltipLabel}
+              </Text>
+            )}
+          </Stack>
         </Group>
-
-        <Text size="sm" data-testid="population-eligibility">
-          {eligibleCount}/{totalCount} subjects eligible (structural + ASL complete)
-        </Text>
-
-        <Text size="xs" c="dimmed">
-          Population analysis requires at least one subject/session with both Structural and ASL
-          modules complete. Population runs independently and cannot be combined with other modules.
-        </Text>
-
-        <Tooltip label={tooltipLabel} disabled={!tooltipLabel} withinPortal>
-          <div style={{ display: "inline-block" }}>
-            <Checkbox
-              label="Enable population analysis"
-              checked={populationSelected}
-              onChange={handleToggle}
-              disabled={checkboxDisabled}
-              data-testid="population-checkbox"
-            />
-          </div>
-        </Tooltip>
 
         <Group gap="xs" align="center">
           <Text size="xs" c="dimmed">
@@ -279,39 +275,31 @@ export default function PopulationSection() {
           <Text size="xs" c="dimmed">
             — Configured in Parameters
           </Text>
-        </Group>
-
-        <Group>
-          {!hasLog ? (
+          {logFiles === null ? (
+            <Text size="xs" c="dimmed" data-testid="population-logs-checking">
+              {logError ? "Logs unavailable" : "Checking logs…"}
+            </Text>
+          ) : !hasLog ? (
             <Text size="xs" c="dimmed" data-testid="population-no-logs">
               No Logs
             </Text>
           ) : (
-            <Badge
-              size="sm"
+            <Button
+              size="xs"
+              mih={32}
               color={hasError ? "red" : "teal"}
               variant="outline"
-              leftSection={<IconBook size={12} />}
-              style={{ cursor: "pointer" }}
-              onClick={handleViewLog}
+              leftSection={<IconBook size={14} />}
+              onClick={() => void handleViewLog("", "population")}
               data-testid={hasError ? "population-error-btn" : "population-log-btn"}
             >
               {hasError ? "View Errors" : "View Logs"}
-            </Badge>
+            </Button>
           )}
         </Group>
       </Stack>
 
-      <LogViewerModal
-        opened={modalOpened}
-        onClose={handleCloseModal}
-        logContent={modalContent}
-        module="population"
-        subjectSession=""
-        loading={modalLoading}
-        error={modalError}
-        runErrorMap={runErrorMap}
-      />
+      <LogViewerModal {...logModal} runErrorMap={runErrorMap} />
     </Card>
   );
 }

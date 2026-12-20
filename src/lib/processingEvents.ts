@@ -1,52 +1,32 @@
-/**
- * Tauri event listener glue for the processing module.
- *
- * Bridges Rust backend events -> Zustand store actions.
- * Exposes thin wrappers around Tauri `invoke` for running/stopping the pipeline.
- */
-import { invoke } from "@tauri-apps/api/core";
+/** Exact native processing protocol and presentation-only progress events. */
+import { commands, unwrap } from "./ipc";
 import { listen } from "@tauri-apps/api/event";
-
-import type { ProcessConfig, SubjectInfo, SubjectModuleStatus } from "../schemas/processingSchemas";
-import { modulesToBProcess, PROCESSING_MODULES } from "../schemas/processingSchemas";
-import type { ExecutionProfile } from "../schemas/executionProfile";
-import type { DataParJson } from "./assembleDataPar";
+import type { z } from "zod";
+import {
+  LockCreatedPayloadSchema,
+  LockRemovedPayloadSchema,
+  ProcessingLifecycleSnapshotSchema,
+  ProcessingRunSnapshotSchema,
+  ProcessingReservationSchema,
+  StatusFileCreatedPayloadSchema,
+  PROCESSING_MODULES,
+  type ProcessingRequest,
+  type ProcessingRunSnapshot,
+  type SubjectInfo,
+  type SubjectModuleStatus,
+} from "../schemas/processingSchemas";
 import { aslRunsEqual, normalizeAslRunId } from "./aslRun";
-import { useProcessingStore, clearProcessingListeners } from "../stores/processingStore";
+import { captureProjectLease, isCurrentProjectLease } from "./projectLifecycle";
+import { useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
-import { generateSubjectRegexp } from "./subjectMatching";
+import { reconcileProcessingTerminal } from "./processingTerminalCoordinator";
 
-// =============================================================================
-// Event Payload Types (matching Rust event shapes)
-// =============================================================================
-
-export interface StatusFileCreatedPayload {
-  module: string;
-  subjectSession: string;
-  stepCode: string;
-  run?: string;
-}
-
-export interface LockCreatedPayload {
-  module: string;
-  subjectSession: string;
-  run?: string;
-}
-
-export interface LockRemovedPayload {
-  module: string;
-  subjectSession: string;
-  run?: string;
-}
-
-export interface WorkerExitedPayload {
-  pid: number;
-  exitCode: number;
-}
-
-// =============================================================================
-// Module Name Mapping (Rust → TypeScript)
-// =============================================================================
+export type {
+  LockCreatedPayload,
+  LockRemovedPayload,
+  ProcessingRunSnapshot,
+  StatusFileCreatedPayload,
+} from "../schemas/processingSchemas";
 
 const RUST_MODULE_MAP: Record<string, (typeof PROCESSING_MODULES)[number]> = {
   xASL_module_Structural: "structural",
@@ -54,256 +34,53 @@ const RUST_MODULE_MAP: Record<string, (typeof PROCESSING_MODULES)[number]> = {
   xASL_module_Population: "population",
 };
 
-export function mapModuleName(rustName: string): (typeof PROCESSING_MODULES)[number] | undefined {
+function mapModuleName(rustName: string): (typeof PROCESSING_MODULES)[number] | undefined {
   if (rustName in RUST_MODULE_MAP) return RUST_MODULE_MAP[rustName];
-  if ((PROCESSING_MODULES as readonly string[]).includes(rustName))
+  if ((PROCESSING_MODULES as readonly string[]).includes(rustName)) {
     return rustName as (typeof PROCESSING_MODULES)[number];
+  }
   return undefined;
 }
 
-// =============================================================================
-// Public API — Event Listeners
-// =============================================================================
-
-/**
- * Set up all Tauri event listeners for the processing pipeline.
- *
- * Returns a cleanup function that removes every listener.
- */
-export async function setupProcessingListeners(): Promise<() => void> {
-  const { updateSubjectStatus, removeWorkerPid, setPhase } = useProcessingStore.getState();
-
-  // 1. StatusFileCreated
-  const unlistenStatus = await listen<StatusFileCreatedPayload>("StatusFileCreated", (event) => {
-    const { subjectSession, stepCode, run } = event.payload;
-    console.log(
-      `[FRONTEND_WATCHER] StatusFileCreated: module=${event.payload.module} subjectSession=${subjectSession ?? "None"} stepCode=${stepCode} run=${run ?? "None"}`,
-    );
-    const module = mapModuleName(event.payload.module);
-    if (!module) return;
-
-    // ExploreASL's population QC pass may re-run steps (e.g. 100_VisualQC_Structural)
-    // for subjects that have already completed the module. Ignore non-completion
-    // events that would downgrade a "complete" subject back to "incomplete".
-    const isComplete = stepCode === "999_ready";
-
-    const store = useProcessingStore.getState();
-    const normalizedRun = run != null ? normalizeAslRunId(run) : undefined;
-
-    const existing = store.subjectStatuses.find(
-      (s) =>
-        s.subjectSession === (subjectSession ?? "") &&
-        s.module === module &&
-        aslRunsEqual(s.run, normalizedRun),
-    );
-
-    if (existing?.status === "complete" && !isComplete) return;
-    const completedSteps = existing
-      ? isComplete
-        ? existing.completedSteps
-        : [...new Set([...existing.completedSteps, stepCode])]
-      : isComplete
-        ? []
-        : [stepCode];
-
-    updateSubjectStatus({
-      subjectSession: subjectSession ?? "",
-      module,
-      run: normalizedRun,
-      status: isComplete ? "complete" : "incomplete",
-      completedSteps,
-      locked: isComplete ? false : (existing?.locked ?? false),
-    });
-  });
-
-  // 2. LockCreated
-  const unlistenLock = await listen<LockCreatedPayload>("LockCreated", (event) => {
-    const { subjectSession, run } = event.payload;
-    console.log(
-      `[FRONTEND_WATCHER] LockCreated: module=${event.payload.module} subjectSession=${subjectSession ?? "None"} run=${run ?? "None"}`,
-    );
-    const module = mapModuleName(event.payload.module);
-    if (!module) return;
-
-    const store = useProcessingStore.getState();
-    const normalizedRun = run != null ? normalizeAslRunId(run) : undefined;
-
-    const existing = store.subjectStatuses.find(
-      (s) =>
-        s.subjectSession === (subjectSession ?? "") &&
-        s.module === module &&
-        aslRunsEqual(s.run, normalizedRun),
-    );
-
-    // ExploreASL's population QC pass re-creates lock directories for subjects
-    // that have already completed. Ignore these to prevent a phantom
-    // "processing" icon (LockRemoved events are unreliable on Linux).
-    if (existing?.status === "complete") return;
-
-    updateSubjectStatus({
-      subjectSession: subjectSession ?? "",
-      module,
-      run: normalizedRun,
-      status: existing?.status ?? "pending",
-      completedSteps: existing?.completedSteps ?? [],
-      locked: true,
-    });
-  });
-
-  // 2b. LockRemoved
-  const unlistenLockRemoved = await listen<LockRemovedPayload>("LockRemoved", (event) => {
-    const { subjectSession, run } = event.payload;
-    console.log(
-      `[FRONTEND_WATCHER] LockRemoved: module=${event.payload.module} subjectSession=${subjectSession ?? "None"} run=${run ?? "None"}`,
-    );
-    const module = mapModuleName(event.payload.module);
-    if (!module) return;
-
-    const store = useProcessingStore.getState();
-    const normalizedRun = run != null ? normalizeAslRunId(run) : undefined;
-
-    const existing = store.subjectStatuses.find(
-      (s) =>
-        s.subjectSession === (subjectSession ?? "") &&
-        s.module === module &&
-        aslRunsEqual(s.run, normalizedRun),
-    );
-
-    if (existing) {
-      updateSubjectStatus({
-        ...existing,
-        locked: false,
-      });
-    }
-  });
-
-  // 3. WorkerExited
-  const unlistenWorker = await listen<WorkerExitedPayload>("WorkerExited", async (event) => {
-    const { pid } = event.payload;
-    console.log(`[FRONTEND_WATCHER] WorkerExited: pid=${pid} exitCode=${event.payload.exitCode}`);
-    removeWorkerPid(pid);
-
-    const remaining = useProcessingStore.getState().workerPids;
-    if (remaining.length > 0) return;
-
-    const projectRoot = useProjectStore.getState().project?.projectMeta.rootPath;
-    if (!projectRoot) return;
-
-    const currentPhase = useProcessingStore.getState().processingPhase;
-    if (currentPhase === "cancelled") return;
-
-    try {
-      await stopWatcher();
-      await clearStaleLocks(projectRoot);
-      const finalStatuses = await loadLockStatus(projectRoot);
-      useProcessingStore.setState({ subjectStatuses: finalStatuses });
-
-      const allComplete =
-        finalStatuses.length > 0 && finalStatuses.every((s) => s.status === "complete");
-      setPhase(allComplete ? "completed" : "failed");
-
-      if (allComplete) {
-        const config = useProcessingStore.getState().config;
-        if (config?.modules.includes("population")) {
-          useProjectStore.getState().setPopulationCompleted(true);
-          try {
-            const mtime = await invoke<number | null>("read_population_ready_mtime", {
-              projectRoot,
-            });
-            useProjectStore.getState().setLastPopulationRunMtime(mtime);
-          } catch (err) {
-            console.warn("[manifest] mtime read failed", err);
-            useProjectStore.getState().setLastPopulationRunMtime(null);
-          }
-        }
-      }
-    } catch {
-      setPhase("failed");
-    } finally {
-      clearProcessingListeners();
-    }
-  });
-
-  // Return cleanup function
-  return () => {
-    unlistenStatus();
-    unlistenLock();
-    unlistenLockRemoved();
-    unlistenWorker();
-  };
+export async function reserveProcessingRun(request: ProcessingRequest, projectRoot: string) {
+  return ProcessingReservationSchema.parse(
+    await unwrap(commands.reserveProcessingRun(request, { projectRoot })),
+  );
 }
-
-// =============================================================================
-// Public API — Pipeline Actions
-// =============================================================================
-
-/**
- * Invoke the Rust `run_pipeline` command.
- *
- * Returns the PIDs of the spawned worker processes.
- */
-export async function runProcessingPipeline(
-  config: ProcessConfig,
-  profile: ExecutionProfile,
-  dataPar: DataParJson = { x: {} },
-): Promise<number[]> {
-  const projectRoot = useProjectStore.getState().project?.projectMeta.rootPath;
-  if (!projectRoot) throw new Error("No project loaded");
-
-  const bProcess = modulesToBProcess(config.modules);
-
-  const workers =
-    config.subjects.length > 0 ? Math.min(config.workers, config.subjects.length) : config.workers;
-
-  const pids = await invoke<number[]>("run_pipeline", {
-    projectRoot,
-    executionProfile: profile,
-    dataParJson: JSON.stringify(dataPar),
-    bProcess,
-    workers,
-    subjectRegexp: generateSubjectRegexp(config.subjects),
-    rerunBids2legacy: config.rerunBids2Legacy ?? false,
-  });
-
-  return pids;
+export async function getActiveRun(): Promise<ProcessingRunSnapshot | null> {
+  const raw = await unwrap(commands.getActiveRun());
+  return raw == null ? null : ProcessingRunSnapshotSchema.parse(raw);
 }
-
-/**
- * Invoke the Rust `kill_pipeline` command.
- */
-export async function stopProcessingPipeline(): Promise<void> {
-  await invoke("kill_pipeline");
+export async function attachRun(runId: string) {
+  return ProcessingRunSnapshotSchema.parse(await unwrap(commands.attachRun(runId)));
 }
-
-/**
- * Invoke the Rust `list_subjects` command.
- */
+export async function runProcessingPipeline(runId: string) {
+  return ProcessingRunSnapshotSchema.parse(await unwrap(commands.runPipeline(runId)));
+}
+export async function stopProcessingPipeline(runId: string) {
+  return ProcessingRunSnapshotSchema.parse(await unwrap(commands.killPipeline(runId)));
+}
+export async function confirmProcessingWorkersStopped(runId: string, revision: number) {
+  const snapshot = ProcessingRunSnapshotSchema.parse(
+    await unwrap(commands.confirmProcessingWorkersStopped(runId, revision)),
+  );
+  if (snapshot.runId !== runId || snapshot.revision <= revision) {
+    throw new Error("Processing confirmation returned a stale snapshot");
+  }
+  return snapshot;
+}
 export async function loadSubjects(
   projectRoot: string,
   dataSource?: "dicom" | "bids",
 ): Promise<SubjectInfo[]> {
-  return await invoke<SubjectInfo[]>("list_subjects", {
-    projectRoot,
-    dataSource: dataSource ?? null,
-  });
+  return unwrap(commands.listSubjects(projectRoot, dataSource ?? null));
 }
 
-/**
- * Invoke the Rust `clear_stale_locks` command.
- * Removes all `locked` directories under the lock folder.
- */
-export async function clearStaleLocks(projectRoot: string): Promise<void> {
-  await invoke("clear_stale_locks", { projectRoot });
-}
-
-/**
- * Invoke the Rust `read_lock_status` command.
- */
 export async function loadLockStatus(projectRoot: string): Promise<SubjectModuleStatus[]> {
-  const raw = await invoke<SubjectModuleStatus[]>("read_lock_status", { projectRoot });
-  const mapped = raw
+  const raw = await unwrap(commands.readLockStatus(projectRoot));
+  return raw
     .map((entry) => {
-      const module = mapModuleName(entry.module as string);
+      const module = mapModuleName(entry.module);
       if (!module) return null;
       return {
         ...entry,
@@ -312,31 +89,177 @@ export async function loadLockStatus(projectRoot: string): Promise<SubjectModule
         run: entry.run != null ? normalizeAslRunId(entry.run) : undefined,
       };
     })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-
-  return mapped as SubjectModuleStatus[];
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null) as SubjectModuleStatus[];
 }
 
-/**
- * Invoke the Rust `watch_lock_dir` command.
- * Stops any existing watcher before starting a new one.
- */
-export async function watchLockDir(projectRoot: string): Promise<void> {
-  await invoke("stop_watch_lock_dir").catch((err) => {
-    console.debug(
-      "[processingEvents] stop_watch_lock_dir failed (this is normal if not running):",
-      err,
+function isAttachedRunCurrent(runId: string, lease: ReturnType<typeof captureProjectLease>) {
+  const state = useProcessingStore.getState();
+  return Boolean(
+    lease &&
+    isCurrentProjectLease(lease) &&
+    state.attachmentGeneration === lease.generation &&
+    (state.activeRunId === runId || state.terminalRunId === runId),
+  );
+}
+
+/** Only accepted current snapshots may trigger exact terminal persistence. */
+export async function projectProcessingSnapshot(
+  snapshot: ProcessingRunSnapshot,
+  lease = captureProjectLease(),
+): Promise<void> {
+  if (!isAttachedRunCurrent(snapshot.runId, lease)) return;
+  const previous = useProcessingStore.getState().snapshot;
+  useProcessingStore.getState().reconcileRunSnapshot(snapshot);
+  const state = useProcessingStore.getState();
+  if (
+    state.snapshot?.revision !== snapshot.revision ||
+    state.snapshot.runId !== snapshot.runId ||
+    !state.terminalRunId
+  ) {
+    if (
+      state.snapshot?.revision === snapshot.revision &&
+      snapshot.populationExecutionCommitted &&
+      !previous?.populationExecutionCommitted
+    )
+      await useProjectStore.getState().refreshProject();
+    return;
+  }
+  await reconcileProcessingTerminal(lease);
+}
+
+/** Install callbacks bound to both one project lease and one native run. */
+export async function setupProcessingListeners(runId: string): Promise<() => void> {
+  if (!runId) throw new Error("Processing listeners require a run ID");
+  const lease = captureProjectLease();
+  let disposed = false;
+  const warnedChannels = new Set<string>();
+  const cleanups: (() => void)[] = [];
+  async function subscribe(name: string, callback: (event: { payload: unknown }) => void) {
+    const cleanup = await listen<unknown>(name, callback);
+    cleanups.push(cleanup);
+    return cleanup;
+  }
+  const admitted = <T>(channel: string, schema: z.ZodType<T>, value: unknown): T | null => {
+    const parsed = schema.safeParse(value);
+    if (disposed || !isAttachedRunCurrent(runId, lease)) return null;
+    if (!parsed.success) {
+      if (
+        value &&
+        typeof value === "object" &&
+        "runId" in value &&
+        typeof value.runId === "string" &&
+        value.runId.length > 0 &&
+        value.runId !== runId
+      )
+        return null;
+      if (!warnedChannels.has(channel)) {
+        warnedChannels.add(channel);
+        console.warn("[processing] Malformed run event ignored", {
+          operation: "decode_event",
+          channel,
+          runId,
+          phase: useProcessingStore.getState().processingPhase,
+          projectGeneration: lease?.generation,
+          issues: parsed.error.issues.slice(0, 5).map(({ code, path }) => ({ code, path })),
+          issueCount: parsed.error.issues.length,
+        });
+      }
+      return null;
+    }
+    const payload = parsed.data! as T & { runId: string };
+    return payload.runId === runId ? (payload as T) : null;
+  };
+
+  try {
+    const unlistenStatus = await subscribe("StatusFileCreated", (event) => {
+      const payload = admitted("StatusFileCreated", StatusFileCreatedPayloadSchema, event.payload);
+      if (!payload) return;
+      const module = mapModuleName(payload.module);
+      if (!module) return;
+      const normalizedRun = payload.run != null ? normalizeAslRunId(payload.run) : undefined;
+      const store = useProcessingStore.getState();
+      const existing = store.subjectStatuses.find(
+        (status) =>
+          status.subjectSession === (payload.subjectSession ?? "") &&
+          status.module === module &&
+          aslRunsEqual(status.run, normalizedRun),
+      );
+      const complete = payload.stepCode === "999_ready";
+      if (existing?.status === "complete" && !complete) return;
+      store.updateSubjectStatus({
+        subjectSession: payload.subjectSession ?? "",
+        module,
+        run: normalizedRun,
+        status: complete ? "complete" : "incomplete",
+        completedSteps: existing
+          ? complete
+            ? existing.completedSteps
+            : [...new Set([...existing.completedSteps, payload.stepCode])]
+          : complete
+            ? []
+            : [payload.stepCode],
+        locked: complete ? false : (existing?.locked ?? false),
+      });
+    });
+
+    const updateLock =
+      (
+        channel: string,
+        schema: typeof LockCreatedPayloadSchema | typeof LockRemovedPayloadSchema,
+        locked: boolean,
+      ) =>
+      (event: { payload: unknown }) => {
+        const payload = admitted(channel, schema, event.payload);
+        if (!payload) return;
+        const module = mapModuleName(payload.module);
+        if (!module) return;
+        const normalizedRun = payload.run != null ? normalizeAslRunId(payload.run) : undefined;
+        const store = useProcessingStore.getState();
+        const existing = store.subjectStatuses.find(
+          (status) =>
+            status.subjectSession === (payload.subjectSession ?? "") &&
+            status.module === module &&
+            aslRunsEqual(status.run, normalizedRun),
+        );
+        if (!existing && !locked) return;
+        if (existing?.status === "complete" && locked) return;
+        store.updateSubjectStatus({
+          subjectSession: payload.subjectSession ?? "",
+          module,
+          run: normalizedRun,
+          status: existing?.status ?? "pending",
+          completedSteps: existing?.completedSteps ?? [],
+          locked,
+        });
+      };
+    const unlistenLock = await subscribe(
+      "LockCreated",
+      updateLock("LockCreated", LockCreatedPayloadSchema, true),
     );
-  });
-  await invoke("watch_lock_dir", { projectRoot });
-}
+    const unlistenLockRemoved = await subscribe(
+      "LockRemoved",
+      updateLock("LockRemoved", LockRemovedPayloadSchema, false),
+    );
+    const unlistenLifecycle = await subscribe("ProcessingLifecycleSnapshot", (event) => {
+      const payload = admitted(
+        "ProcessingLifecycleSnapshot",
+        ProcessingLifecycleSnapshotSchema,
+        event.payload,
+      );
+      if (!payload) return;
+      void projectProcessingSnapshot(payload, lease).catch(() => undefined);
+    });
 
-/**
- * Invoke the Rust `stop_watch_lock_dir` command.
- * Stops the file watcher if one is running.
- */
-export async function stopWatcher(): Promise<void> {
-  await invoke("stop_watch_lock_dir").catch((err) => {
-    console.debug("[processingEvents] stopWatcher failed:", err);
-  });
+    return () => {
+      disposed = true;
+      unlistenStatus();
+      unlistenLock();
+      unlistenLockRemoved();
+      unlistenLifecycle();
+    };
+  } catch (error) {
+    disposed = true;
+    cleanups.forEach((cleanup) => cleanup());
+    throw error;
+  }
 }

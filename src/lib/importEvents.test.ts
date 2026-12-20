@@ -1,316 +1,378 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_SETTINGS } from "../schemas/globalSettings";
-import { useGlobalStore } from "../stores/globalStore";
-import { useImportStore } from "../stores/importStore";
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  order: [] as string[],
+}));
+const { invoke, listeners } = mocks;
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: mocks.listen,
+}));
+
 import {
-  copyLockFilesForRetry,
+  attachImportRun,
+  clearImportListeners,
+  confirmImportWorkerStopped,
+  getActiveImportRun,
+  launchImportRun,
+  reserveImportRun,
+  setupImportDiscoveryListeners,
   setupImportListeners,
-  type ImportStructuredEventPayload,
 } from "./importEvents";
+import { useImportStore } from "../stores/importStore";
+import { processingProfile } from "../test/processingFixtures";
+import { activateProjectLease, resetProjectLifecycleForTests } from "./projectLifecycle";
 
-type EventHandler = (event: { payload: unknown }) => void;
+const snapshot = (
+  lifecycle: "preparing" | "running" | "finalizing" | "completed" = "preparing",
+  updatedAtMs = 2,
+) => ({
+  runId: "import-run-1",
+  lifecycle,
+  ownershipGeneration: 1,
+  profileId: "profile-1",
+  selectedSubjects: ["ONE"],
+  createdAtMs: 1,
+  updatedAtMs,
+  subjectOutcomes: [],
+  confirmationRequired: false,
+});
 
-const handlers: Record<string, EventHandler> = {};
-
-function emitStructured(payload: ImportStructuredEventPayload) {
-  handlers["import-structured-event"]?.({ payload });
-}
-
-function emitRaw(line: string) {
-  handlers["import-raw-event"]?.({ payload: { line } });
-}
-
-function emitPrepareComplete() {
-  handlers.ImportPrepareComplete?.({ payload: {} });
-}
-
-function emitMatlabExitError(exitCode: number) {
-  handlers.MatlabExitError?.({ payload: { exitCode } });
-}
-
-beforeEach(() => {
-  useImportStore.getState().resetImport();
-  useGlobalStore.setState({
-    loaded: true,
-    settings: {
-      ...DEFAULT_SETTINGS,
-      import: { preserveStagingDir: true },
-      executionProfiles: [
-        {
-          id: "profile-1",
-          type: "matlab",
-          label: "MATLAB R2023b",
-          matlabPath: "/usr/local/bin/matlab",
-          exploreAslPath: "/opt/ExploreASL",
-        },
-      ],
-    },
-    profileValidationState: { "profile-1": { valid: true, errors: [] } },
+describe("import run protocol", () => {
+  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    invoke.mockReset();
+    mocks.listen.mockReset();
+    mocks.listen.mockImplementation(
+      async (name: string, callback: (event: { payload: unknown }) => void) => {
+        mocks.listeners.set(name, callback);
+        return () => mocks.listeners.delete(name);
+      },
+    );
+    listeners.clear();
+    mocks.order.length = 0;
+    resetProjectLifecycleForTests();
+    activateProjectLease("project-1", "/project");
+    useImportStore.getState().resetImport();
   });
-  useImportStore.setState({ selectedProfileId: "profile-1" });
-
-  Object.keys(handlers).forEach((key) => delete handlers[key]);
-
-  vi.mocked(listen).mockImplementation(async (event, handler) => {
-    handlers[event] = handler as EventHandler;
-    return () => {};
+  it("uses native reservation snapshots", async () => {
+    invoke.mockResolvedValue(snapshot());
+    await expect(
+      reserveImportRun({
+        subjectList: ["ONE"],
+        relocationPlanId: "plan",
+        profileId: "profile-1",
+        preserveStaging: false,
+      }),
+    ).resolves.toMatchObject({ runId: "import-run-1" });
+    expect(invoke).toHaveBeenCalledWith("reserve_import_run", expect.any(Object));
   });
-
-  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-    switch (cmd) {
-      case "run_import_pipeline":
-        return 12345;
-      default:
-        return null;
+  it("rejects malformed snapshot wire data", async () => {
+    invoke.mockResolvedValue({ ...snapshot(), pid: 4 });
+    await expect(attachImportRun("import-run-1")).rejects.toThrow();
+  });
+  it("rejects non-JSON import documents before invoking native launch", async () => {
+    const params = {
+      runId: "import-run-1",
+      stagingEntries: [],
+      sourcestructureJson: {},
+      studyparJson: {},
+      executionProfile: processingProfile,
+      subjectList: ["ONE"],
+      relocationPlanId: "plan",
+    };
+    for (const field of ["sourcestructureJson", "studyparJson"] as const) {
+      await expect(
+        launchImportRun({ ...params, [field]: { invalid: undefined } }),
+      ).rejects.toThrow();
     }
+    expect(invoke).not.toHaveBeenCalled();
   });
-});
-
-afterEach(() => {
-  useImportStore.getState().resetImport();
-});
-
-describe("setupImportListeners", () => {
-  it("maps structured events to import store actions", async () => {
-    useImportStore.getState().startImport();
-    await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", ["GOOD", "BADDIE"]);
-
-    emitStructured({ type: "subject_start", subject: "GOOD" });
-    expect(useImportStore.getState().importProgress.GOOD.status).toBe("running");
-
-    emitStructured({ type: "subject_complete", subject: "GOOD", duration_secs: 42 });
-    expect(useImportStore.getState().importProgress.GOOD).toMatchObject({
-      status: "completed",
-      duration: 42,
+  it("confirms only the exact interrupted import run", async () => {
+    invoke.mockResolvedValue({
+      ...snapshot("completed"),
+      lifecycle: "interrupted",
+      terminalResult: "interrupted",
+      confirmationRequired: false,
     });
 
-    emitStructured({
-      type: "import_failed",
-      subject: "BADDIE",
-      step: "NII2BIDS",
-      message: "LabelingDuration has invalid value",
+    await expect(confirmImportWorkerStopped("import-run-1")).resolves.toMatchObject({
+      runId: "import-run-1",
+      confirmationRequired: false,
     });
-    expect(useImportStore.getState().importProgress.BADDIE).toMatchObject({
-      status: "failed",
-      errorStep: "NII2BIDS",
-      error: "LabelingDuration has invalid value",
+    expect(invoke).toHaveBeenCalledWith("confirm_import_worker_stopped", { runId: "import-run-1" });
+
+    invoke.mockResolvedValue({
+      ...snapshot("completed"),
+      runId: "other-run",
+      terminalResult: "completed",
     });
-    expect(useImportStore.getState().failedSubjects).toEqual(["BADDIE"]);
+    await expect(confirmImportWorkerStopped("import-run-1")).rejects.toThrow("exact interrupted");
   });
-
-  it("accumulates raw log lines and transitions preparing to running", async () => {
-    vi.useFakeTimers();
-    useImportStore.getState().setImportPhase("preparing");
-    await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", ["GOOD"]);
-
-    emitRaw("ExploreASL import started");
-    vi.advanceTimersByTime(16);
-
-    expect(useImportStore.getState().importLog).toEqual(["ExploreASL import started"]);
-
-    emitPrepareComplete();
+  it("ignores parser completion and accepts matching authoritative snapshot", async () => {
+    useImportStore.getState().bindImportRunSnapshot(snapshot("running"));
+    const cleanup = await setupImportListeners("import-run-1");
+    listeners.get("import-structured-event")?.({
+      payload: { runId: "import-run-1", ownershipGeneration: 1, type: "import_complete" },
+    });
     expect(useImportStore.getState().importPhase).toBe("running");
-
-    vi.useRealTimers();
-  });
-
-  it("flushes section dividers immediately without waiting for rAF", async () => {
-    vi.useFakeTimers();
-    useImportStore.getState().startImport();
-    const cleanup = await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", [
-      "GOOD",
-    ]);
-
-    emitRaw(
-      "[ ======================================== ExploreASL Settings ==================================]",
-    );
-    expect(useImportStore.getState().importLog).toEqual([
-      "[ ======================================== ExploreASL Settings ==================================]",
-    ]);
-
-    emitRaw("some regular line");
-    expect(useImportStore.getState().importLog).toEqual([
-      "[ ======================================== ExploreASL Settings ==================================]",
-    ]);
-
-    vi.advanceTimersByTime(16);
-    expect(useImportStore.getState().importLog).toEqual([
-      "[ ======================================== ExploreASL Settings ==================================]",
-      "some regular line",
-    ]);
-
     cleanup();
-    vi.useRealTimers();
   });
-
-  it("flushes remaining buffered lines on cleanup", async () => {
-    vi.useFakeTimers();
-    useImportStore.getState().startImport();
-    const cleanup = await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", [
-      "GOOD",
-    ]);
-
-    emitRaw("buffered line 1");
-    emitRaw("buffered line 2");
-
-    expect(useImportStore.getState().importLog).toEqual([]);
-
+  it("rejects stale run and ownership-generation diagnostics", async () => {
+    useImportStore.getState().bindImportRunSnapshot(snapshot("running"));
+    await setupImportListeners("import-run-1");
+    listeners.get("import-raw-event")?.({
+      payload: { runId: "other", ownershipGeneration: 1, line: "foreign" },
+    });
+    listeners.get("import-raw-event")?.({
+      payload: { runId: "import-run-1", ownershipGeneration: 2, line: "stale" },
+    });
+    listeners.get("import-raw-event")?.({
+      payload: { runId: "import-run-1", ownershipGeneration: 1, line: "current" },
+    });
+    await vi.waitFor(() => expect(useImportStore.getState().importLog).toEqual(["current"]));
+  });
+  it("warns once per malformed current-run channel without payloads or stale-event warnings", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    useImportStore.getState().bindImportRunSnapshot(snapshot("running"));
+    const cleanup = await setupImportListeners("import-run-1");
+    const malformed = {
+      runId: "import-run-1",
+      ownershipGeneration: 1,
+      line: 42,
+      secret: "study data",
+    };
+    for (const channel of ["import-run-snapshot", "import-raw-event", "import-structured-event"]) {
+      const emit = listeners.get(channel)!;
+      emit({ payload: { ...malformed, runId: "foreign" } });
+      emit({ payload: { ...malformed, ownershipGeneration: 2 } });
+      expect(warn).not.toHaveBeenCalled();
+    }
+    for (const channel of ["import-run-snapshot", "import-raw-event", "import-structured-event"]) {
+      listeners.get(channel)!({ payload: malformed });
+      listeners.get(channel)!({ payload: malformed });
+    }
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledWith(
+      "[import] Malformed run event ignored",
+      expect.objectContaining({
+        runId: "import-run-1",
+        projectGeneration: 1,
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: expect.any(String), path: expect.any(Array) }),
+        ]),
+      }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("study data");
+    const raw = listeners.get("import-raw-event")!;
     cleanup();
+    raw({ payload: malformed });
+    expect(warn).toHaveBeenCalledTimes(3);
+    const nextCleanup = await setupImportListeners("import-run-1");
+    listeners.get("import-raw-event")!({ payload: malformed });
+    expect(warn).toHaveBeenCalledTimes(4);
+    nextCleanup();
+  });
+  it("batches raw logs, flushes section dividers immediately, and flushes remaining lines on cleanup", async () => {
+    useImportStore.getState().bindImportRunSnapshot(snapshot("running"));
+    const cleanup = await setupImportListeners("import-run-1");
+    const raw = listeners.get("import-raw-event")!;
+    raw({ payload: { runId: "import-run-1", ownershipGeneration: 1, line: "first" } });
+    raw({
+      payload: {
+        runId: "import-run-1",
+        ownershipGeneration: 1,
+        line: "[ ===== section",
+      },
+    });
+    expect(useImportStore.getState().importLog).toEqual(["first", "[ ===== section"]);
 
-    expect(useImportStore.getState().importLog).toEqual(["buffered line 1", "buffered line 2"]);
-    vi.useRealTimers();
+    raw({ payload: { runId: "import-run-1", ownershipGeneration: 1, line: "last" } });
+    cleanup();
+    expect(useImportStore.getState().importLog).toEqual(["first", "[ ===== section", "last"]);
+  });
+  it("replaces listener sets and cleans partial registration failures", async () => {
+    useImportStore.getState().bindImportRunSnapshot(snapshot("running"));
+    const first = await setupImportListeners("import-run-1");
+    expect(listeners.size).toBe(3);
+    await setupImportListeners("import-run-1");
+    expect(listeners.size).toBe(3);
+    first();
+    clearImportListeners();
+    expect(listeners.size).toBe(0);
+
+    const partialUnlisten = vi.fn();
+    mocks.listen
+      .mockImplementationOnce(async () => partialUnlisten)
+      .mockRejectedValueOnce(new Error("listener denied"));
+    await expect(setupImportListeners("import-run-1")).rejects.toThrow("listener denied");
+    expect(partialUnlisten).toHaveBeenCalledOnce();
+  });
+  it("prevents duplicate listener ownership when setup calls resolve out of order", async () => {
+    const registrations: Array<{
+      name: string;
+      resolve: (unlisten: () => void) => void;
+      unlisten: () => void;
+    }> = [];
+    mocks.listen.mockImplementation(
+      (name: string) =>
+        new Promise<() => void>((resolve) => {
+          registrations.push({ name, resolve, unlisten: vi.fn<() => void>() });
+        }),
+    );
+
+    const first = setupImportListeners("import-run-1");
+    await vi.waitFor(() => expect(registrations).toHaveLength(1));
+    const second = setupImportListeners("import-run-1");
+    await vi.waitFor(() => expect(registrations).toHaveLength(2));
+
+    // Resolve second setup completely before allowing obsolete first setup to
+    // continue. First's installed listener must self-retire.
+    registrations[1].resolve(registrations[1].unlisten);
+    await vi.waitFor(() => expect(registrations).toHaveLength(3));
+    registrations[2].resolve(registrations[2].unlisten);
+    await vi.waitFor(() => expect(registrations).toHaveLength(4));
+    registrations[3].resolve(registrations[3].unlisten);
+    const secondCleanup = await second;
+    registrations[0].resolve(registrations[0].unlisten);
+    await vi.waitFor(() => expect(registrations).toHaveLength(5));
+    registrations[4].resolve(registrations[4].unlisten);
+    await vi.waitFor(() => expect(registrations).toHaveLength(6));
+    registrations[5].resolve(registrations[5].unlisten);
+    await vi.waitFor(() => expect(registrations[0].unlisten).toHaveBeenCalledOnce());
+    await first;
+    secondCleanup();
+    expect(registrations[1].unlisten).toHaveBeenCalledOnce();
+    expect(registrations[2].unlisten).toHaveBeenCalledOnce();
+    expect(registrations[3].unlisten).toHaveBeenCalledOnce();
+    expect(registrations[4].unlisten).toHaveBeenCalledOnce();
+    expect(registrations[5].unlisten).toHaveBeenCalledOnce();
+  });
+  it("uses reserve, attach, and launch commands without frontend finalization authority", async () => {
+    invoke.mockResolvedValue(snapshot());
+    await reserveImportRun({
+      subjectList: ["ONE"],
+      relocationPlanId: "plan-1",
+      profileId: "profile-1",
+      preserveStaging: false,
+    });
+    await attachImportRun("import-run-1");
+    await launchImportRun({
+      runId: "import-run-1",
+      stagingEntries: [],
+      sourcestructureJson: {},
+      studyparJson: {},
+      executionProfile: {} as never,
+      subjectList: ["ONE"],
+      relocationPlanId: "plan-1",
+    });
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+      "reserve_import_run",
+      "attach_import_run",
+      "launch_import_run",
+    ]);
   });
 
-  it("runs post-processing on import_complete with partial success", async () => {
-    useImportStore.getState().startImport();
-    useImportStore.getState().markSubjectCompleted("GOOD", 10);
-    useImportStore.getState().markSubjectFailed("BADDIE", "NII2BIDS", "Bad metadata");
-
-    await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", ["GOOD", "BADDIE"]);
-
-    emitStructured({ type: "import_complete" });
-    await vi.waitFor(() => {
-      expect(useImportStore.getState().importPhase).toBe("failed");
+  it("uses discover-listen-attach race closure and rejects delayed old snapshots", async () => {
+    invoke.mockResolvedValue(snapshot("running"));
+    const discovered = await getActiveImportRun();
+    expect(discovered?.runId).toBe("import-run-1");
+    useImportStore.getState().bindImportRunSnapshot(discovered!);
+    const cleanup = await setupImportListeners(discovered!.runId);
+    await attachImportRun(discovered!.runId);
+    listeners.get("import-run-snapshot")?.({
+      payload: { ...snapshot("completed"), runId: "old-run", terminalResult: "completed" },
     });
-
-    expect(vi.mocked(invoke).mock.calls).toEqual(
-      expect.arrayContaining([
-        [
-          "clean_import_status",
-          {
-            stagingRoot: "/tmp/project/.easl_staging",
-            subjects: ["BADDIE"],
-          },
-        ],
-        [
-          "move_import_output",
-          {
-            stagingRoot: "/tmp/project/.easl_staging",
-            projectRoot: "/tmp/project",
-            succeededSubjects: ["GOOD"],
-            debugMode: true,
-            cleanupStaging: false,
-          },
-        ],
-      ]),
-    );
-  });
-
-  it("runs post-processing on import_complete with full success using subject-scoped merge", async () => {
-    useImportStore.getState().startImport();
-    useImportStore.getState().markSubjectCompleted("GOOD", 10);
-    useImportStore.getState().markSubjectCompleted("BADDIE", 20);
-
-    await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", ["GOOD", "BADDIE"]);
-
-    vi.mocked(invoke).mockClear();
-    emitStructured({ type: "import_complete" });
-    await vi.waitFor(() => {
-      expect(useImportStore.getState().importPhase).toBe("completed");
-    });
-
-    expect(vi.mocked(invoke).mock.calls).toEqual(
-      expect.arrayContaining([
-        [
-          "move_import_output",
-          {
-            stagingRoot: "/tmp/project/.easl_staging",
-            projectRoot: "/tmp/project",
-            succeededSubjects: ["GOOD", "BADDIE"],
-            debugMode: true,
-            cleanupStaging: true,
-          },
-        ],
-      ]),
-    );
-    expect(vi.mocked(invoke).mock.calls.some((call) => call[0] === "clean_import_status")).toBe(
+    expect(useImportStore.getState().importPhase).toBe("running");
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+      "get_active_import_run",
+      "attach_import_run",
+    ]);
+    expect(invoke.mock.calls.some(([command]) => /clean|move|post.?process/i.test(command))).toBe(
       false,
     );
+    cleanup();
   });
 
-  it("marks running subjects failed and post-processes on MatlabExitError", async () => {
-    useImportStore.getState().startImport();
-    useImportStore.getState().setImportPhase("running");
-    useImportStore.getState().markSubjectRunning("GOOD");
-    useImportStore.getState().markSubjectCompleted("DONE", 5);
-
-    await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", ["GOOD", "DONE"]);
-
-    emitMatlabExitError(1);
-    await vi.waitFor(() => {
-      expect(useImportStore.getState().importProgress.GOOD.status).toBe("failed");
-    });
-
-    expect(useImportStore.getState().importProgress.GOOD.error).toBe(
-      "MATLAB process exited unexpectedly",
+  it("installs the full listener set before discovery and replays matching raced diagnostics", async () => {
+    mocks.listen.mockImplementation(
+      async (name: string, callback: (event: { payload: unknown }) => void) => {
+        mocks.order.push(`listen:${name}`);
+        mocks.listeners.set(name, callback);
+        return () => mocks.listeners.delete(name);
+      },
     );
-    expect(useImportStore.getState().importProgress.DONE.status).toBe("completed");
-  });
-
-  it("marks pending subjects failed and sets importPhase to failed on MatlabExitError during initialization", async () => {
-    useImportStore.setState({
-      subjectRows: [
-        { id: "GOOD/01", subject: "GOOD", session: "01", groupId: "global-defaults" },
-        {
-          id: "PENDING_SUBJ/01",
-          subject: "PENDING_SUBJ",
-          session: "01",
-          groupId: "global-defaults",
-        },
-      ],
+    invoke.mockImplementation(async (command: string) => {
+      mocks.order.push(command);
+      return snapshot("running");
     });
-    useImportStore.getState().startImport();
-    useImportStore.getState().setImportPhase("running");
-    // All subjects are still in "pending" status on initialization failure
 
-    await setupImportListeners("/tmp/project/.easl_staging", "/tmp/project", [
-      "GOOD",
-      "PENDING_SUBJ",
+    const controller = await setupImportDiscoveryListeners();
+    listeners.get("import-raw-event")?.({
+      payload: { runId: "import-run-1", ownershipGeneration: 1, line: "raced" },
+    });
+    const discovered = await getActiveImportRun();
+    useImportStore.getState().bindImportRunSnapshot(discovered!);
+    controller.bindRun(discovered!.runId);
+    await attachImportRun(discovered!.runId);
+
+    expect(mocks.order).toEqual([
+      "listen:import-run-snapshot",
+      "listen:import-raw-event",
+      "listen:import-structured-event",
+      "get_active_import_run",
+      "attach_import_run",
     ]);
-
-    emitMatlabExitError(1);
-    await vi.waitFor(() => {
-      expect(useImportStore.getState().importProgress.GOOD.status).toBe("failed");
-      expect(useImportStore.getState().importProgress.PENDING_SUBJ.status).toBe("failed");
-    });
-
-    expect(useImportStore.getState().importProgress.GOOD.error).toBe(
-      "MATLAB process exited unexpectedly",
-    );
-    expect(useImportStore.getState().importProgress.PENDING_SUBJ.error).toBe(
-      "MATLAB process exited unexpectedly",
-    );
-    expect(useImportStore.getState().importPhase).toBe("failed");
-  });
-});
-
-describe("copyLockFilesForRetry", () => {
-  it("invokes copy_lock_files when retry subjects are provided", async () => {
-    await copyLockFilesForRetry({
-      projectRoot: "/tmp/project",
-      stagingRoot: "/tmp/project/.easl_staging",
-      subjects: ["GOOD"],
-    });
-
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith("copy_lock_files", {
-      projectRoot: "/tmp/project",
-      stagingRoot: "/tmp/project/.easl_staging",
-      subjects: ["GOOD"],
-    });
+    await vi.waitFor(() => expect(useImportStore.getState().importLog).toEqual(["raced"]));
+    controller.cleanup();
   });
 
-  it("skips invoke when there are no retry subjects", async () => {
-    vi.mocked(invoke).mockClear();
-
-    await copyLockFilesForRetry({
-      projectRoot: "/tmp/project",
-      stagingRoot: "/tmp/project/.easl_staging",
-      subjects: [],
+  it("buffers setup-raced snapshots, rejects delayed old responses, and never invokes post-processing", async () => {
+    mocks.listen.mockImplementation(
+      async (name: string, callback: (event: { payload: unknown }) => void) => {
+        mocks.order.push(`listen:${name}`);
+        mocks.listeners.set(name, callback);
+        return () => mocks.listeners.delete(name);
+      },
+    );
+    const controller = await setupImportDiscoveryListeners();
+    listeners.get("import-run-snapshot")?.({ payload: snapshot("running") });
+    // A discovery response from a replaced run must not become bound merely
+    // because it arrives after listeners have started buffering.
+    const current = snapshot("running");
+    useImportStore.getState().bindImportRunSnapshot(current);
+    controller.bindRun(current.runId);
+    listeners.get("import-run-snapshot")?.({
+      payload: { ...snapshot("completed"), runId: "old-run", terminalResult: "completed" },
     });
 
-    expect(vi.mocked(invoke)).not.toHaveBeenCalled();
+    expect(useImportStore.getState()).toMatchObject({
+      activeRunId: "import-run-1",
+      importPhase: "running",
+    });
+    expect(
+      invoke.mock.calls.some(([command]) => /clean|move|relocat|post.?process/i.test(command)),
+    ).toBe(false);
+    controller.cleanup();
+  });
+
+  it("replays process exit during setup and rejects delayed pre-exit attachment state", async () => {
+    const controller = await setupImportDiscoveryListeners();
+    const discovered = snapshot("running", 2);
+    useImportStore.getState().bindImportRunSnapshot(discovered);
+    listeners.get("import-run-snapshot")?.({ payload: snapshot("finalizing", 4) });
+    controller.bindRun(discovered.runId);
+    // Attachment response was produced before process exit but arrived later.
+    useImportStore.getState().reconcileImportRunSnapshot(snapshot("running", 4));
+
+    expect(useImportStore.getState()).toMatchObject({
+      activeRunId: "import-run-1",
+      importPhase: "finalizing",
+      nativeSnapshotUpdatedAtMs: 4,
+    });
+    controller.cleanup();
   });
 });

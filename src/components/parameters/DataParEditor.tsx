@@ -1,8 +1,11 @@
-import { Accordion, Alert, Stack, Switch, Text } from "@mantine/core";
+import { Accordion, Alert, Button, Stack, Switch, Text } from "@mantine/core";
 import { IconAdjustments, IconAlertTriangle } from "@tabler/icons-react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback } from "react";
+import { M0_OPTIONS } from "../../lib/dataParFieldMetadata";
+import { isActiveRunPhase } from "../../lib/runActivity";
 import type { DataParState } from "../../schemas/dataParSchema";
-import { useDataParStore } from "../../stores/dataParStore";
+import { DEFAULT_ADVANCED_VISIBILITY, useDataParStore } from "../../stores/dataParStore";
+import { useProjectStore } from "../../stores/projectStore";
 import { useProcessingStore } from "../../stores/processingStore";
 import HeaderCard from "../common/HeaderCard";
 import { ASLProcessingSection } from "./ASLProcessingSection";
@@ -12,54 +15,57 @@ import { GeneralSettingsSection } from "./GeneralSettingsSection";
 import { M0Section } from "./M0Section";
 import { QuantificationSection } from "./QuantificationSection";
 import { StructuralSection } from "./StructuralSection";
+import "./DataParEditor.css";
+import { PARAMETER_SWITCH_DEFAULTS } from "../../generated/bindings";
+import { hasMissingParameterSwitches } from "../../lib/dataParDefaults";
+
+function flagState(value: boolean | 0 | 1 | undefined) {
+  return value ? "on" : "off";
+}
 
 export default function DataParEditor() {
-  const dataPar = useDataParStore((s) => s.dataPar);
-  const advancedVisibility = useDataParStore((s) => s.advancedVisibility);
+  const accepted = useProjectStore((state) => state.project?.dataPar);
+  const drafts = useDataParStore((state) => state.drafts);
+  const dataPar = { ...PARAMETER_SWITCH_DEFAULTS, ...accepted, ...drafts } as DataParState;
+  const missingSwitches = hasMissingParameterSwitches(accepted);
+  const pendingEdits = useProjectStore((state) => state.pendingEdits);
+  const saveError = useProjectStore((state) => state.saveError);
+  const confirmMissingSwitches = useDataParStore((state) => state.confirmMissingSwitches);
+  const advancedVisibility = useProjectStore(
+    (state) => state.project?.uiState.datapar?.advancedVisibility ?? DEFAULT_ADVANCED_VISIBILITY,
+  );
+  const draftErrors = useProjectStore((state) => state.draftErrors);
   const setDataParField = useDataParStore((s) => s.setDataParField);
   const clearDataParField = useDataParStore((s) => s.clearDataParField);
   const setAdvancedVisibility = useDataParStore((s) => s.setAdvancedVisibility);
-  const saveToProject = useDataParStore((s) => s.saveToProject);
   const processingPhase = useProcessingStore((s) => s.processingPhase);
-
-  // Debounced save to project
-  const saveTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const debouncedSave = useCallback(() => {
-    clearTimeout(saveTimeout.current);
-    saveTimeout.current = setTimeout(() => saveToProject(), 500);
-  }, [saveToProject]);
-
-  // Cleanup timeout on unmount
-  useEffect(() => {
-    return () => clearTimeout(saveTimeout.current);
-  }, []);
 
   const handleFieldChange = useCallback(
     (field: string, value: unknown) => {
       if (value === undefined) {
-        clearDataParField(field as keyof DataParState);
+        void clearDataParField(field as keyof DataParState).catch(() => undefined);
       } else {
-        setDataParField(field as keyof DataParState, value);
+        void setDataParField(field as keyof DataParState, value).catch(() => undefined);
       }
-      debouncedSave();
     },
-    [setDataParField, clearDataParField, debouncedSave],
+    [setDataParField, clearDataParField],
   );
 
   const handleAdvancedToggle = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      setAdvancedVisibility({ showAdvancedSections: e.currentTarget.checked });
-      debouncedSave();
+      void setAdvancedVisibility({ showAdvancedSections: e.currentTarget.checked }).catch(
+        () => undefined,
+      );
     },
-    [setAdvancedVisibility, debouncedSave],
+    [setAdvancedVisibility],
   );
 
   return (
-    <Stack p="md" data-testid="data-par-editor">
+    <Stack className="data-par-editor" data-testid="data-par-editor">
       <HeaderCard
         icon={IconAdjustments}
         title="ExploreASL Processing Parameters"
-        subtitle="Configure processing parameters, ASL/M0 options, and study-level settings."
+        subtitle="Switches are explicit processing overrides. Other unset fields and displayed hints remain optional."
         color="grape"
         dataTestId="data-par-editor-header"
         rightSection={
@@ -72,7 +78,44 @@ export default function DataParEditor() {
         }
       />
 
-      {(processingPhase === "running" || processingPhase === "preparing") && (
+      {missingSwitches && (
+        <Alert
+          color="yellow"
+          title="Review proposed switch choices"
+          data-testid="datapar-switch-confirmation"
+        >
+          <Text size="sm" data-testid="datapar-switch-confirmation-help">
+            This project has missing switch choices. Displayed On/Off choices are proposed explicit
+            overrides, not inherited engine defaults. Review them, then confirm before processing.
+            Existing explicit settings are preserved.
+          </Text>
+          {saveError && (
+            <Text c="red" data-testid="datapar-switch-confirmation-error">
+              {saveError}
+            </Text>
+          )}
+          <Button
+            mt="sm"
+            loading={pendingEdits > 0}
+            disabled={pendingEdits > 0}
+            onClick={() => void confirmMissingSwitches().catch(() => undefined)}
+            data-testid="datapar-confirm-switches"
+          >
+            Confirm missing switch choices
+          </Button>
+        </Alert>
+      )}
+
+      {Object.keys(draftErrors).some((field) => field.startsWith("dataPar.")) && (
+        <Alert color="red" data-testid="datapar-draft-error">
+          {Object.entries(draftErrors)
+            .filter(([field]) => field.startsWith("dataPar."))
+            .map(([, message]) => message)
+            .join(" ")}
+        </Alert>
+      )}
+
+      {isActiveRunPhase(processingPhase) && (
         <Alert
           color="yellow"
           icon={<IconAlertTriangle size={16} />}
@@ -86,143 +129,259 @@ export default function DataParEditor() {
         multiple
         defaultValue={[]}
         variant="separated"
-        styles={{
-          item: {
-            boxShadow: "var(--mantine-shadow-xs)",
-            borderRadius: "var(--mantine-radius-md)",
-          },
-        }}
+        className="datapar-workspace"
+        data-testid="datapar-accordion"
       >
-        <Accordion.Item value="generalSettings" data-testid="accordion-item-generalSettings">
-          <Accordion.Control>
-            <Text fw={500} size="md">
-              General Settings
-            </Text>
-          </Accordion.Control>
-          <Accordion.Panel>
-            <GeneralSettingsSection
-              dataPar={dataPar}
-              onFieldChange={handleFieldChange}
-              showAdvanced={advancedVisibility.showAdvancedGeneralSettings}
-              onToggleAdvanced={() => {
-                setAdvancedVisibility({
-                  showAdvancedGeneralSettings: !advancedVisibility.showAdvancedGeneralSettings,
-                });
-                debouncedSave();
-              }}
-            />
-          </Accordion.Panel>
-        </Accordion.Item>
+        <div className="datapar-column" data-testid="datapar-study-column">
+          <Text component="h2" size="sm" fw={600} data-testid="datapar-study-title">
+            Study, calibration & atlases
+          </Text>
+          <Accordion.Item value="generalSettings" data-testid="accordion-item-generalSettings">
+            <Accordion.Control
+              aria-label="General Settings"
+              aria-describedby="datapar-generalSettings-summary"
+              data-testid="datapar-generalSettings-toggle"
+            >
+              <Text fw={500} size="md">
+                General Settings
+              </Text>
+              <Text
+                component="span"
+                size="xs"
+                c="dimmed"
+                className="datapar-summary"
+                id="datapar-generalSettings-summary"
+                data-testid="datapar-generalSettings-summary"
+              >
+                Quality{" "}
+                {dataPar.Quality === undefined ? "unset" : dataPar.Quality === 1 ? "normal" : "low"}{" "}
+                · Scanner correction {flagState(dataPar.enableMetadataGroupingCorrection)}
+              </Text>
+            </Accordion.Control>
+            <Accordion.Panel>
+              <GeneralSettingsSection
+                dataPar={dataPar}
+                onFieldChange={handleFieldChange}
+                showAdvanced={advancedVisibility.showAdvancedGeneralSettings}
+                onToggleAdvanced={() => {
+                  void setAdvancedVisibility({
+                    showAdvancedGeneralSettings: !advancedVisibility.showAdvancedGeneralSettings,
+                  }).catch(() => undefined);
+                }}
+              />
+            </Accordion.Panel>
+          </Accordion.Item>
 
-        <Accordion.Item value="m0" data-testid="accordion-item-m0">
-          <Accordion.Control>
-            <Text fw={500} size="md">
-              M0 Configuration
-            </Text>
-          </Accordion.Control>
-          <Accordion.Panel>
-            <M0Section
-              dataPar={dataPar}
-              onFieldChange={handleFieldChange}
-              showAdvanced={advancedVisibility.showAdvancedM0Params}
-              onToggleAdvanced={() => {
-                setAdvancedVisibility({
-                  showAdvancedM0Params: !advancedVisibility.showAdvancedM0Params,
-                });
-                debouncedSave();
-              }}
-            />
-          </Accordion.Panel>
-        </Accordion.Item>
+          <Accordion.Item value="m0" data-testid="accordion-item-m0">
+            <Accordion.Control
+              aria-label="M0 Configuration"
+              aria-describedby="datapar-m0-summary"
+              data-testid="datapar-m0-toggle"
+            >
+              <Text fw={500} size="md">
+                M0 Configuration
+              </Text>
+              <Text
+                component="span"
+                size="xs"
+                c="dimmed"
+                className="datapar-summary"
+                id="datapar-m0-summary"
+                data-testid="datapar-m0-summary"
+              >
+                {typeof dataPar.M0 === "number"
+                  ? `M0 scalar ${dataPar.M0}`
+                  : (M0_OPTIONS.find((option) => option.value === dataPar.M0)?.label ??
+                    (dataPar.M0 === undefined ? "M0 unset" : "Custom value"))}{" "}
+                · Suppression pulses {dataPar.BackgroundSuppressionNumberPulses ?? "unset"}
+              </Text>
+            </Accordion.Control>
+            <Accordion.Panel>
+              <M0Section
+                dataPar={dataPar}
+                onFieldChange={handleFieldChange}
+                showAdvanced={advancedVisibility.showAdvancedM0Params}
+                onToggleAdvanced={() => {
+                  void setAdvancedVisibility({
+                    showAdvancedM0Params: !advancedVisibility.showAdvancedM0Params,
+                  }).catch(() => undefined);
+                }}
+              />
+            </Accordion.Panel>
+          </Accordion.Item>
 
-        <Accordion.Item value="quantification" data-testid="accordion-item-quantification">
-          <Accordion.Control>
-            <Text fw={500} size="md">
-              Quantification
-            </Text>
-          </Accordion.Control>
-          <Accordion.Panel>
-            <QuantificationSection
-              dataPar={dataPar}
-              onFieldChange={handleFieldChange}
-              showAdvanced={advancedVisibility.showAdvancedQuantification}
-              onToggleAdvanced={() => {
-                setAdvancedVisibility({
-                  showAdvancedQuantification: !advancedVisibility.showAdvancedQuantification,
-                });
-                debouncedSave();
-              }}
-            />
-          </Accordion.Panel>
-        </Accordion.Item>
+          <Accordion.Item value="atlases" data-testid="accordion-item-atlases">
+            <Accordion.Control
+              aria-label="Atlases"
+              aria-describedby="datapar-atlases-summary"
+              data-testid="datapar-atlases-toggle"
+            >
+              <Text fw={500} size="md">
+                Atlases
+              </Text>
+              <Text
+                component="span"
+                size="xs"
+                c="dimmed"
+                className="datapar-summary"
+                id="datapar-atlases-summary"
+                data-testid="datapar-atlases-summary"
+              >
+                {dataPar.Atlases === undefined
+                  ? "Atlases unset"
+                  : `${dataPar.Atlases.length} selected`}
+              </Text>
+            </Accordion.Control>
+            <Accordion.Panel>
+              <AtlasesSection
+                dataPar={dataPar}
+                onFieldChange={handleFieldChange}
+                showAdvanced={advancedVisibility.showAdvancedAtlases}
+                onToggleAdvanced={() => {
+                  void setAdvancedVisibility({
+                    showAdvancedAtlases: !advancedVisibility.showAdvancedAtlases,
+                  }).catch(() => undefined);
+                }}
+              />
+            </Accordion.Panel>
+          </Accordion.Item>
+        </div>
 
-        <Accordion.Item value="aslProcessing" data-testid="accordion-item-aslProcessing">
-          <Accordion.Control>
-            <Text fw={500} size="md">
-              ASL Processing
-            </Text>
-          </Accordion.Control>
-          <Accordion.Panel>
-            <ASLProcessingSection
-              dataPar={dataPar}
-              onFieldChange={handleFieldChange}
-              showAdvanced={advancedVisibility.showAdvancedASLProcessing}
-              onToggleAdvanced={() => {
-                setAdvancedVisibility({
-                  showAdvancedASLProcessing: !advancedVisibility.showAdvancedASLProcessing,
-                });
-                debouncedSave();
-              }}
-            />
-          </Accordion.Panel>
-        </Accordion.Item>
+        <div className="datapar-column" data-testid="datapar-processing-column">
+          <Text component="h2" size="sm" fw={600} data-testid="datapar-processing-title">
+            Processing & quantification
+          </Text>
+          <Accordion.Item value="quantification" data-testid="accordion-item-quantification">
+            <Accordion.Control
+              aria-label="Quantification"
+              aria-describedby="datapar-quantification-summary"
+              data-testid="datapar-quantification-toggle"
+            >
+              <Text fw={500} size="md">
+                Quantification
+              </Text>
+              <Text
+                component="span"
+                size="xs"
+                c="dimmed"
+                className="datapar-summary"
+                id="datapar-quantification-summary"
+                data-testid="datapar-quantification-summary"
+              >
+                {dataPar.nCompartments === undefined
+                  ? "Model unset"
+                  : `${dataPar.nCompartments} compartment${dataPar.nCompartments === 1 ? "" : "s"}`}{" "}
+                · External quantification {flagState(dataPar.bUseExternalQuantification)}
+                {dataPar.bUseExternalQuantification && dataPar.ExternalQuantificationType
+                  ? ` · ${dataPar.ExternalQuantificationType}`
+                  : ""}
+              </Text>
+            </Accordion.Control>
+            <Accordion.Panel>
+              <QuantificationSection
+                dataPar={dataPar}
+                onFieldChange={handleFieldChange}
+                showAdvanced={advancedVisibility.showAdvancedQuantification}
+                onToggleAdvanced={() => {
+                  void setAdvancedVisibility({
+                    showAdvancedQuantification: !advancedVisibility.showAdvancedQuantification,
+                  }).catch(() => undefined);
+                }}
+              />
+            </Accordion.Panel>
+          </Accordion.Item>
 
-        <Accordion.Item value="atlases" data-testid="accordion-item-atlases">
-          <Accordion.Control>
-            <Text fw={500} size="md">
-              Atlases
-            </Text>
-          </Accordion.Control>
-          <Accordion.Panel>
-            <AtlasesSection
-              dataPar={dataPar}
-              onFieldChange={handleFieldChange}
-              showAdvanced={advancedVisibility.showAdvancedAtlases}
-              onToggleAdvanced={() => {
-                setAdvancedVisibility({
-                  showAdvancedAtlases: !advancedVisibility.showAdvancedAtlases,
-                });
-                debouncedSave();
-              }}
-            />
-          </Accordion.Panel>
-        </Accordion.Item>
+          <Accordion.Item value="aslProcessing" data-testid="accordion-item-aslProcessing">
+            <Accordion.Control
+              aria-label="ASL Processing"
+              aria-describedby="datapar-aslProcessing-summary"
+              data-testid="datapar-aslProcessing-toggle"
+            >
+              <Text fw={500} size="md">
+                ASL Processing
+              </Text>
+              <Text
+                component="span"
+                size="xs"
+                c="dimmed"
+                className="datapar-summary"
+                id="datapar-aslProcessing-summary"
+                data-testid="datapar-aslProcessing-summary"
+              >
+                Motion {flagState(dataPar.motionCorrection)} · TopUp {flagState(dataPar.bTopUp)} ·
+                PVC {flagState(dataPar.bPVCNativeSpace)}
+              </Text>
+            </Accordion.Control>
+            <Accordion.Panel>
+              <ASLProcessingSection
+                dataPar={dataPar}
+                onFieldChange={handleFieldChange}
+                showAdvanced={advancedVisibility.showAdvancedASLProcessing}
+                onToggleAdvanced={() => {
+                  void setAdvancedVisibility({
+                    showAdvancedASLProcessing: !advancedVisibility.showAdvancedASLProcessing,
+                  }).catch(() => undefined);
+                }}
+              />
+            </Accordion.Panel>
+          </Accordion.Item>
 
-        {advancedVisibility.showAdvancedSections && (
-          <>
-            <Accordion.Item value="structural" data-testid="accordion-item-structural">
-              <Accordion.Control>
-                <Text fw={500} size="md">
-                  Structural
-                </Text>
-              </Accordion.Control>
-              <Accordion.Panel>
-                <StructuralSection dataPar={dataPar} onFieldChange={handleFieldChange} />
-              </Accordion.Panel>
-            </Accordion.Item>
+          {advancedVisibility.showAdvancedSections && (
+            <>
+              <Accordion.Item value="structural" data-testid="accordion-item-structural">
+                <Accordion.Control
+                  aria-label="Structural"
+                  aria-describedby="datapar-structural-summary"
+                  data-testid="datapar-structural-toggle"
+                >
+                  <Text fw={500} size="md">
+                    Structural
+                  </Text>
+                  <Text
+                    component="span"
+                    size="xs"
+                    c="dimmed"
+                    className="datapar-summary"
+                    id="datapar-structural-summary"
+                    data-testid="datapar-structural-summary"
+                  >
+                    Longitudinal registration {flagState(dataPar.bRunLongReg)} · DARTEL{" "}
+                    {flagState(dataPar.bRunDARTEL)}
+                  </Text>
+                </Accordion.Control>
+                <Accordion.Panel>
+                  <StructuralSection dataPar={dataPar} onFieldChange={handleFieldChange} />
+                </Accordion.Panel>
+              </Accordion.Item>
 
-            <Accordion.Item value="environment" data-testid="accordion-item-environment">
-              <Accordion.Control>
-                <Text fw={500} size="md">
-                  Environment
-                </Text>
-              </Accordion.Control>
-              <Accordion.Panel>
-                <EnvironmentSection dataPar={dataPar} onFieldChange={handleFieldChange} />
-              </Accordion.Panel>
-            </Accordion.Item>
-          </>
-        )}
+              <Accordion.Item value="environment" data-testid="accordion-item-environment">
+                <Accordion.Control
+                  aria-label="Environment"
+                  aria-describedby="datapar-environment-summary"
+                  data-testid="datapar-environment-toggle"
+                >
+                  <Text fw={500} size="md">
+                    Environment
+                  </Text>
+                  <Text
+                    component="span"
+                    size="xs"
+                    c="dimmed"
+                    className="datapar-summary"
+                    id="datapar-environment-summary"
+                    data-testid="datapar-environment-summary"
+                  >
+                    FSL search {flagState(dataPar.bAutomaticallyDetectFSL)} · VABY search flag{" "}
+                    {flagState(dataPar.bAutomaticallyDetectVABY)}
+                  </Text>
+                </Accordion.Control>
+                <Accordion.Panel>
+                  <EnvironmentSection dataPar={dataPar} onFieldChange={handleFieldChange} />
+                </Accordion.Panel>
+              </Accordion.Item>
+            </>
+          )}
+        </div>
       </Accordion>
     </Stack>
   );

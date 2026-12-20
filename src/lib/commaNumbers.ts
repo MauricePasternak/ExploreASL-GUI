@@ -19,6 +19,10 @@ export function formatNumberArray(value: number[] | undefined): string {
   return value.join(", ");
 }
 
+function isIncompleteDecimal(text: string): boolean {
+  return /^[+-]?\d+\.$/.test(text);
+}
+
 /** Parse comma-separated numbers into an array. Empty input → undefined. */
 export function parseCommaSeparatedNumbers(text: string): ParseResult<number[] | undefined> {
   const trimmed = text.trim();
@@ -34,7 +38,7 @@ export function parseCommaSeparatedNumbers(text: string): ParseResult<number[] |
       continue;
     }
     const parsed = Number(part);
-    if (Number.isNaN(parsed)) {
+    if (isIncompleteDecimal(part) || Number.isNaN(parsed)) {
       return { ok: false, error: `Invalid number: "${part}"` };
     }
     numbers.push(parsed);
@@ -72,6 +76,9 @@ export function parseNumberOrArray(text: string): ParseResult<number | number[] 
     return { ok: true, value: values };
   }
 
+  if (isIncompleteDecimal(trimmed)) {
+    return { ok: false, error: `Invalid number: "${trimmed}"` };
+  }
   const parsed = Number(trimmed);
   if (Number.isNaN(parsed)) {
     return { ok: false, error: `Invalid number: "${trimmed}"` };

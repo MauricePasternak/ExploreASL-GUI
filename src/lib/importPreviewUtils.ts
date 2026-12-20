@@ -7,6 +7,7 @@ import type {
 } from "../schemas/importSchemas";
 import { buildStagingMapping, pathMatchesPattern } from "./tokenizerUtils";
 import { getRelativePath } from "./pathUtils";
+import { isAbsolutePath, normalizeRawPath, resolveRawPath } from "./projectPaths";
 
 export function buildAllStagingMappings(
   rawPaths: string[],
@@ -15,6 +16,7 @@ export function buildAllStagingMappings(
   tokenizerConfigs: Record<string, TokenAssignment[]>,
   subjectRenames: Record<string, string>,
   sessionAliases: SessionAlias[],
+  runAliases: SessionAlias[],
   modalityAliases: ModalityAlias[],
   tokenSubDelimiters: string[] = ["_"],
 ): StagingMappingByPattern[] {
@@ -26,6 +28,11 @@ export function buildAllStagingMappings(
   const sessionRenamesMap: Record<string, string> = {};
   for (const alias of sessionAliases) {
     sessionRenamesMap[alias.captured] = alias.alias;
+  }
+
+  const runAliasesMap: Record<string, string> = {};
+  for (const alias of runAliases) {
+    runAliasesMap[alias.captured] = alias.alias;
   }
 
   const results: StagingMappingByPattern[] = [];
@@ -47,8 +54,14 @@ export function buildAllStagingMappings(
       subjectRenames,
       sessionRenamesMap,
       aliasMap,
+      runAliasesMap,
       tokenSubDelimiters,
-    );
+    ).map((entry) => ({
+      ...entry,
+      sourcePath: isAbsolutePath(entry.sourcePath)
+        ? entry.sourcePath
+        : resolveRawPath(rootPath, normalizeRawPath(entry.sourcePath)),
+    }));
 
     results.push({
       patternSignature: pattern.signature,

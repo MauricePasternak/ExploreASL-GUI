@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{ page.title | e }}{% if page.url != '/' %} | ExploreASL GUI{% endif %}</title>
+    <link rel="icon" href="{{ '/assets/app-icon.png' | url }}" />
+    <link rel="stylesheet" href="{{ '/assets/docs.css' | url }}" />
+  </head>
+  <body>
+    {% set home = page.url == '/' %} {% set guide = page.url.startswith('/guide/') %} {% set
+    tutorial = page.url.startswith('/tutorials/') %}
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="masthead">
+      <div class="wrap header-inner">
+        <a class="brand" href="{{ '/' | url }}">
+          <img src="{{ '/assets/app-icon.png' | url }}" alt="" width="32" height="32" />
+          <span>ExploreASL GUI</span>
+        </a>
+        <nav aria-label="Documentation">
+          <a
+            href="{{ '/setup/' | url }}"
+            aria-current="{{ 'page' if page.url == '/setup/' else 'false' }}"
+            >Setup</a
+          >
+          <a href="{{ '/' | url }}#gui-guide" aria-current="{{ 'true' if guide else 'false' }}"
+            >GUI guide</a
+          >
+          <a href="{{ '/' | url }}#tutorials" aria-current="{{ 'true' if tutorial else 'false' }}"
+            >Tutorials</a
+          >
+        </nav>
+        <a class="source-link" href="https://github.com/MauricePasternak/ExploreASL-GUI"
+          >GitHub <span aria-hidden="true">↗</span></a
+        >
+      </div>
+    </header>
+    {% if home %}
+    <main id="content" class="wrap landing" tabindex="-1">{{ page.html }}</main>
+    {% else %}
+    <div class="wrap document">
+      <label class="menu-toggle"
+        ><input type="checkbox" aria-controls="site-menu" /> Browse documentation</label
+      >
+      <nav id="site-menu" class="sidebar" aria-label="All documentation pages">
+        <p>Start here</p>
+        <a
+          href="{{ '/setup/' | url }}"
+          aria-current="{{ 'page' if page.url == '/setup/' else 'false' }}"
+          >Setup</a
+        >
+        <p>GUI guide</p>
+        {% for href, label in [ ('/guide/import/', 'Import'), ('/guide/parameters/', 'Parameters'),
+        ('/guide/processing/', 'Processing'), ('/guide/visualization/', 'Visualization'),
+        ('/guide/manifest/', 'Manifest') ] %}
+        <a href="{{ href | url }}" aria-current="{{ 'page' if page.url == href else 'false' }}"
+          >{{ label }}</a
+        >
+        {% endfor %}
+        <p>Tutorials</p>
+        {% for href, label in [ ('/tutorials/penn-lead/', 'Penn LEAD · BIDS'), ('/tutorials/dicom/',
+        'DICOM import') ] %}
+        <a href="{{ href | url }}" aria-current="{{ 'page' if page.url == href else 'false' }}"
+          >{{ label }}</a
+        >
+        {% endfor %} {% if page.url.startswith('/tutorials/penn-lead/') %}
+        <ol class="tutorial-steps">
+          {% for href, label in [ ('/tutorials/penn-lead/', 'Import'),
+          ('/tutorials/penn-lead/processing/', 'Process'), ('/tutorials/penn-lead/visualization/',
+          'Visualize'), ('/tutorials/penn-lead/manifest/', 'Review') ] %}
+          <li>
+            <a href="{{ href | url }}" aria-current="{{ 'step' if page.url == href else 'false' }}"
+              >{{ label }}</a
+            >
+          </li>
+          {% endfor %}
+        </ol>
+        {% endif %}
+      </nav>
+      <main id="content" class="article" tabindex="-1">
+        {% if page.toc %}
+        <details class="contents">
+          <summary>On this page</summary>
+          {{ page.toc.html }}
+        </details>
+        {% endif %} {{ page.html }}
+      </main>
+    </div>
+    {% endif %}
+    <footer class="wrap footer">
+      <a href="{{ '/' | url }}">ExploreASL GUI documentation</a>
+      <a href="https://github.com/MauricePasternak/ExploreASL-GUI/releases">GUI releases</a>
+    </footer>
+  </body>
+</html>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ImportSnapshot } from "../schemas/importSchemas";
-import type { ImportState } from "../stores/importStore";
+import { EMPTY_IMPORT_SETTINGS } from "../stores/importStore";
 import { computeStaleness } from "./importStaleness";
 
 const BASE_SNAPSHOT: ImportSnapshot = {
@@ -17,78 +17,21 @@ const BASE_SNAPSHOT: ImportSnapshot = {
   subjectRows: [],
 };
 
-function makeState(overrides: Partial<ImportState> = {}): ImportState {
+function makeState(overrides: Partial<typeof EMPTY_IMPORT_SETTINGS> = {}) {
   return {
-    ...useImportStoreInitialState(),
+    ...EMPTY_IMPORT_SETTINGS,
     ...overrides,
-  } as ImportState;
-}
-
-function useImportStoreInitialState() {
-  return {
-    activeStep: 0,
-    sourceDataPath: "",
-    rawPaths: [],
-    pathPatterns: [],
-    bMatchDirectories: true,
-    ingestionComplete: false,
-    tokenizerConfigs: {},
-    modalityAliases: [],
-    sessionAliases: [],
-    runAliases: [],
-    subjectRenames: [],
-    metadataGroups: [],
-    subjectRows: [],
-    importPhase: "idle" as const,
-    importCompleted: false,
-    importLog: [],
-    failedSubjects: [],
-    importProgress: {},
-    importRunning: false,
-    importSummary: null,
-    mostRecentConfig: null,
-    setActiveStep: () => {},
-    setSourceDataPath: () => {},
-    setIngestionResults: () => {},
-    setBMatchDirectories: () => {},
-    setTokenAssignment: () => {},
-    removeTokenAssignment: () => {},
-    setTokenizerConfig: () => {},
-    setModalityAliases: () => {},
-    updateModalityAlias: () => {},
-    setSessionAliases: () => {},
-    setRunAliases: () => {},
-    setSubjectRenames: () => {},
-    updateSubjectRename: () => {},
-    addMetadataGroup: () => {},
-    removeMetadataGroup: () => {},
-    updateMetadataGroup: () => {},
-    setSubjectRows: () => {},
-    updateSubjectRowGroup: () => {},
-    startImport: () => {},
-    setImportPhase: () => {},
-    addLogLine: () => {},
-    addLogLines: () => {},
-    markSubjectRunning: () => {},
-    markSubjectCompleted: () => {},
-    markSubjectFailed: () => {},
-    markSubjectCancelled: () => {},
-    completeImport: () => {},
-    failImport: () => {},
-    cancelImport: () => {},
-    resetImportPhase: () => {},
-    setImportRunning: () => {},
-    updateImportProgress: () => {},
-    setImportSummary: () => {},
-    setMostRecentConfig: () => {},
-    applyStaleness: () => {},
-    reconstructProgressFromLockFiles: () => {},
-    loadPersistedState: () => {},
-    resetImport: () => {},
   };
 }
 
 describe("computeStaleness", () => {
+  it("treats equivalent project-relative source spellings as one logical source", () => {
+    const subjectRows = [{ id: "sub-01/01", subject: "sub-01", session: "01", groupId: "g" }];
+    const state = makeState({ sourceDataPath: "./sourcedata", subjectRows });
+    const snapshot = { ...BASE_SNAPSHOT, sourceDataPath: "sourcedata", subjectRows };
+
+    expect(computeStaleness(state, snapshot)).toEqual({ "sub-01": false });
+  });
   it("returns empty when snapshot is null", () => {
     const state = makeState();
     expect(computeStaleness(state, null)).toEqual({});

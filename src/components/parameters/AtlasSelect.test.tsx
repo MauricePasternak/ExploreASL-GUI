@@ -1,6 +1,6 @@
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { screen, fireEvent, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderWithMantine } from "../../test/render";
 
 import { AtlasSelect } from "./AtlasSelect";
 
@@ -22,31 +22,12 @@ vi.mock("@mantine/core", async (importOriginal) => {
   };
 });
 
-function renderWithMantine(ui: React.ReactNode) {
-  return render(<MantineProvider>{ui}</MantineProvider>);
-}
-
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
 
 describe("AtlasSelect", () => {
-  it("renders MultiSelect with atlas options", () => {
-    renderWithMantine(
-      <AtlasSelect
-        atlases={[]}
-        tissueMasking={[]}
-        tissueThreshold={[]}
-        onAtlasesChange={() => {}}
-        onTissueMaskingChange={() => {}}
-        onTissueThresholdChange={() => {}}
-      />,
-    );
-
-    expect(screen.getByTestId("mock-multiselect")).toBeInTheDocument();
-  });
-
   it("shows paired rows with info tooltips for selected atlases", () => {
     renderWithMantine(
       <AtlasSelect

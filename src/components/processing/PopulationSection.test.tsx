@@ -1,9 +1,11 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useProcessingStore } from "../../stores/processingStore";
-import { useDataParStore } from "../../stores/dataParStore";
+import type { ProcessConfig } from "../../schemas/processingSchemas";
+let mockConfig: ProcessConfig;
+let mockAtlases: string[] = [];
 import PopulationSection from "./PopulationSection";
 
 // Mock tauri-apps core to avoid loading tauri native APIs in jsdom
@@ -19,7 +21,11 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
 vi.mock("../../stores/projectStore", () => ({
   useProjectStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      project: { projectMeta: { rootPath: "/test/project" } },
+      project: {
+        projectMeta: { rootPath: "/test/project" },
+        dataPar: { Atlases: mockAtlases },
+        uiState: { processing: { config: mockConfig } },
+      },
     }),
 }));
 
@@ -30,8 +36,8 @@ vi.mock("../../lib/logViewer", () => ({
 
 function renderSection() {
   return render(
-    <MantineProvider>
-      <PopulationSection />
+    <MantineProvider env="test">
+      <PopulationSection {...useProcessingStore.getState()} logFiles={[]} />
     </MantineProvider>,
   );
 }
@@ -41,22 +47,18 @@ afterEach(() => cleanup());
 describe("PopulationSection", () => {
   beforeEach(() => {
     // Reset stores to default state
+    mockConfig = {
+      subjects: [],
+      modules: [],
+      selectedProfileId: "",
+      workers: 4,
+    };
     useProcessingStore.setState({
-      config: {
-        subjects: [],
-        modules: [],
-        selectedProfileId: "",
-        workers: 4,
-      },
       availableSubjects: [],
       subjectStatuses: [],
     });
 
-    useDataParStore.setState({
-      dataPar: {
-        Atlases: [],
-      },
-    });
+    mockAtlases = [];
   });
 
   it("renders eligibility summary", () => {
@@ -151,18 +153,48 @@ describe("PopulationSection", () => {
 
     renderSection();
     expect(screen.getByTestId("population-eligibility")).toHaveTextContent(
-      "2/5 subjects eligible (structural + ASL complete)",
+      "2 of 5 sessions ready for population analysis",
     );
   });
 
+  it.each(["complete", "outdated"] as const)(
+    "keeps a session eligible with one %s and one incomplete ASL run",
+    (status) => {
+      const subjectSession = "sub-01_01";
+      const base = { subjectSession, completedSteps: [], locked: false };
+      useProcessingStore.setState({
+        availableSubjects: [
+          {
+            subjectSession,
+            subject: "01",
+            session: "01",
+            hasStructural: true,
+            hasASL: true,
+            aslRuns: ["1", "2"],
+          },
+        ],
+        subjectStatuses: [
+          { ...base, module: "structural", status: "complete" },
+          { ...base, module: "asl", run: "1", status },
+          { ...base, module: "asl", run: "2", status: "incomplete" },
+        ],
+      });
+      renderSection();
+      expect(screen.getByTestId("population-checkbox")).toBeEnabled();
+      expect(screen.getByTestId("population-eligibility-rule")).toHaveTextContent(
+        "at least one ASL run is complete or outdated",
+      );
+    },
+  );
+
   it("disables checkbox when structural is selected", () => {
+    mockConfig = {
+      subjects: [],
+      modules: ["structural"],
+      selectedProfileId: "",
+      workers: 4,
+    };
     useProcessingStore.setState({
-      config: {
-        subjects: [],
-        modules: ["structural"],
-        selectedProfileId: "",
-        workers: 4,
-      },
       availableSubjects: [
         {
           subjectSession: "sub-01_01",
@@ -198,12 +230,6 @@ describe("PopulationSection", () => {
 
   it("disables checkbox when no subjects eligible", () => {
     useProcessingStore.setState({
-      config: {
-        subjects: [],
-        modules: [],
-        selectedProfileId: "",
-        workers: 4,
-      },
       availableSubjects: [
         {
           subjectSession: "sub-01_01",
@@ -238,11 +264,7 @@ describe("PopulationSection", () => {
   });
 
   it("renders atlas badges with display names", () => {
-    useDataParStore.setState({
-      dataPar: {
-        Atlases: ["Total", "DeepWM"],
-      },
-    });
+    mockAtlases = ["Total", "DeepWM"];
 
     renderSection();
     const badges = screen.getAllByTestId("population-atlas-badge");
@@ -252,20 +274,14 @@ describe("PopulationSection", () => {
   });
 
   it("shows 'No atlases configured' when atlases empty", () => {
-    useDataParStore.setState({
-      dataPar: { Atlases: [] },
-    });
+    mockAtlases = [];
 
     renderSection();
     expect(screen.getByTestId("population-atlas-recap")).toHaveTextContent("No atlases configured");
   });
 
   it("falls back to raw name for unknown atlas codes", () => {
-    useDataParStore.setState({
-      dataPar: {
-        Atlases: ["UnknownAtlas"],
-      },
-    });
+    mockAtlases = ["UnknownAtlas"];
 
     renderSection();
     const badges = screen.getAllByTestId("population-atlas-badge");

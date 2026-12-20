@@ -1,132 +1,133 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { useVisualizationStore } from "./visualizationStore";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { useVisualizationStore, acceptedVisualizationSettings } from "./visualizationStore";
+import { useProjectStore } from "./projectStore";
+import { projectFixture } from "../test/projectFixtures";
+import { projectView } from "../schemas/project";
+import { activateProjectLease, resetProjectLifecycleForTests } from "../lib/projectLifecycle";
 
 describe("visualizationStore", () => {
   beforeEach(() => {
+    resetProjectLifecycleForTests();
+    useProjectStore.setState(useProjectStore.getInitialState(), true);
+    useProjectStore.setState({ project: projectView(projectFixture()) });
+    activateProjectLease("project-1", "/project");
+    vi.mocked(invoke).mockReset();
     useVisualizationStore.getState().reset();
   });
-
-  it("has qcbfSource null by default", () => {
-    expect(useVisualizationStore.getState().qcbfSource).toBeNull();
+  afterEach(() => {
+    useProjectStore.getState().cancelAutosave();
+    resetProjectLifecycleForTests();
   });
 
-  it("has joinConfig null by default", () => {
-    expect(useVisualizationStore.getState().joinConfig).toBeNull();
-  });
-
-  it("setQcbfSource updates the source", () => {
-    useVisualizationStore.getState().setQcbfSource({ relativePath: "test.tsv", fileHash: "abc" });
-    expect(useVisualizationStore.getState().qcbfSource).toEqual({
-      relativePath: "test.tsv",
-      fileHash: "abc",
+  it("defaults the X-axis title offset to 48 without overriding saved offsets", () => {
+    expect(acceptedVisualizationSettings().connectBy).toBeNull();
+    expect(acceptedVisualizationSettings().xLegendOffset).toBe(48);
+    useProjectStore.setState({
+      project: projectView(
+        projectFixture("project-1", "Project", "/project", {
+          uiState: { dataVis: { xLegendOffset: 36 } },
+        }),
+      ),
     });
-  });
-
-  it("setQcbfSource accepts null", () => {
-    useVisualizationStore.getState().setQcbfSource({ relativePath: "test.tsv", fileHash: "abc" });
-    useVisualizationStore.getState().setQcbfSource(null);
-    expect(useVisualizationStore.getState().qcbfSource).toBeNull();
-  });
-
-  it("setJoinConfig updates join config", () => {
-    const config = {
-      externalSource: { absolutePath: "/tmp/test.csv", fileHash: "def", sheetName: null },
-      keys: [{ left: "participant_id", right: "SubjectID" }],
-      dropRightOn: true,
-      naTokens: ["", "NaN", "NA", "n/a", "<NA>"],
-      delimiter: ",",
-    };
-    useVisualizationStore.getState().setJoinConfig(config);
-    expect(useVisualizationStore.getState().joinConfig).toEqual(config);
-  });
-
-  it("setJoinConfig accepts null", () => {
-    useVisualizationStore.getState().setJoinConfig({
-      externalSource: { absolutePath: "/tmp/test.csv", fileHash: "def", sheetName: null },
-      keys: [{ left: "participant_id", right: "SubjectID" }],
-      dropRightOn: true,
-      naTokens: ["", "NaN", "NA", "n/a", "<NA>"],
-      delimiter: ",",
-    });
-    useVisualizationStore.getState().setJoinConfig(null);
-    expect(useVisualizationStore.getState().joinConfig).toBeNull();
-  });
-
-  it("invalidateContract resets qcbfSource and joinConfig to null", () => {
-    const store = useVisualizationStore.getState();
-    store.setQcbfSource({ relativePath: "test.tsv", fileHash: "abc" });
-    store.setJoinConfig({
-      externalSource: { absolutePath: "/tmp/test.csv", fileHash: "def", sheetName: null },
-      keys: [{ left: "participant_id", right: "SubjectID" }],
-      dropRightOn: true,
-      naTokens: ["", "NaN", "NA", "n/a", "<NA>"],
-      delimiter: ",",
-    });
-    store.invalidateContract();
-    expect(useVisualizationStore.getState().qcbfSource).toBeNull();
-    expect(useVisualizationStore.getState().joinConfig).toBeNull();
-  });
-
-  it("setStage updates the stepper stage", () => {
-    const { setStage } = useVisualizationStore.getState();
-    setStage("columnTypes");
-    expect(useVisualizationStore.getState().stage).toBe("columnTypes");
+    expect(acceptedVisualizationSettings().xLegendOffset).toBe(36);
   });
 
   it("selectPoint sets selectedPointId", () => {
     const { selectPoint } = useVisualizationStore.getState();
     selectPoint("sub-X_01_ASL_1");
     expect(useVisualizationStore.getState().selectedPointId).toBe("sub-X_01_ASL_1");
-  });
-
-  it("invalidateContract resets contract fields", () => {
+    useVisualizationStore.getState().setChartData([]);
     const store = useVisualizationStore.getState();
-    store.setColumnType("GM_vol", "continuous");
-    store.invalidateContract();
-    expect(useVisualizationStore.getState().columnTypes).toEqual({});
-    expect(useVisualizationStore.getState().stage).toBe("selectData");
+    store.pinScan({ id: "A", participantId: "A", subject: "A", session: "1", run: "1" });
+    store.setLinkNavigation(false);
+    store.setShareCbfWindow(true);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().pendingEdits).toBe(0);
   });
 
-  it("setAxisAssignment merges with existing", () => {
+  it("setAxisAssignment merges with existing", async () => {
+    const first = {
+      ...projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { axisAssignment: { x: "GM_vol", y: null, colorBy: null } } },
+      }),
+      acceptedRevision: 1,
+    };
+    const second = {
+      ...projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { axisAssignment: { x: "GM_vol", y: "Total_GM_B", colorBy: null } } },
+      }),
+      acceptedRevision: 2,
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     const { setAxisAssignment } = useVisualizationStore.getState();
     setAxisAssignment({ x: "GM_vol" });
     setAxisAssignment({ y: "Total_GM_B" });
-    const { axisAssignment } = useVisualizationStore.getState();
+    await useProjectStore.getState().flushEdits();
+    const { axisAssignment } = acceptedVisualizationSettings();
     expect(axisAssignment.x).toBe("GM_vol");
     expect(axisAssignment.y).toBe("Total_GM_B");
     expect(axisAssignment.colorBy).toBeNull();
+    expect(vi.mocked(invoke).mock.calls[1]![1]).toMatchObject({
+      edit: { kind: "visualization", config: { axisAssignment } },
+    });
+  });
+
+  it("clears selection only when changed axes are accepted and keeps the pinned scan", async () => {
+    const { selectPoint, setAxisAssignment, pinScan } = useVisualizationStore.getState();
+    const scan = { id: "A", participantId: "A", subject: "A", session: "1", run: "1" };
+    selectPoint(scan.id);
+    pinScan(scan);
+    vi.mocked(invoke).mockResolvedValueOnce(projectFixture());
+    setAxisAssignment({ colorBy: null });
+    await useProjectStore.getState().flushEdits();
+    expect(useVisualizationStore.getState().selectedPointId).toBe(scan.id);
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      ...projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { axisAssignment: { x: null, y: null, colorBy: "group" } } },
+      }),
+      acceptedRevision: 1,
+    });
+    setAxisAssignment({ colorBy: "group" });
+    expect(useVisualizationStore.getState().selectedPointId).toBe(scan.id);
+    await useProjectStore.getState().flushEdits();
+    expect(useVisualizationStore.getState()).toMatchObject({
+      selectedPointId: null,
+      pinnedScan: scan,
+      companionMode: "pinned",
+    });
   });
 
   it("reset clears all state", () => {
     const store = useVisualizationStore.getState();
-    store.setStage("visualize");
-    store.setPointSize(12);
-    store.setNvColormap("hot");
     store.setChartData([
       { id: "test", x: 1, y: 2, participantId: "p", subject: "s", session: "01", run: "ASL_1" },
     ]);
+    store.pinScan(useVisualizationStore.getState().chartData[0]);
     store.reset();
-    expect(useVisualizationStore.getState().stage).toBe("selectData");
     expect(useVisualizationStore.getState().chartData).toEqual([]);
-    expect(useVisualizationStore.getState().pointSize).toBe(10);
-    expect(useVisualizationStore.getState().nvColormap).toBe("gray");
+    expect(useVisualizationStore.getState().selectedPointId).toBeNull();
+    expect(useVisualizationStore.getState()).toMatchObject({
+      pinnedScan: null,
+      companionMode: "off",
+      linkNavigation: true,
+      shareCbfWindow: false,
+    });
   });
 
-  it("sets new Nivo and NiiVue parameters", () => {
-    const store = useVisualizationStore.getState();
-    store.setPointSize(10);
-    store.setSwarmSpacing(5);
-    store.setChartOpacity(0.5);
-    store.setShowGridX(false);
-    store.setNvRadiological(true);
-    store.setNvBackColor("white");
-
-    const state = useVisualizationStore.getState();
-    expect(state.pointSize).toBe(10);
-    expect(state.swarmSpacing).toBe(5);
-    expect(state.chartOpacity).toBe(0.5);
-    expect(state.showGridX).toBe(false);
-    expect(state.nvRadiological).toBe(true);
-    expect(state.nvBackColor).toBe("white");
+  it("sets new Nivo and NiiVue parameters", async () => {
+    const accepted = {
+      ...projectFixture("project-1", "Project", "/project", {
+        uiState: { dataVis: { nvBackColor: "white" } },
+      }),
+      acceptedRevision: 1,
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(accepted);
+    useVisualizationStore.getState().setNvBackColor("white");
+    expect(acceptedVisualizationSettings().nvBackColor).toBe("black");
+    await useProjectStore.getState().flushEdits();
+    expect(acceptedVisualizationSettings().nvBackColor).toBe("white");
+    expect(useProjectStore.getState().isDirty).toBe(true);
   });
 });

@@ -1,47 +1,25 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { mockFetchLogContent } = vi.hoisted(() => ({
   mockFetchLogContent: vi.fn(),
 }));
 
-vi.mock("mantine-datatable", () => ({
-  DataTable: ({ records, columns, idAccessor = "id", "data-testid": testId }: any) => (
-    <table data-testid={testId}>
-      <thead>
-        <tr>
-          {columns.map((column: any, index: number) => (
-            <th key={column.accessor || index} data-column-width={column.width}>
-              {column.title}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {records.map((record: any) => (
-          <tr key={record[idAccessor]} data-testid={`resolution-row-${record[idAccessor]}`}>
-            {columns.map((column: any, index: number) => (
-              <td key={column.accessor || index}>
-                {column.render ? column.render(record) : record[column.accessor]}
-              </td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  ),
-}));
-
 vi.mock("../../lib/logViewer", () => ({
   fetchLogContent: mockFetchLogContent,
 }));
 
-import VerdictResolution from "./VerdictResolution";
+import { useState } from "react";
+import VerdictResolution, { type ResolutionDrafts } from "./VerdictResolution";
 import { areDisagreementsResolved } from "./VerdictResolution.helpers";
 import { useManifestStore, type ManifestDisagreement } from "../../stores/manifestStore";
 import { useProjectStore } from "../../stores/projectStore";
+import { projectFixture } from "../../test/projectFixtures";
+import { projectView } from "../../schemas/project";
+import { invoke } from "@tauri-apps/api/core";
+import { activateProjectLease, resetProjectLifecycleForTests } from "../../lib/projectLifecycle";
 
 mockFetchLogContent.mockRejectedValue(new Error("Failed to load logs"));
 
@@ -60,6 +38,10 @@ const reviewers = [
 
 const disagreements: ManifestDisagreement[] = [
   {
+    key: "sub-01_01",
+    subject: "sub-01",
+    session: "01",
+    qcState: "available",
     subjectSession: "sub-01_01",
     verdictsByReviewer: {
       [reviewers[0].id]: { status: "pass", notes: "looks good", setAt: 5 },
@@ -68,6 +50,10 @@ const disagreements: ManifestDisagreement[] = [
   },
   {
     subjectSession: "sub-02_02",
+    key: "sub-02_02",
+    subject: "sub-02",
+    session: "02",
+    qcState: "available",
     verdictsByReviewer: {
       [reviewers[0].id]: { status: "fail", reason: "coverage", setAt: 6 },
       [reviewers[1].id]: { status: "pass", setAt: 6 },
@@ -77,7 +63,7 @@ const disagreements: ManifestDisagreement[] = [
 
 describe("areDisagreementsResolved", () => {
   it("accepts an empty current disagreement set without resolutions", () => {
-    expect(areDisagreementsResolved([], undefined)).toBe(true);
+    expect(areDisagreementsResolved([], {})).toBe(true);
   });
 
   it("ignores stale resolutions and requires every current disagreement", () => {
@@ -95,38 +81,27 @@ describe("areDisagreementsResolved", () => {
   });
 });
 
-function setState(
-  resolutionDisagreements: ManifestDisagreement[] = disagreements,
-  resolvedVerdicts: Record<string, unknown> | undefined = undefined,
-) {
+function setState(resolvedVerdicts: Record<string, unknown> | undefined = undefined) {
   useProjectStore.setState({
-    project: {
-      version: "0.1.0",
-      projectMeta: {
-        id: "project-1",
-        name: "Verdict resolution",
-        rootPath: "/project",
-        createdAt: "2026-08-08T00:00:00.000Z",
-        lastOpened: "2026-08-08T00:00:00.000Z",
-        currentPhase: "manifest",
-        dataSource: "dicom",
-      },
-      uiState: {
-        processing: { population: { lastRun: { Mtime: 99 } } },
-        manifest: {
-          reviewers,
-          verdicts: {},
-          ...(resolvedVerdicts ? { resolvedVerdicts } : {}),
+    project: projectView(
+      projectFixture("project-1", "Verdict resolution", "/project", {
+        uiState: {
+          processing: { population: { lastRun: { profileId: "profile", Mtime: 99 } } },
+          manifest: {
+            reviewers,
+            activeReviewerId: reviewers[0].id,
+            verdicts: {},
+            resolvedVerdicts: (resolvedVerdicts as any) ?? {},
+          },
         },
-      },
-      mappingState: {},
-      dataPar: {},
-    } as any,
+        mappingState: {},
+        dataPar: {},
+      }),
+    ),
     isDirty: false,
     loaded: true,
   });
   useManifestStore.setState({
-    disagreements: resolutionDisagreements,
     priorModulesMtimes: { "sub-01_01": 10, "sub-02_02": 20 },
     qcData: {
       "sub-01_01": {
@@ -137,30 +112,69 @@ function setState(
       },
     },
   });
+  activateProjectLease("project-1", "/project");
+  return {
+    ...projectFixture("project-1", "Verdict resolution", "/project", {
+      uiState: { manifest: structuredClone(useProjectStore.getState().project!.uiState.manifest) },
+    }),
+    acceptedRevision: 1,
+  };
 }
 
-function renderResolution() {
+function ResolutionHarness({ disagreements }: { disagreements: ManifestDisagreement[] }) {
+  const draftState = useState<ResolutionDrafts>(() => ({ pendingFails: {}, notes: {} }));
+  return <VerdictResolution disagreements={disagreements} draftState={draftState} />;
+}
+
+function renderResolution(resolutionDisagreements = disagreements) {
   return render(
-    <MantineProvider>
-      <VerdictResolution />
+    <MantineProvider env="test">
+      <ResolutionHarness disagreements={resolutionDisagreements} />
     </MantineProvider>,
   );
 }
 
 afterEach(() => {
   cleanup();
+  useProjectStore.getState().cancelAutosave();
+  resetProjectLifecycleForTests();
+  vi.mocked(invoke).mockReset();
   useProjectStore.setState({ project: null, isDirty: false, loaded: false });
-  useManifestStore.setState({ disagreements: [], priorModulesMtimes: {}, qcData: null });
+  useManifestStore.setState({ priorModulesMtimes: {}, qcData: null });
   vi.restoreAllMocks();
   mockFetchLogContent.mockReset();
   mockFetchLogContent.mockRejectedValue(new Error("Failed to load logs"));
 });
 
 describe("VerdictResolution", () => {
-  it("renders an identifiable empty state", () => {
-    setState([]);
+  it.each(["newer draft", "expired lease"])(
+    "retains controlled notes after an ACK with %s",
+    async (change) => {
+      setState({ "sub-01_01": { status: "pass", setAt: 1 } });
+      renderResolution();
+      let acknowledge!: () => void;
+      const submit = vi.spyOn(useProjectStore.getState(), "setResolvedVerdict").mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            acknowledge = resolve;
+          }),
+      );
+      const notes = screen.getByTestId("final-notes-sub-01_01");
+      fireEvent.change(notes, { target: { value: "submitted" } });
+      fireEvent.blur(notes);
+      if (change === "newer draft") fireEvent.change(notes, { target: { value: "newer" } });
+      else activateProjectLease("project-1", "/project");
+      await act(async () => acknowledge());
+      expect(notes).toHaveValue(change === "newer draft" ? "newer" : "submitted");
+      expect(screen.getByTestId("resolution-draft-status")).toHaveTextContent("1 pending notes");
+      submit.mockRestore();
+    },
+  );
 
-    renderResolution();
+  it("renders an identifiable empty state", () => {
+    setState();
+
+    renderResolution([]);
 
     expect(screen.getByTestId("verdict-resolution")).toBeInTheDocument();
     expect(screen.getByTestId("verdict-resolution-empty")).toHaveTextContent(
@@ -168,7 +182,7 @@ describe("VerdictResolution", () => {
     );
   });
 
-  it("renders every disagreement with parsed subject/session and reviewer verdict details", () => {
+  it("renders every disagreement with inventory subject/session and reviewer verdict details", () => {
     setState();
 
     renderResolution();
@@ -188,43 +202,32 @@ describe("VerdictResolution", () => {
     );
   });
 
-  it("prioritizes table width for verdict controls and readable wrapping actions", () => {
+  it("renders table headers and row-scoped verdict controls and actions", () => {
     setState();
 
     renderResolution();
 
-    expect(screen.getByRole("columnheader", { name: "Subject" })).toHaveAttribute(
-      "data-column-width",
-      "140",
-    );
-    expect(screen.getByRole("columnheader", { name: "Session" })).toHaveAttribute(
-      "data-column-width",
-      "90",
-    );
-    expect(screen.getByRole("columnheader", { name: "Reviewer 1" })).toHaveAttribute(
-      "data-column-width",
-      "150",
-    );
-    expect(screen.getByRole("columnheader", { name: "Reviewer 2" })).toHaveAttribute(
-      "data-column-width",
-      "150",
-    );
-    expect(screen.getByRole("columnheader", { name: "Final Verdict" })).toHaveAttribute(
-      "data-column-width",
-      "320",
-    );
-    expect(screen.getByRole("columnheader", { name: "Actions" })).toHaveAttribute(
-      "data-column-width",
-      "30%",
-    );
-    expect(
-      screen.getByTestId("resolution-actions-sub-01_01").style.getPropertyValue("--group-wrap"),
-    ).toBe("wrap");
+    const table = within(screen.getByRole("table"));
+    expect(table.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
+      "Subject",
+      "Session",
+      "Reviewer 1",
+      "Reviewer 2",
+      "Final Verdict",
+      "Actions",
+    ]);
+    expect(table.getAllByRole("row")).toHaveLength(3);
+    const row = within(table.getByRole("row", { name: /sub-01/ }));
+    expect(row.getByRole("radio", { name: "Pass" })).toBeInTheDocument();
+    expect(row.getByRole("radio", { name: "Fail" })).toBeInTheDocument();
+    expect(row.getByRole("button", { name: "View images for sub-01_01" })).toBeEnabled();
+    expect(row.getByRole("button", { name: "View QC metrics for sub-01_01" })).toBeEnabled();
+    expect(row.getByRole("button", { name: "View logs for sub-01_01" })).toBeEnabled();
   });
 
   it("keeps fail pending until a controlled reason is selected and writes pass resolutions", async () => {
     const user = userEvent.setup();
-    setState();
+    const reply = setState();
     const setResolvedVerdict = vi.spyOn(useProjectStore.getState(), "setResolvedVerdict");
 
     renderResolution();
@@ -234,15 +237,28 @@ describe("VerdictResolution", () => {
     );
     expect(screen.getByTestId("final-reason-sub-01_01")).toBeInTheDocument();
     expect(setResolvedVerdict).not.toHaveBeenCalled();
+    reply.document.uiState.manifest.resolvedVerdicts["sub-01_01"] = {
+      status: "fail",
+      reason: "motion",
+      setAt: 10,
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(structuredClone(reply));
 
     await user.click(screen.getByTestId("final-reason-sub-01_01"));
     await user.click(screen.getByRole("option", { name: "Motion", hidden: true }));
-    expect(setResolvedVerdict).toHaveBeenCalledWith("sub-01_01", "fail", {
-      reason: "motion",
-      notes: undefined,
-      setAt: 10,
-    });
+    expect(setResolvedVerdict).toHaveBeenCalledWith(
+      "sub-01_01",
+      "fail",
+      {
+        reason: "motion",
+        notes: undefined,
+      },
+      undefined,
+    );
 
+    reply.acceptedRevision = 2;
+    reply.document.uiState.manifest.resolvedVerdicts["sub-02_02"] = { status: "pass", setAt: 20 };
+    vi.mocked(invoke).mockResolvedValueOnce(reply);
     await user.click(
       screen.getByTestId("final-verdict-sub-02_02").querySelector("input[value='pass']")!,
     );
@@ -253,7 +269,16 @@ describe("VerdictResolution", () => {
 
   it("displays existing resolutions and permits overwriting them", async () => {
     const user = userEvent.setup();
-    setState(disagreements, { "sub-01_01": { status: "pass", notes: "prior", setAt: 1 } });
+    const reply = setState({
+      "sub-01_01": { status: "pass", notes: "prior", setAt: 1 },
+    });
+    reply.document.uiState.manifest.resolvedVerdicts["sub-01_01"] = {
+      status: "fail",
+      reason: "artifact",
+      notes: "prior",
+      setAt: 10,
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(reply);
 
     renderResolution();
 
@@ -269,9 +294,9 @@ describe("VerdictResolution", () => {
     ).toMatchObject({ status: "fail", reason: "artifact", setAt: 10 });
   });
 
-  it("removes an existing pass while a replacement fail lacks its required reason", async () => {
+  it("preserves accepted pass while a replacement fail draft lacks its required reason", async () => {
     const user = userEvent.setup();
-    setState(disagreements, { "sub-01_01": { status: "pass", notes: "prior", setAt: 1 } });
+    setState({ "sub-01_01": { status: "pass", notes: "prior", setAt: 1 } });
 
     renderResolution();
     await user.click(
@@ -280,7 +305,10 @@ describe("VerdictResolution", () => {
 
     expect(
       useProjectStore.getState().project?.uiState.manifest?.resolvedVerdicts?.["sub-01_01"],
-    ).toBeUndefined();
+    ).toEqual({ status: "pass", notes: "prior", setAt: 1 });
+    expect(screen.getByTestId("resolution-draft-status")).toHaveTextContent(
+      "1 pending Fail drafts",
+    );
     expect(screen.getByTestId("resolution-state-sub-01_01")).toHaveTextContent("Pending");
     expect(screen.getByTestId("final-reason-sub-01_01")).toHaveAccessibleName(
       "Failure reason for sub-01_01",
@@ -290,9 +318,11 @@ describe("VerdictResolution", () => {
 
   it("bulk-copies each reviewer verdict only into unresolved rows and derives completion", async () => {
     const user = userEvent.setup();
-    setState(disagreements, {
+    const reply = setState({
       "sub-01_01": { status: "pass", notes: "manual", setAt: 1 },
     });
+    reply.document.uiState.manifest.resolvedVerdicts["sub-02_02"] = { status: "pass", setAt: 20 };
+    vi.mocked(invoke).mockResolvedValueOnce(reply);
 
     renderResolution();
 
@@ -362,9 +392,29 @@ describe("VerdictResolution", () => {
     resolveSecond!({ "sub-02_ASL_1.log": "current log" });
 
     await screen.findByText("current log");
-    resolveFirst!({ "sub-01_ASL_1.log": "stale log" });
+    await act(async () => resolveFirst!({ "sub-01_ASL_1.log": "stale log" }));
 
-    await waitFor(() => expect(screen.queryByText("stale log")).not.toBeInTheDocument());
+    expect(screen.queryByText("stale log")).not.toBeInTheDocument();
     expect(screen.getByText("current log")).toBeInTheDocument();
+  });
+
+  it("clears the previous log on open and ignores a read from an expired project activation", async () => {
+    const user = userEvent.setup();
+    setState();
+    let finishRead!: (content: Record<string, string>) => void;
+    mockFetchLogContent
+      .mockResolvedValueOnce({ "sub-01_ASL_1.log": "previous subject" })
+      .mockImplementationOnce(() => new Promise((resolve) => (finishRead = resolve)));
+
+    renderResolution();
+    await user.click(screen.getByTestId("view-logs-sub-01_01"));
+    await screen.findByText("previous subject");
+    await user.click(screen.getByTestId("view-logs-sub-02_02"));
+    expect(screen.queryByText("previous subject")).not.toBeInTheDocument();
+    expect(screen.getByTestId("log-loading")).toBeInTheDocument();
+
+    activateProjectLease("project-1", "/project");
+    await act(async () => finishRead({ "sub-02_ASL_1.log": "expired activation" }));
+    expect(screen.queryByText("expired activation")).not.toBeInTheDocument();
   });
 });

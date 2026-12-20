@@ -1,13 +1,15 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { invoke } from "@tauri-apps/api/core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../schemas/globalSettings";
 import { useGlobalStore } from "../../stores/globalStore";
 import { makeMatlabProfile } from "../../test/profileFixtures";
 import SettingsModal from "./SettingsModal";
+
+afterEach(cleanup);
 
 describe("SettingsModal", () => {
   beforeEach(() => {
@@ -47,7 +49,7 @@ describe("SettingsModal", () => {
     const onClose = vi.fn();
 
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <SettingsModal opened onClose={onClose} />
       </MantineProvider>,
     );
@@ -64,7 +66,7 @@ describe("SettingsModal", () => {
 
   it("adds a profile through ProfileManager detect flow", async () => {
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <SettingsModal opened onClose={() => undefined} />
       </MantineProvider>,
     );
@@ -72,6 +74,7 @@ describe("SettingsModal", () => {
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
 
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Execution Profiles" }));
     await userEvent.click(within(dialog).getByTestId("profile-manager-add-btn"));
     fireEvent.change(within(dialog).getByTestId("profile-form-label"), {
       target: { value: "Detected MATLAB" },
@@ -98,7 +101,7 @@ describe("SettingsModal", () => {
 
   it("adds a custom tokenizer delimiter", async () => {
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <SettingsModal opened onClose={() => undefined} />
       </MantineProvider>,
     );
@@ -106,25 +109,27 @@ describe("SettingsModal", () => {
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
 
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Import" }));
     fireEvent.change(within(dialog).getByLabelText(/add delimiter/i), {
-      target: { value: "-" },
+      target: { value: ";" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: /add delimiter/i }));
 
     await waitFor(() => {
-      expect(useGlobalStore.getState().settings.tokenSubDelimiters).toEqual(["_", "-"]);
+      expect(useGlobalStore.getState().settings.tokenSubDelimiters).toEqual(["_", "-", ";"]);
     });
   });
 
   it("toggles preserve staging directory for import debug mode", async () => {
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <SettingsModal opened onClose={() => undefined} />
       </MantineProvider>,
     );
 
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Import" }));
     const toggle = within(dialog).getByTestId("settings-preserve-staging-dir");
     expect(toggle).not.toBeChecked();
 
@@ -137,7 +142,7 @@ describe("SettingsModal", () => {
 
   it("ignores duplicate tokenizer delimiters", async () => {
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <SettingsModal opened onClose={() => undefined} />
       </MantineProvider>,
     );
@@ -145,6 +150,7 @@ describe("SettingsModal", () => {
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
 
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Import" }));
     fireEvent.change(within(dialog).getByLabelText(/add delimiter/i), {
       target: { value: " _ " },
     });
@@ -155,7 +161,7 @@ describe("SettingsModal", () => {
     });
   });
 
-  it("renders existing profiles from the global store", () => {
+  it("renders existing profiles from the global store", async () => {
     const profile = makeMatlabProfile({ id: "stored-profile-id", label: "Stored Profile" });
     useGlobalStore.setState({
       settings: { ...DEFAULT_SETTINGS, executionProfiles: [profile] },
@@ -163,13 +169,14 @@ describe("SettingsModal", () => {
     });
 
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <SettingsModal opened onClose={() => undefined} />
       </MantineProvider>,
     );
 
     const dialogs = screen.getAllByRole("dialog", { name: /settings/i });
     const dialog = dialogs[dialogs.length - 1];
-    expect(within(dialog).getByTestId(`profile-row-${profile.id}`)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Execution Profiles" }));
+    expect(within(dialog).getByTestId(`profile-row-${profile.id}`)).toBeVisible();
   });
 });

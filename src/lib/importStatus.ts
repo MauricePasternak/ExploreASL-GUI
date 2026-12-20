@@ -1,10 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { commands, unwrap } from "./ipc";
+import type { ImportSubjectStatus } from "../generated/bindings";
+export type { ImportSubjectStatus } from "../generated/bindings";
 
-export interface ImportSubjectStatus {
-  subject: string;
-  status: "completed" | "failed";
-}
-
-export async function readImportStatus(projectRoot: string): Promise<ImportSubjectStatus[]> {
-  return invoke<ImportSubjectStatus[]>("read_import_status", { projectRoot });
+/** Native active-project ownership derives the audit root. */
+export async function readImportStatus(generation: number): Promise<ImportSubjectStatus[]> {
+  return unwrap(commands.readImportStatus(generation));
 }

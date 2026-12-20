@@ -1,23 +1,16 @@
-//! BIDS ASL sidecar discovery, parsing, and fingerprinting.
-//!
-//! # Performance
-//!
-//! Typical studies <500ms; 500-subject ~3-5s; 1000+ deferred.
-//!
-//! Sidecar discovery walks `sub-*/` directories only (cross-sectional
-//! `sub-*/perf/` and longitudinal `sub-*/ses-*/perf/`) and is synchronous
-//! for v1 — progress reporting for 1000+ subject datasets is out of scope.
+//! Image-owned BIDS metadata inheritance, parsing, and fingerprinting.
 
+use anyhow::{Context, Result as AnyResult};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::bids::path::{is_session_dir, is_subject_dir};
 use crate::bids::vendor::{
     normalize_manufacturer_for_fingerprint, normalize_pulse_sequence_for_fingerprint,
 };
 
-/// 15 fingerprint fields per D24.
+/// Acquisition fields represented by group metadata, plus scanner model.
+/// ASLContext remains excluded by the scanning contract.
 pub const FINGERPRINT_FIELDS: &[&str] = &[
     "ArterialSpinLabelingType",
     "PostLabelingDelay",
@@ -34,111 +27,262 @@ pub const FINGERPRINT_FIELDS: &[&str] = &[
     "RepetitionTimePreparation",
     "PulseSequenceType",
     "EchoTime",
+    "PCASLType",
+    "CASLType",
+    "LabelingPulseAverageGradient",
+    "LabelingPulseMaximumGradient",
+    "LabelingPulseAverageB1",
+    "LabelingPulseDuration",
+    "LabelingPulseInterval",
+    "BolusCutOffFlag",
+    "BackgroundSuppressionPulseTime",
+    "VascularCrushing",
+    "FlipAngle",
+    "SliceTiming",
+    "M0_GMScaleFactor",
+    "DatasetType",
+    "LabelingType",
+    "DummyScanPositionInASL4D",
+    "RepetitionTimePreparationM0",
 ];
 
-/// Find all `*_asl.json` sidecar files under `bids_root`, walking `sub-*/` only.
-///
-/// Per D12: iterates top-level `sub-*/` directories, walks `perf/` (cross-sectional)
-/// and `ses-*/perf/` (longitudinal).
-pub fn find_asl_sidecars(bids_root: &Path) -> Vec<PathBuf> {
-    let mut result = Vec::new();
-
-    let entries = match std::fs::read_dir(bids_root) {
-        Ok(e) => e,
-        Err(_) => return result,
-    };
-
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-            continue;
+/// Parse complete extensions before suffix and exact, nonduplicated entity pairs.
+fn filename_identity<'a>(
+    name: &'a str,
+    extension: &str,
+) -> Option<(&'a str, HashMap<&'a str, &'a str>)> {
+    let stem = name.strip_suffix(extension)?;
+    let mut tokens = stem.rsplit('_');
+    let suffix = tokens.next()?;
+    if suffix.is_empty() || suffix.contains('-') {
+        return None;
+    }
+    let mut entities = HashMap::new();
+    for token in tokens {
+        let (key, value) = token.split_once('-')?;
+        if key.is_empty()
+            || value.is_empty()
+            || value.contains('-')
+            || entities.insert(key, value).is_some()
+        {
+            return None;
         }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !is_subject_dir(&name) {
-            continue;
-        }
+    }
+    Some((suffix, entities))
+}
 
-        let subject_dir = entry.path();
+pub struct ApplicableMetadata {
+    /// Ordered from selected root to image directory.
+    pub json_paths: Vec<PathBuf>,
+    pub context_path: Option<PathBuf>,
+}
 
-        // Cross-sectional: check perf/ directly
-        let perf_dir = subject_dir.join("perf");
-        if perf_dir.is_dir() {
-            collect_asl_jsons(&perf_dir, &mut result);
-        }
+pub(super) struct MetadataCandidate {
+    path: PathBuf,
+    json: bool,
+    entities: HashMap<String, String>,
+}
 
-        // Longitudinal: check ses-*/perf/
-        if let Ok(ses_entries) = std::fs::read_dir(&subject_dir) {
-            for ses_entry in ses_entries.flatten() {
-                if !ses_entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-                    continue;
-                }
-                let ses_name = ses_entry.file_name().to_string_lossy().to_string();
-                if !is_session_dir(&ses_name) {
-                    continue;
-                }
-                let ses_perf = ses_entry.path().join("perf");
-                if ses_perf.is_dir() {
-                    collect_asl_jsons(&ses_perf, &mut result);
-                }
+pub(super) fn metadata_candidates(entries: &[super::inventory::Entry]) -> Vec<MetadataCandidate> {
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let name = &entry.name;
+        let Some(name) = name.to_str() else { continue };
+        for (extension, expected_suffix, json) in
+            [(".json", "asl", true), (".tsv", "aslcontext", false)]
+        {
+            if let Some((suffix, entities)) = filename_identity(name, extension)
+                && suffix == expected_suffix
+            {
+                candidates.push(MetadataCandidate {
+                    path: entry.path.clone(),
+                    json,
+                    entities: entities
+                        .into_iter()
+                        .map(|(key, value)| (key.to_string(), value.to_string()))
+                        .collect(),
+                });
             }
         }
     }
-
-    log::debug!(
-        "find_asl_sidecars: found {} sidecar(s) under {}",
-        result.len(),
-        bids_root.display()
-    );
-
-    result
+    candidates
 }
 
-/// Collect `*_asl.json` files from a directory.
-fn collect_asl_jsons(dir: &Path, result: &mut Vec<PathBuf>) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with("_asl.json") {
-                result.push(entry.path());
+/// Discover associations without reading JSON or TSV contents.
+pub(super) fn discover_metadata(
+    root: &Path,
+    image: &Path,
+    inventory: &mut super::inventory::Inventory,
+) -> AnyResult<ApplicableMetadata> {
+    let directory = image
+        .parent()
+        .context("ASL image has no parent directory")?;
+    anyhow::ensure!(
+        directory.starts_with(root),
+        "ASL image {} is outside selected root {}",
+        image.display(),
+        root.display()
+    );
+    let name = image
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid ASL image filename")?;
+    let (suffix, entities) = filename_identity(name, ".nii.gz")
+        .or_else(|| filename_identity(name, ".nii"))
+        .with_context(|| format!("Invalid ASL image identity {}", image.display()))?;
+    anyhow::ensure!(suffix == "asl", "Not an ASL image: {}", image.display());
+    let mut result = ApplicableMetadata {
+        json_paths: Vec::new(),
+        context_path: None,
+    };
+    for ancestor in directory.ancestors() {
+        let mut json = Vec::new();
+        let mut context = Vec::new();
+        let directory = inventory.directory(ancestor);
+        if let Some(error) = &directory.error {
+            return Err(std::io::Error::new(error.kind(), error.to_string())).with_context(|| {
+                format!(
+                    "Cannot inspect {} for image {}",
+                    ancestor.display(),
+                    image.display()
+                )
+            });
+        }
+        for candidate in &directory.candidates {
+            if candidate
+                .entities
+                .iter()
+                .all(|(key, value)| entities.get(key.as_str()).copied() == Some(value.as_str()))
+            {
+                if candidate.json {
+                    json.push(candidate.path.clone());
+                } else {
+                    context.push(candidate.path.clone());
+                }
             }
         }
+        for candidates in [&json, &context] {
+            anyhow::ensure!(
+                candidates.len() <= 1,
+                "Ambiguous metadata for image {}: {}",
+                image.display(),
+                candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        result.json_paths.extend(json);
+        if result.context_path.is_none() {
+            result.context_path = context.pop();
+        }
+        if ancestor == root {
+            break;
+        }
+    }
+    result.json_paths.reverse();
+    Ok(result)
+}
+
+/// Merge whole top-level values, retaining all keys independently of projection.
+pub(super) fn load_effective_json(
+    sources: &ApplicableMetadata,
+    cache: &mut ParseCache,
+) -> AnyResult<Value> {
+    anyhow::ensure!(
+        !sources.json_paths.is_empty(),
+        "Missing applicable ASL JSON metadata"
+    );
+    let mut effective = serde_json::Map::new();
+    for path in &sources.json_paths {
+        let parsed = cache.json(path)?;
+        let object = parsed
+            .as_object()
+            .with_context(|| format!("ASL JSON must be an object: {}", path.display()))?;
+        effective.extend(object.clone());
+    }
+    Ok(Value::Object(effective))
+}
+
+/// Read image-owned evidence without fingerprint normalization or group projection.
+/// Callers retain their project lease and supply the canonical selected BIDS root.
+pub(crate) fn read_image_metadata(root: &Path, image: &Path) -> AnyResult<(Value, Vec<PathBuf>)> {
+    anyhow::ensure!(
+        image.canonicalize()?.starts_with(root),
+        "ASL image escapes BIDS root"
+    );
+    let sources = discover_metadata(root, image, &mut super::inventory::Inventory::default())?;
+    for path in &sources.json_paths {
+        anyhow::ensure!(
+            path.canonicalize()?.starts_with(root),
+            "ASL metadata escapes BIDS root"
+        );
+    }
+    let value = load_effective_json(&sources, &mut ParseCache::default())?;
+    Ok((value, sources.json_paths))
+}
+
+/// Source outcomes are reused, never merged acquisitions or validation results.
+#[derive(Default)]
+pub(super) struct ParseCache {
+    json: HashMap<PathBuf, Result<Value, String>>,
+    context: HashMap<PathBuf, Result<String, String>>,
+    #[cfg(test)]
+    pub json_reads: HashMap<PathBuf, usize>,
+    #[cfg(test)]
+    pub context_reads: HashMap<PathBuf, usize>,
+}
+
+impl ParseCache {
+    pub fn json(&mut self, path: &Path) -> AnyResult<&Value> {
+        self.json
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                #[cfg(test)]
+                {
+                    *self.json_reads.entry(path.to_path_buf()).or_default() += 1;
+                }
+                parse_sidecar(path).map_err(|error| format!("{error:#}"))
+            })
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    pub fn context(&mut self, path: &Path) -> AnyResult<&str> {
+        self.context
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                #[cfg(test)]
+                {
+                    *self.context_reads.entry(path.to_path_buf()).or_default() += 1;
+                }
+                parse_asl_context(path).map_err(|error| format!("{error:#}"))
+            })
+            .as_ref()
+            .map(String::as_str)
+            .map_err(|error| anyhow::anyhow!("{error}"))
     }
 }
 
 /// Parse a JSON sidecar file.
-pub fn parse_sidecar(path: &Path) -> Result<Value, String> {
+pub fn parse_sidecar(path: &Path) -> AnyResult<Value> {
     let file = std::fs::File::open(path)
-        .map_err(|e| format!("Failed to open sidecar {}: {}", path.display(), e))?;
-    let parsed: Value = serde_json::from_reader(file).map_err(|e| {
-        log::warn!("Failed to parse sidecar JSON {}: {}", path.display(), e);
-        format!("Failed to parse sidecar JSON {}: {}", path.display(), e)
-    })?;
+        .with_context(|| format!("Failed to open sidecar {}", path.display()))?;
+    let parsed: Value = serde_json::from_reader(file)
+        .inspect_err(|error| {
+            log::warn!("Failed to parse sidecar JSON {}: {}", path.display(), error);
+        })
+        .with_context(|| format!("Failed to parse sidecar JSON {}", path.display()))?;
     Ok(parsed)
-}
-
-/// Find the `*_aslcontext.tsv` file corresponding to a sidecar path.
-///
-/// Replaces `_asl` with `_aslcontext` and `.json` with `.tsv`.
-pub fn find_asl_context_for(sidecar_path: &Path) -> Option<PathBuf> {
-    let file_name = sidecar_path.file_name()?.to_str()?;
-    let parent = sidecar_path.parent()?;
-
-    // Replace _asl.json with _aslcontext.tsv
-    let ctx_name = file_name.replace("_asl.json", "_aslcontext.tsv");
-    let ctx_path = parent.join(&ctx_name);
-
-    if ctx_path.exists() {
-        Some(ctx_path)
-    } else {
-        None
-    }
 }
 
 /// Parse an ASL context TSV file.
 ///
 /// Reads the TSV, skips the header row, and comma-joins the `volume_type` values (2nd column).
-pub fn parse_asl_context(path: &Path) -> Result<String, String> {
+pub fn parse_asl_context(path: &Path) -> AnyResult<String> {
     let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read ASL context {}: {}", path.display(), e))?;
+        .with_context(|| format!("Failed to read ASL context {}", path.display()))?;
 
     let mut volume_types = Vec::new();
     for (i, line) in content.lines().enumerate() {
@@ -159,18 +303,6 @@ pub fn parse_asl_context(path: &Path) -> Result<String, String> {
     }
 
     Ok(volume_types.join(","))
-}
-
-/// Inject `ASLContext` key into sidecar params by finding and parsing the companion TSV.
-pub fn inject_asl_context(
-    sidecar_path: &Path,
-    params: &mut serde_json::Map<String, Value>,
-) -> Result<(), String> {
-    let ctx_path = find_asl_context_for(sidecar_path)
-        .ok_or_else(|| format!("Missing aslcontext.tsv for {}", sidecar_path.display()))?;
-    let context_str = parse_asl_context(&ctx_path)?;
-    params.insert("ASLContext".to_string(), Value::String(context_str));
-    Ok(())
 }
 
 /// Extract fingerprint fields from a sidecar JSON.
@@ -235,522 +367,20 @@ pub fn canonicalize_number(value: f64) -> String {
 
 /// Canonicalize an array for fingerprint hashing (D6).
 ///
-/// Numbers sorted ascending, each rounded to 3 decimals.
-/// Strings sorted ascending.
-/// Mixed-type: serialize as-is.
+/// Preserve order and multiplicity: timing arrays can describe volume/slice order.
+/// Numeric arrays retain the scalar three-decimal canonicalization rule.
+/// Other arrays remain unchanged.
 pub fn canonicalize_array(arr: &[Value]) -> Vec<Value> {
-    if arr.is_empty() {
-        return arr.to_vec();
-    }
-
-    // Check if all elements are numbers
-    let all_numbers = arr.iter().all(|v| v.is_number());
-    if all_numbers {
-        let mut nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
-        nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        nums.into_iter()
+    if arr.iter().all(Value::is_number) {
+        arr.iter()
+            .filter_map(Value::as_f64)
             .map(|n| Value::String(canonicalize_number(n)))
             .collect()
     } else {
-        // Check if all elements are strings
-        let all_strings = arr.iter().all(|v| v.is_string());
-        if all_strings {
-            let mut strs: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
-            strs.sort();
-            strs.into_iter()
-                .map(|s| Value::String(s.to_string()))
-                .collect()
-        } else {
-            // Mixed type — serialize as-is
-            arr.to_vec()
-        }
+        arr.to_vec()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use tempfile::TempDir;
-
-    // ---- parse_sidecar ----
-
-    #[test]
-    fn test_parse_sidecar_valid_json() {
-        let tmp = TempDir::new().unwrap();
-        let json_path = tmp.path().join("test.json");
-        fs::write(
-            &json_path,
-            r#"{"EchoTime": 0.0029, "Manufacturer": "Siemens"}"#,
-        )
-        .unwrap();
-
-        let result = parse_sidecar(&json_path).unwrap();
-        assert_eq!(result["EchoTime"], 0.0029);
-        assert_eq!(result["Manufacturer"], "Siemens");
-    }
-
-    #[test]
-    fn test_parse_sidecar_invalid_json() {
-        let tmp = TempDir::new().unwrap();
-        let json_path = tmp.path().join("bad.json");
-        fs::write(&json_path, "not json").unwrap();
-
-        assert!(parse_sidecar(&json_path).is_err());
-    }
-
-    // ---- find_asl_context_for ----
-
-    #[test]
-    fn test_find_asl_context_for_basic() {
-        let tmp = TempDir::new().unwrap();
-        let perf = tmp.path().join("sub-01").join("perf");
-        fs::create_dir_all(&perf).unwrap();
-
-        let sidecar_path = perf.join("sub-01_asl.json");
-        fs::write(&sidecar_path, b"{}").unwrap();
-        fs::write(perf.join("sub-01_aslcontext.tsv"), b"volume_type\n").unwrap();
-
-        let ctx = find_asl_context_for(&sidecar_path).unwrap();
-        assert_eq!(ctx, perf.join("sub-01_aslcontext.tsv"));
-    }
-
-    #[test]
-    fn test_find_asl_context_for_with_ses() {
-        let tmp = TempDir::new().unwrap();
-        let perf = tmp.path().join("sub-01").join("ses-01").join("perf");
-        fs::create_dir_all(&perf).unwrap();
-
-        let sidecar_path = perf.join("sub-01_ses-01_asl.json");
-        fs::write(&sidecar_path, b"{}").unwrap();
-        fs::write(perf.join("sub-01_ses-01_aslcontext.tsv"), b"volume_type\n").unwrap();
-
-        let ctx = find_asl_context_for(&sidecar_path).unwrap();
-        assert_eq!(ctx, perf.join("sub-01_ses-01_aslcontext.tsv"));
-    }
-
-    // ---- parse_asl_context ----
-
-    #[test]
-    fn test_parse_asl_context_basic() {
-        let tmp = TempDir::new().unwrap();
-        let tsv_path = tmp.path().join("test_aslcontext.tsv");
-        fs::write(
-            &tsv_path,
-            "volume_type\ncontrol\nlabel\nm0scan\ncontrol\nlabel\n",
-        )
-        .unwrap();
-
-        let result = parse_asl_context(&tsv_path).unwrap();
-        assert_eq!(result, "control,label,m0scan,control,label");
-    }
-
-    #[test]
-    fn test_parse_asl_context_empty() {
-        let tmp = TempDir::new().unwrap();
-        let tsv_path = tmp.path().join("empty_aslcontext.tsv");
-        fs::write(&tsv_path, "volume_type\n").unwrap();
-
-        let result = parse_asl_context(&tsv_path).unwrap();
-        assert_eq!(result, "");
-    }
-
-    // ---- inject_asl_context ----
-
-    #[test]
-    fn test_inject_asl_context_success() {
-        let tmp = TempDir::new().unwrap();
-        let perf = tmp.path().join("sub-01").join("perf");
-        fs::create_dir_all(&perf).unwrap();
-
-        let sidecar_path = perf.join("sub-01_asl.json");
-        fs::write(&sidecar_path, r#"{"EchoTime": 0.01}"#).unwrap();
-        fs::write(
-            perf.join("sub-01_aslcontext.tsv"),
-            "volume_type\nm0scan\ncontrol\nlabel\n",
-        )
-        .unwrap();
-
-        let mut params: serde_json::Map<String, Value> =
-            serde_json::from_str(r#"{"EchoTime": 0.01}"#).unwrap();
-        inject_asl_context(&sidecar_path, &mut params).unwrap();
-
-        assert_eq!(params["ASLContext"], "m0scan,control,label");
-    }
-
-    #[test]
-    fn test_inject_asl_context_missing_tsv() {
-        let tmp = TempDir::new().unwrap();
-        let sidecar_path = tmp.path().join("sub-01_asl.json");
-        fs::write(&sidecar_path, r#"{"EchoTime": 0.01}"#).unwrap();
-
-        let mut params: serde_json::Map<String, Value> =
-            serde_json::from_str(r#"{"EchoTime": 0.01}"#).unwrap();
-        let result = inject_asl_context(&sidecar_path, &mut params);
-
-        assert!(result.is_err());
-    }
-
-    // ---- extract_fingerprint ----
-
-    #[test]
-    fn test_extract_fingerprint_normalizes_manufacturer() {
-        let sidecar_a: Value = serde_json::from_str(r#"{"Manufacturer": "SIEMENS"}"#).unwrap();
-        let sidecar_b: Value = serde_json::from_str(r#"{"Manufacturer": "Siemens"}"#).unwrap();
-
-        let fp_a = extract_fingerprint(&sidecar_a);
-        let fp_b = extract_fingerprint(&sidecar_b);
-        assert_eq!(fp_a["Manufacturer"], fp_b["Manufacturer"]);
-        assert_eq!(fp_a["Manufacturer"], Value::String("Siemens".to_string()));
-    }
-
-    #[test]
-    fn test_extract_fingerprint_normalizes_pulse_sequence() {
-        let sidecar_a: Value =
-            serde_json::from_str(r#"{"PulseSequenceType": "3D_SPIRAL"}"#).unwrap();
-        let sidecar_b: Value =
-            serde_json::from_str(r#"{"PulseSequenceType": "spiral_readout"}"#).unwrap();
-
-        let fp_a = extract_fingerprint(&sidecar_a);
-        let fp_b = extract_fingerprint(&sidecar_b);
-        assert_eq!(fp_a["PulseSequenceType"], fp_b["PulseSequenceType"]);
-        assert_eq!(
-            fp_a["PulseSequenceType"],
-            Value::String("spiral".to_string())
-        );
-    }
-
-    #[test]
-    fn test_extract_fingerprint_top_level_only() {
-        // D4: top-level keys only. Nested global.const ignored.
-        let sidecar: Value = serde_json::from_str(
-            r#"{
-            "EchoTime": 0.0029,
-            "MagneticFieldStrength": 3,
-            "Manufacturer": "Siemens",
-            "global": {
-                "const": {
-                    "EchoTime": 10.03,
-                    "MagneticFieldStrength": 7
-                }
-            }
-        }"#,
-        )
-        .unwrap();
-
-        let fp = extract_fingerprint(&sidecar);
-        // EchoTime should be 0.0029 (top-level), not 10.03 (nested)
-        assert_eq!(fp["EchoTime"], Value::String("0.003".to_string()));
-        assert_eq!(
-            fp["MagneticFieldStrength"],
-            Value::String("3.000".to_string())
-        );
-    }
-
-    #[test]
-    fn test_extract_fingerprint_absent_field_is_null() {
-        // D4: keys absent at top-level → null in fingerprint
-        let sidecar: Value = serde_json::from_str(r#"{"EchoTime": 0.0029}"#).unwrap();
-
-        let fp = extract_fingerprint(&sidecar);
-        assert_eq!(fp["MagneticFieldStrength"], Value::Null);
-        assert_eq!(fp["Manufacturer"], Value::Null);
-    }
-
-    #[test]
-    fn test_extract_fingerprint_all_15_fields_present() {
-        let sidecar: Value = serde_json::from_str(
-            r#"{
-            "ArterialSpinLabelingType": "PCASL",
-            "PostLabelingDelay": 1.8,
-            "MRAcquisitionType": "3D",
-            "MagneticFieldStrength": 3,
-            "Manufacturer": "Siemens",
-            "ManufacturersModelName": "Prisma",
-            "M0Type": "Included",
-            "BackgroundSuppression": true,
-            "BolusCutOffDelayTime": 0,
-            "BolusCutOffTechnique": "Q2TIPS",
-            "LabelingDuration": 1.8,
-            "BackgroundSuppressionNumberPulses": 4,
-            "RepetitionTimePreparation": 4.6,
-            "PulseSequenceType": "3D_SPIRAL",
-            "EchoTime": 0.014
-        }"#,
-        )
-        .unwrap();
-
-        let fp = extract_fingerprint(&sidecar);
-        assert_eq!(fp.len(), 15);
-        // All 15 fields should be present
-        for field in FINGERPRINT_FIELDS {
-            assert!(
-                fp.contains_key(*field),
-                "Missing fingerprint field: {}",
-                field
-            );
-        }
-    }
-
-    // ---- Number canonicalization (D5) ----
-
-    #[test]
-    fn test_canonicalize_number_int_vs_float() {
-        // 3 (int) and 3.0 (float) should produce same canonical form
-        assert_eq!(canonicalize_number(3.0), "3.000");
-        assert_eq!(canonicalize_number(3.0), canonicalize_number(3.0));
-    }
-
-    #[test]
-    fn test_canonicalize_number_rounding() {
-        assert_eq!(canonicalize_number(0.0029), "0.003");
-        assert_eq!(canonicalize_number(1.8), "1.800");
-        assert_eq!(canonicalize_number(4.6), "4.600");
-    }
-
-    // ---- Array canonicalization (D6) ----
-
-    #[test]
-    fn test_canonicalize_array_sort_independence() {
-        // [1.0, 1.5, 2.0] and [2.0, 1.5, 1.0] should produce same canonical form
-        let arr1 = vec![Value::from(1.0), Value::from(1.5), Value::from(2.0)];
-        let arr2 = vec![Value::from(2.0), Value::from(1.5), Value::from(1.0)];
-
-        let canon1 = canonicalize_array(&arr1);
-        let canon2 = canonicalize_array(&arr2);
-
-        assert_eq!(canon1, canon2);
-        // Should be ["1.000", "1.500", "2.000"]
-        assert_eq!(canon1[0], Value::String("1.000".to_string()));
-        assert_eq!(canon1[1], Value::String("1.500".to_string()));
-        assert_eq!(canon1[2], Value::String("2.000".to_string()));
-    }
-
-    #[test]
-    fn test_canonicalize_array_strings_sorted() {
-        let arr = vec![
-            Value::String("control".to_string()),
-            Value::String("m0scan".to_string()),
-            Value::String("label".to_string()),
-        ];
-        let canon = canonicalize_array(&arr);
-        assert_eq!(canon[0], Value::String("control".to_string()));
-        assert_eq!(canon[1], Value::String("label".to_string()));
-        assert_eq!(canon[2], Value::String("m0scan".to_string()));
-    }
-
-    #[test]
-    fn test_canonicalize_array_empty() {
-        let arr: Vec<Value> = vec![];
-        let canon = canonicalize_array(&arr);
-        assert!(canon.is_empty());
-    }
-
-    // ---- find_asl_sidecars integration ----
-
-    #[test]
-    fn test_find_asl_sidecars_cross_sectional() {
-        let tmp = TempDir::new().unwrap();
-        let perf = tmp.path().join("sub-01").join("perf");
-        fs::create_dir_all(&perf).unwrap();
-        fs::write(perf.join("sub-01_asl.json"), b"{}").unwrap();
-        fs::write(perf.join("sub-01_asl.nii.gz"), b"fake").unwrap();
-
-        let sidecars = find_asl_sidecars(tmp.path());
-        assert_eq!(sidecars.len(), 1);
-        assert!(sidecars[0].to_string_lossy().contains("sub-01_asl.json"));
-    }
-
-    #[test]
-    fn test_find_asl_sidecars_excludes_derivatives() {
-        let tmp = TempDir::new().unwrap();
-
-        // Valid: sub-01/perf/sub-01_asl.json
-        let perf = tmp.path().join("sub-01").join("perf");
-        fs::create_dir_all(&perf).unwrap();
-        fs::write(perf.join("sub-01_asl.json"), b"{}").unwrap();
-
-        // Invalid: derivatives/ExploreASL/sub-01_asl.json
-        let deriv = tmp.path().join("derivatives").join("ExploreASL");
-        fs::create_dir_all(&deriv).unwrap();
-        fs::write(deriv.join("sub-01_asl.json"), b"{}").unwrap();
-
-        let sidecars = find_asl_sidecars(tmp.path());
-        assert_eq!(sidecars.len(), 1);
-        assert!(!sidecars[0].to_string_lossy().contains("derivatives"));
-    }
-
-    #[test]
-    fn test_find_asl_sidecars_longitudinal() {
-        let tmp = TempDir::new().unwrap();
-        let ses_perf = tmp.path().join("sub-01").join("ses-01").join("perf");
-        fs::create_dir_all(&ses_perf).unwrap();
-        fs::write(ses_perf.join("sub-01_ses-01_asl.json"), b"{}").unwrap();
-
-        let sidecars = find_asl_sidecars(tmp.path());
-        assert_eq!(sidecars.len(), 1);
-    }
-
-    #[test]
-    fn test_sidecar_variety_vendor_normalization() {
-        use crate::bids::vendor::{derive_vendor, normalize_manufacturer_for_fingerprint};
-
-        // Exact matches
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("Siemens"),
-            Some("Siemens".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("Philips"),
-            Some("Philips".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("GE"),
-            Some("GE_product".to_string())
-        );
-
-        // Typos & capitalization variations
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("SIEMENS"),
-            Some("Siemens".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("Siemns"),
-            Some("Siemens".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("siemms"),
-            Some("Siemens".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("Philps"),
-            Some("Philips".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("philip"),
-            Some("Philips".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("ge_healthcare"),
-            Some("GE_product".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("g.e."),
-            Some("GE_product".to_string())
-        );
-        assert_eq!(
-            normalize_manufacturer_for_fingerprint("unknown_brand"),
-            None
-        );
-
-        // derive_vendor verification
-        assert_eq!(derive_vendor(Some("Siemns")), "Siemens");
-        assert_eq!(derive_vendor(Some("Philps")), "Philips");
-        assert_eq!(derive_vendor(Some("ge_healthcare")), "GE_product");
-        assert_eq!(derive_vendor(Some("unknown")), "UnknownVendor");
-    }
-
-    #[test]
-    fn test_sidecar_variety_pulse_sequence_normalization() {
-        use crate::bids::vendor::normalize_pulse_sequence_for_fingerprint;
-
-        // EPI variants
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("epi"),
-            Some("EPI".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("EPI"),
-            Some("EPI".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("ep2d"),
-            Some("EPI".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("epfid"),
-            Some("EPI".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("pepolar"),
-            Some("EPI".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("epii"),
-            Some("EPI".to_string())
-        ); // typo
-
-        // GRASE variants
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("grase"),
-            Some("GRASE".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("tgse"),
-            Some("GRASE".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("3d-grase"),
-            Some("GRASE".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("3d_tgse"),
-            Some("GRASE".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("gras"),
-            Some("GRASE".to_string())
-        ); // typo
-
-        // Spiral variants
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("spiral"),
-            Some("spiral".to_string())
-        );
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("3D_SPRIAL"),
-            Some("spiral".to_string())
-        ); // typo
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("3D_SPIRL"),
-            Some("spiral".to_string())
-        ); // typo
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("fse-spiral"),
-            Some("spiral".to_string())
-        );
-
-        assert_eq!(
-            normalize_pulse_sequence_for_fingerprint("something_else"),
-            None
-        );
-    }
-
-    #[test]
-    fn test_sidecar_variety_labeling_type() {
-        use crate::bids::vendor::derive_labeling_type;
-
-        assert_eq!(derive_labeling_type(Some("PCASL")), "PCASL");
-        assert_eq!(derive_labeling_type(Some("pcasl")), "PCASL");
-        assert_eq!(derive_labeling_type(Some("CASL")), "CASL");
-        assert_eq!(derive_labeling_type(Some("casl")), "CASL");
-        assert_eq!(derive_labeling_type(Some("PASL")), "PASL");
-        assert_eq!(derive_labeling_type(Some("pasl")), "PASL");
-        assert_eq!(derive_labeling_type(Some("FAIR")), "UnknownLabelingType");
-        assert_eq!(derive_labeling_type(None), "UnknownLabelingType");
-    }
-
-    #[test]
-    fn test_sidecar_sequence_derivation_duplication() {
-        use crate::bids::vendor::derive_sequence;
-
-        assert_eq!(derive_sequence(Some("3D"), Some("spiral")), "3D_spiral");
-        assert_eq!(derive_sequence(Some("3D"), Some("3D_SPIRAL")), "3D_SPIRAL");
-        assert_eq!(derive_sequence(Some("3D"), Some("3d_spiral")), "3D_spiral");
-        assert_eq!(derive_sequence(Some("2D"), Some("2D_EPI")), "2D_EPI");
-        assert_eq!(derive_sequence(Some("2D"), Some("2d-epi")), "2D_epi");
-        assert_eq!(derive_sequence(None, Some("EPI")), "EPI");
-        assert_eq!(derive_sequence(Some("3D"), None), "3D");
-        assert_eq!(derive_sequence(None, None), "UnknownSequence");
-    }
-}
+#[path = "tests/sidecar.rs"]
+mod tests;

@@ -8,6 +8,13 @@ Define scanning and interpretation of BIDS ASL sidecar metadata.
 
 ### Requirement: parse_bids_structure scans any path containing sub-\* directories
 
+`parse_bids_structure` SHALL enumerate top-level BIDS subjects and cross-sectional or longitudinal sessions at its supplied root, ignoring unrelated directories and leaving root selection to callers.
+
+#### Scenario: A caller supplies a BIDS subject root
+
+- **WHEN** `parse_bids_structure` scans a project root or DICOM `rawdata` root
+- **THEN** supported layouts, caller paths, and exclusions SHALL follow these rules:
+
 `bids::scan::parse_bids_structure(bids_root: &Path) -> Result<Vec<BidsSubject>>` SHALL enumerate `sub-*/` directories at the top level of `bids_root`. It handles two layouts:
 
 - Cross-sectional: `sub-XX/perf/`, `sub-XX/anat/` directly (no intermediate `ses-*/`)
@@ -52,7 +59,7 @@ Non-`sub-` top-level entries (`derivatives/`, `sourcedata/`, `.easl_staging/`, `
 
 ### Requirement: Run entity parsed from filenames
 
-`BidsFile` struct SHALL include `entities: HashMap<String, String>` capturing BIDS filename entities (e.g., `sub`, `ses`, `run`, `acq`). `BidsSession.asl_files` SHALL be `Vec<AslFile>` where `AslFile` carries the path plus `run_label: Option<String>` and `acquisition_label: Option<String>` parsed from the filename.
+`BidsSession.asl_files` SHALL be `Vec<AslFile>` where `AslFile` carries the path plus `run_label: Option<String>` and `acquisition_label: Option<String>` parsed from the filename.
 
 `SubjectInfo.asl_runs` (existing frontend contract) is populated from parsed `run-` entities. Missing `run-` entity → run label `"1"` (BIDS spec default for single-run).
 
@@ -66,25 +73,41 @@ Non-`sub-` top-level entries (`derivatives/`, `sourcedata/`, `.easl_staging/`, `
 - **WHEN** `parse_bids_structure` scans a subject with `perf/sub-01_run-1_asl.nii.gz` and `perf/sub-01_run-2_asl.nii.gz`
 - **THEN** two `AslFile` entries have `run_label = Some("1")` and `Some("2")`; `SubjectInfo.asl_runs = ["1", "2"]` (sorted ascending)
 
-### Requirement: find_asl_sidecars walks sub-\*/ only
+### Requirement: Image-owned metadata discovery
 
-`bids::sidecar::find_asl_sidecars(bids_root: &Path) -> Vec<PathBuf>` SHALL iterate `std::fs::read_dir(bids_root)` and include only entries whose name starts with `"sub-"` and is a directory. Within each subject directory, the function walks into `perf/` directly (cross-sectional) and `ses-*/perf/` (longitudinal), collecting `*_asl.json` files.
+Metadata discovery SHALL resolve applicable JSON and nearest context independently per image through its selected root, rejecting same-level ambiguity and preserving top-level inheritance precedence.
 
-Top-level directories not matching `sub-` (notably `derivatives/`, `sourcedata/`, `.easl_staging/`) are never traversed.
+#### Scenario: Applicable metadata is discovered for an ASL image
+
+- **WHEN** an image's directory and ancestors are inspected
+- **THEN** association, merging, and traversal SHALL follow these rules:
+
+`discover_metadata` SHALL resolve metadata separately for each ASL image by inspecting its directory and ancestors through the selected root. Applicable `_asl.json` and `_aslcontext.tsv` filenames have matching entity pairs that are a subset of the image's entities. More than one applicable file of either type at one level is an error. JSON files are merged root-to-image, with nearer top-level values replacing earlier values; context uses the nearest applicable file.
+
+Subject discovery does not traverse unrelated top-level directories such as `derivatives/` or `sourcedata/`.
 
 #### Scenario: Derivatives directory excluded
 
-- **WHEN** `find_asl_sidecars` scans a root containing `sub-01/perf/sub-01_asl.json` and `derivatives/ExploreASL/sub-01_asl.json` (from prior processing)
-- **THEN** only `sub-01/perf/sub-01_asl.json` is returned; `derivatives/` is skipped because it lacks the `sub-` prefix
+- **WHEN** discovery resolves `sub-01/perf/sub-01_asl.nii.gz` and an unrelated sidecar exists under `derivatives/`
+- **THEN** the derivatives sidecar is not applicable
 
 #### Scenario: Both cross-sectional and longitudinal supported
 
-- **WHEN** `find_asl_sidecars` scans a root containing `sub-01/perf/sub-01_asl.json` and `sub-02/ses-01/perf/sub-02_ses-01_asl.json`
-- **THEN** both sidecars are returned
+- **WHEN** discovery resolves cross-sectional and longitudinal ASL images
+- **THEN** each image uses applicable metadata from its own ancestor chain
 
 ### Requirement: Sidecar extraction reads top-level keys only
 
-`bids::sidecar::extract_fingerprint(sidecar: &serde_json::Value)` SHALL read fingerprint fields from the top-level key of the `*_asl.json` only. Nested objects — notably dcm2niiX's `global.const` block — are ignored. Keys absent at top-level are treated as null in the fingerprint (two subjects both missing the field → match).
+Fingerprint extraction SHALL use the specified top-level effective metadata fields, treating absent values as null, excluding ASL context, and applying derived M0 type.
+
+#### Scenario: Effective inherited JSON is fingerprinted
+
+- **WHEN** `extract_fingerprint` receives an acquisition's inherited sidecar JSON
+- **THEN** field selection and missing-value behavior SHALL satisfy this contract:
+
+`bids::sidecar::extract_fingerprint(sidecar: &serde_json::Value)` SHALL read top-level keys of the effective inherited JSON. Nested objects — notably dcm2niiX's `global.const` block — are ignored. Keys absent at top-level are treated as null in the fingerprint (two subjects both missing the field → match).
+
+Fingerprint fields SHALL include every sidecar field projected into `BidsAslMetadata`, except `ASLContext` (handled separately below), plus `ManufacturersModelName`. In addition to the original 15 fields, this includes `PCASLType`, `CASLType`, `LabelingPulseAverageGradient`, `LabelingPulseMaximumGradient`, `LabelingPulseAverageB1`, `LabelingPulseDuration`, `LabelingPulseInterval`, `BolusCutOffFlag`, `BackgroundSuppressionPulseTime`, `VascularCrushing`, `FlipAngle`, `SliceTiming`, `M0_GMScaleFactor`, `DatasetType`, `LabelingType`, `DummyScanPositionInASL4D`, and `RepetitionTimePreparationM0`. Derived `M0Type` overrides the raw sidecar value as specified below.
 
 #### Scenario: ds000240 sidecar top-level extraction
 
@@ -106,32 +129,69 @@ Fingerprint numeric fields SHALL be canonicalized as:
 - **WHEN** subject A's sidecar has `"MagneticFieldStrength": 3` (integer) and subject B's sidecar has `"MagneticFieldStrength": 3.0` (float)
 - **THEN** both fingerprint hashes produce `"3.000"` and the subjects group together
 
-### Requirement: Fingerprint array canonicalization sorts before hashing
+### Requirement: Fingerprint array canonicalization preserves acquisition order
 
-Arrays of numbers in fingerprint fields SHALL be sorted ascending before hashing. Numbers within arrays: round to 3 decimals. Arrays of strings: sort ascending. Mixed-type arrays: serialize as-is (rare in ASL sidecars).
+Arrays in fingerprint fields SHALL preserve their original order and multiplicity before hashing. Numbers within numeric arrays SHALL retain the scalar three-decimal canonicalization rule. String and mixed-type arrays SHALL remain in their original order. Sorting timing arrays is forbidden: equal sets of timing values do not establish equal volume- or slice-indexed acquisitions.
 
-#### Scenario: Multi-PLD array order-independence
+#### Scenario: Reordered multi-PLD acquisitions remain distinct
 
-- **WHEN** subject A's sidecar has `"PostLabelingDelay": [1.0, 1.5, 2.0]` and subject B's sidecar has `"PostLabelingDelay": [2.0, 1.5, 1.0]` (same values, different order, from different conversion tools)
-- **THEN** both arrays sort to `[1.000, 1.500, 2.000]` and the subjects group together
+- **WHEN** subject A's sidecar has `"PostLabelingDelay": [1.0, 1.5, 2.0]` and subject B's sidecar has `"PostLabelingDelay": [2.0, 1.5, 1.0]`
+- **THEN** their fingerprint hashes differ; the acquisitions SHALL NOT collapse into one group solely because their timing values form the same set
+
+### Requirement: Group metadata does not assert differing member values
+
+Group metadata SHALL contain only common validated acquisition values; fingerprint normalization SHALL not imply scientific equivalence or hide invalid metadata.
+
+#### Scenario: Acquisitions are validated and projected into group metadata
+
+- **WHEN** acquisitions share a fingerprint but may differ in raw values
+- **THEN** validation, common-value projection, and raw-value preservation SHALL follow these rules:
+
+Group `bids_params` SHALL project only raw sidecar values present and equal across every contributing acquisition. If rounding or descriptive normalization allows differing raw values into one fingerprint group, the differing sidecar fields SHALL be omitted rather than copied from the first acquisition. Derived `M0Type` remains the common derived value; parsed `ASLContext` SHALL likewise be projected only when equal across every contributing acquisition. Fingerprint equality is a grouping rule, not evidence of scientific or numerical equivalence.
+
+Before fingerprinting and common-value projection, each acquisition's projected metadata SHALL pass the existing native typed metadata parsing and domain validation, including context tokens, positive M0 scale, conditional suppression pulse count, and timing ranges. Invalid acquisition metadata SHALL fail the review scan rather than disappear through projection or produce confirmable partial results. Validation SHALL normalize a copy of only the frontend's existing comma-number and comma-array fields (trim strings, ignore empty comma parts, omit empty values, unwrap a single number only for scalar-or-array fields); scanned raw values SHALL remain unchanged. This SHALL NOT introduce a second set of scientific range rules.
+
+#### Scenario: Rounded fingerprint match does not imply a shared exact echo time
+
+- **WHEN** two acquisitions have `EchoTime` values `0.0141` and `0.0142`, with all other fingerprint values equal
+- **THEN** the existing three-decimal fingerprint rule groups them together, but group `bids_params.EchoTime` SHALL be absent rather than asserting either exact value for both acquisitions
+
+#### Scenario: Different projected slice timing separates acquisition groups
+
+- **WHEN** two runs in one subject/session have different canonicalized `SliceTiming`, including present versus absent timing
+- **THEN** their fingerprint hashes differ and the existing conflicting subject/session confirmation rule applies; no run-level mapping is inferred
 
 ### Requirement: ASLContext excluded from fingerprint hash
 
+ASL context SHALL not affect fingerprint membership and SHALL be displayed at group level only when every contributing acquisition has the same parsed context.
+
+#### Scenario: Group acquisitions have matching or differing ASL contexts
+
+- **WHEN** ASL context is considered during grouping and metadata projection
+- **THEN** membership, common-context display, and M0 derivation SHALL follow these rules:
+
 `ASLContext` (parsed from `*_aslcontext.tsv` and injected into group `params`) SHALL NOT be part of `FINGERPRINT_FIELDS`. Two subjects with the same scanner/sequence parameters but different ASLContext layouts (e.g., 5 m0scans vs 100 m0scans) MUST group together.
 
-The first subject's raw ASLContext string is stored in the group's `params.ASLContext` for display (BIDSReviewPanel + manifest §1).
+The parsed raw ASLContext string SHALL be stored in the group's `params.ASLContext` for display (BIDSReviewPanel + manifest §1) only when every contributing acquisition has the same context string. If any contributing contexts differ, the group field SHALL be omitted rather than copying one acquisition's context. This projection SHALL NOT change fingerprint membership, per-acquisition M0Type derivation, or skip behavior.
 
 #### Scenario: Same scanner, different ASLContext lengths group together
 
-- **WHEN** subject A and subject B share all 15 fingerprint keys but A's `aslcontext.tsv` has 50 entries and B's has 100 entries
-- **THEN** both subjects belong to the same fingerprint group; the group's `params.ASLContext` reflects subject A's raw string (first subject)
+- **WHEN** subject A and subject B share all fingerprint keys but A's `aslcontext.tsv` has 50 entries and B's has 100 entries
+- **THEN** both subjects belong to the same fingerprint group; the group's `params.ASLContext` SHALL be absent because the contexts differ
 
 ### Requirement: M0Type derived except sidecar's `"Estimate"` honored
+
+Scanning SHALL derive M0 type from separate scans and context in the specified precedence order, honoring only an explicit sidecar `Estimate` override.
+
+#### Scenario: Acquisition M0 type is derived
+
+- **WHEN** sidecar metadata, M0 images, and ASL context are available for scanning
+- **THEN** derivation SHALL apply this ordered decision table:
 
 `M0Type` SHALL be derived at scan time per these rules, in order:
 
 1. If sidecar's `M0Type === "Estimate"` → return `"Estimate"` (trust sidecar; literature-derived M0 is not derivable from filesystem/ aslcontext)
-2. Else if `perf/` contains `*_m0scan.nii.gz` → `"Separate"`
+2. Else if `perf/` contains `*_m0scan.nii` or `*_m0scan.nii.gz` → `"Separate"`
 3. Else if `aslcontext.tsv` contains `m0scan` volume_type → `"Included"`
 4. Else → `"Absent"`
 
@@ -157,11 +217,20 @@ The sidecar's `M0Type` values other than `"Estimate"` (including `"Integrated"` 
 - **WHEN** a subject's `aslcontext.tsv` contains only `control` and `label` entries, no `*_m0scan.nii.gz` file, sidecar has `M0Type: "Absent"`
 - **THEN** derived `M0Type = "Absent"`
 
-### Requirement: Missing or unparseable sidecars and aslcontext.tsv skip session
+### Requirement: Image metadata checks report skipped sessions
 
-If `*_aslcontext.tsv` is missing or unparseable alongside a sidecar, or if **any** ASL file in a session lacks its companion `*_asl.json` sidecar or contains an unparseable sidecar file, the entire subject/session SHALL be added to `skippedSubjects[]` (and excluded from all fingerprint groups). The scan continues (non-fatal). The schema's `ASLContext` field stays `.optional()` because file-presence enforcement lives at the Rust scan layer.
+Review scanning SHALL report session exclusions for metadata-discovery and readability failures while rejecting readable invalid acquisition metadata, preserving the documented partial-membership limitation.
 
-`bids::sidecar::find_asl_context_for(sidecar_path: &Path) -> Option<PathBuf>` resolves `sub-XX_asl.json` → `sub-XX_aslcontext.tsv` (same directory, replace `_asl` with `_aslcontext`, `.json` with `.tsv`).
+#### Scenario: ASL metadata or context checks encounter failures
+
+- **WHEN** a session's ASL images are checked before grouping
+- **THEN** skipping, extraction, and scan-wide validation failure SHALL follow these rules:
+
+For sessions containing ASL NIfTIs, native scan SHALL resolve applicable JSON and context per image before grouping. Missing, ambiguous, unreadable, non-object, or invalid JSON, missing context, or association discovery errors skip the entire session. The scan continues; the frontend exposes `skipped` as `skippedSubjects`.
+
+A context file that cannot be read as UTF-8 SHALL also cause a skipped entry without aborting the scan. Limitation: a context read failure encountered after earlier sidecars from that session have contributed group memberships does not remove those memberships; later sidecars from that session are omitted. A skipped identifier therefore does not always imply absence from every returned group.
+
+Native context extraction SHALL discard the first line, trim the remaining rows, ignore blanks, and comma-join their trimmed first TSV columns. Extraction does not validate the header or token content. Before grouping, existing native metadata validation SHALL reject an empty context or tokens outside `control`, `label`, `m0scan`, and `deltam`. Readable malformed context SHALL fail the review scan rather than produce a per-session skipped entry or disappear through common-context projection.
 
 #### Scenario: Missing aslcontext.tsv
 
@@ -170,12 +239,34 @@ If `*_aslcontext.tsv` is missing or unparseable alongside a sidecar, or if **any
 
 #### Scenario: Partially missing sidecar file in multi-run session
 
-- **WHEN** `scan_bids_sidecars` processes subject sub-06 whose `perf/` has two runs: `sub-06_run-1_asl.nii.gz` + `sub-06_run-1_asl.json` and `sub-06_run-2_asl.nii.gz` (lacking `sub-06_run-2_asl.json`)
+- **WHEN** `scan_bids_sidecars` processes two ASL NIfTI runs and only run 1 has applicable JSON, with no inherited JSON for run 2
 - **THEN** the subject/session `"sub-06_<session>"` is added to `skippedSubjects[]` and excluded from any metadata groups; the scan continues
+
+#### Scenario: Unrelated sidecar does not supply metadata
+
+- **WHEN** a session has two ASL images and two JSON files, but one image has no applicable JSON and no inherited JSON
+- **THEN** the scan SHALL skip that session regardless of the number of unrelated JSON files
+
+#### Scenario: Readable malformed context is not a native skip
+
+- **WHEN** an otherwise valid single-run session has context bytes `not_a_header\nunexpected\n`
+- **THEN** existing native metadata validation SHALL fail the review scan with a context validation error before returning groups; the malformed value SHALL NOT be converted into an absent group field
+
+#### Scenario: Later unreadable context leaves earlier membership
+
+- **WHEN** one run contributes a group membership before another run's existing context path in the same session fails to read
+- **THEN** the native scan SHALL report the session in `skipped[]`; the earlier membership remains and subsequent sidecars for that session are omitted
 
 ### Requirement: scan_bids_sidecars command returns typed SidecarGroup
 
-`scan_bids_sidecars(root_path: String) -> Result<BidsSidecarScan, String>` SHALL call `parse_bids_structure` + `find_asl_sidecars` + `parse_sidecar` + `find_asl_context_for` + `parse_asl_context` + `inject_asl_context` + `extract_fingerprint` + `compute_group_hash` + `group_by_fingerprint` + `derive_vendor` + `derive_sequence` + `derive_labeling_type` + label auto-suggestion.
+`scan_bids_sidecars` SHALL return typed fingerprint groups and skipped identifiers with derived acquisition labels and deduplicated, sorted subject/session memberships.
+
+#### Scenario: Sidecar scanning returns grouped review data
+
+- **WHEN** `scan_bids_sidecars` completes successfully
+- **THEN** discovery, grouping, and response fields SHALL satisfy this typed contract:
+
+`scan_bids_sidecars(root_path: String) -> Result<BidsSidecarScan, String>` SHALL discover subjects and sidecars, perform the session/context checks above, and group parsed sidecar metadata by fingerprint with derived vendor, sequence, labeling type, and suggested labels.
 
 `SidecarGroup` SHALL have typed fields (not raw `serde_json::Value`):
 
@@ -194,10 +285,10 @@ If `*_aslcontext.tsv` is missing or unparseable alongside a sidecar, or if **any
 - **WHEN** `scan_bids_sidecars` processes `sub-01/perf/sub-01_run-1_asl.json` and `sub-01/perf/sub-01_run-2_asl.json` with identical fingerprint parameters
 - **THEN** both runs group together; `GroupSubject` for `sub-01` has one entry with `session_labels = ["1"]`
 
-#### Scenario: Multi-run same session in different groups warns at review
+#### Scenario: Multi-run same session in different groups cannot be confirmed together
 
 - **WHEN** two ASL runs in the same session have different fingerprint hashes (different acquisition parameters)
-- **THEN** the subject/session appears in two groups; `BIDSReviewPanel` shows both group memberships (v1: user resolves by confirming both groups; subject gets two `SubjectRow` entries with different `groupId`)
+- **THEN** the native scan SHALL return the subject/session in both groups and `BIDSReviewPanel` SHALL show both memberships; confirming both groups SHALL be rejected because one subject/session cannot map to different group IDs, even with unique labels
 
 `skipped` entries use the session convention (`sub-XX_<session>`).
 
@@ -212,6 +303,13 @@ If `*_aslcontext.tsv` is missing or unparseable alongside a sidecar, or if **any
 - **THEN** `groups.len() == 2`; Philips group has 10 subjects; Siemens group has 15 subjects
 
 ### Requirement: Label auto-suggestion algorithm
+
+Suggested group labels SHALL combine available canonical acquisition components and resolve collisions deterministically without unknown-value placeholders.
+
+#### Scenario: Acquisition groups receive suggested labels
+
+- **WHEN** Rust computes labels for one or more fingerprint groups
+- **THEN** component formatting, omissions, ordering, and suffixes SHALL follow this algorithm:
 
 Rust `vendor.rs` SHALL compute auto-suggested labels using the pattern:
 
@@ -236,8 +334,8 @@ Collision resolution: when multiple groups produce the same label, suffix `_(2)`
 
 #### Scenario: Missing field omits label segment
 
-- **WHEN** a group's sidecar lacks `MagneticFieldStrength` and `M0Type`, with `Manufacturer=Philips`, `ArterialSpinLabelingType=PCASL`, `MRAcquisitionType=2D`
-- **THEN** group label is `"Philips_PCASL_2D"` (no `FieldStrengthT_` or `_{M0Type}` segments)
+- **WHEN** a group's sidecar lacks `MagneticFieldStrength`, with `Manufacturer=Philips`, `ArterialSpinLabelingType=PCASL`, `MRAcquisitionType=2D`, and derived `M0Type=Absent`
+- **THEN** group label is `"Philips_PCASL_2D_Absent"` (no field-strength segment)
 
 #### Scenario: Collision suffix assignment
 
@@ -261,19 +359,26 @@ Collision resolution: when multiple groups produce the same label, suffix `_(2)`
 
 ### Requirement: Sequence derivation cleans duplicate prefixes
 
+Sequence derivation SHALL join available acquisition and pulse-sequence segments without duplicate prefixes, while fingerprint normalization retains its specified fuzzy matching and fallback behavior.
+
+#### Scenario: Sequence segments are derived and normalized
+
+- **WHEN** acquisition type or pulse-sequence metadata is present or missing
+- **THEN** joining, prefix removal, and fuzzy fingerprint normalization SHALL follow these rules:
+
 `derive_sequence(acq_type: Option<&str>, pulse_seq: Option<&str>)` returns sequence name by joining present segments, defaulting to `"UnknownSequence"` if both are missing.
 
-- When both `acq_type` and `pulse_seq` are present, it SHALL strip any duplicate `acq_type` prefix from the start of `pulse_seq` (supporting both `_` and `-` separators) before joining (e.g. `3D` + `3D_SPIRAL` or `3D` + `3d-spiral` maps to `"3D_spiral"` rather than `"3D_3D_SPIRAL"`).
+- When both `acq_type` and `pulse_seq` are present, it SHALL strip any duplicate `acq_type` prefix from the start of `pulse_seq` (supporting `_`, `-`, or no separator) before joining, preserving the remaining pulse string's case.
 - Pulse sequence type fingerprint normalization SHALL also use a Jaro-Winkler fuzzy fallback (threshold `0.8`) against target sequence keywords (`"epi"`, `"ep2d"`, `"epfid"`, `"pepolar"`, `"grase"`, `"tgse"`, `"spiral"`) to correctly identify misspelled sequences like `"3D_SPRIAL"`.
 
 #### Scenario: Duplicate acquisition prefix is removed
 
 - **WHEN** `derive_sequence` receives `acq_type` `"3D"` and `pulse_seq` `"3D_SPIRAL"`
-- **THEN** it returns `"3D_spiral"` without a duplicate prefix
+- **THEN** it returns `"3D_SPIRAL"` without a duplicate prefix; group construction normalizes the pulse sequence before calling this function
 
 ### Requirement: Labeling type derivation supports three main strategies
 
-`derive_labeling_type(asl_type: Option<&str>)` and TS `deriveInjectedFields` SHALL derive the labeling type as:
+`derive_labeling_type(asl_type: Option<&str>)` SHALL derive the labeling type as:
 
 - `"PCASL"` → `"PCASL"`
 - `"CASL"` → `"CASL"`
@@ -294,3 +399,17 @@ Collision resolution: when multiple groups produce the same label, suffix `_(2)`
 
 - **WHEN** `derive_vendor("Canon Medical Systems")` is called
 - **THEN** returns `"UnknownVendor"`
+
+### Requirement: BIDS review scans use fresh filesystem data without blocking the desktop
+
+Each initial review, retry, or explicit rescan SHALL inspect the filesystem afresh while the desktop remains responsive. Review results or filesystem observations from a prior invocation MUST NOT substitute for the new scan.
+
+#### Scenario: A dataset changes between review scans
+
+- **WHEN** inherited metadata or directory contents change after a completed scan and the user scans again
+- **THEN** the new review SHALL reflect the settled changes under the existing inheritance and validation rules
+
+#### Scenario: Metadata review is in progress on a large dataset
+
+- **WHEN** a large BIDS dataset is being scanned for metadata review
+- **THEN** the desktop SHALL continue to process UI events until the existing scan response is ready

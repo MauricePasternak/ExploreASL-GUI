@@ -1,35 +1,48 @@
-import { Badge, Box, Button, Group, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
+import { Box, Button, Group, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
+import { segmentedControlTestIds } from "../common/segmentedControlTestIds";
 import {
   IconAlertCircle,
   IconBan,
-  IconBook,
   IconCheck,
   IconExclamationMark,
   IconLoader,
   IconMinus,
-  IconSelector,
-  IconSquareCheck,
-  IconSquareX,
 } from "@tabler/icons-react";
 import { DataTable, type DataTableColumn } from "mantine-datatable";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { LogContent, LogFileInfo } from "../../lib/logViewer";
-import { fetchLogContent, fetchModuleLogs } from "../../lib/logViewer";
-import type { SubjectInfo } from "../../schemas/processingSchemas";
+import type { LogFileInfo } from "../../lib/logViewer";
+import { isActiveRunPhase } from "../../lib/runActivity";
+import type {
+  ProcessingPhase,
+  SubjectInfo,
+  SubjectModuleStatus,
+} from "../../schemas/processingSchemas";
 import { useProcessingStore } from "../../stores/processingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import LogViewerModal from "./LogViewerModal";
 
-import { fetchSubjectReports } from "../../lib/reportViewer";
 import ReportViewerModal from "./ReportViewerModal";
+import { useSubjectViewers, type SubjectViewerInventory } from "./useSubjectViewers";
 import type { ModuleDisplayStatus } from "./SubjectSelection.helpers";
-import { resolveLogBadge, resolveModuleDisplayFromIndex } from "./SubjectSelection.helpers";
+import {
+  resolveLogBadge,
+  resolveModuleDisplay,
+  subjectLogErrorMap,
+} from "./SubjectSelection.helpers";
 import { indexSubjectStatuses } from "./subjectStatusIndex";
 
 type FilterValue = "all" | "pending" | "incomplete" | "complete";
 
-interface SubjectRow extends SubjectInfo {
+const STATUS_LABELS: Record<ModuleDisplayStatus, string> = {
+  complete: "Complete",
+  incomplete: "Incomplete",
+  pending: "Pending",
+  outdated: "Outdated",
+  skipped: "No data",
+};
+
+type SubjectRow = SubjectInfo & {
   /** selected in checkbox */
   _selected: boolean;
   /** per-module status */
@@ -40,7 +53,7 @@ interface SubjectRow extends SubjectInfo {
   /** log file info for columns */
   _structuralLogInfo?: LogFileInfo[];
   _aslLogInfo?: LogFileInfo[];
-}
+};
 
 // ---------------------------------------------------------------------------
 // Status icon
@@ -51,7 +64,7 @@ export function StatusIcon({
   processingPhase,
 }: {
   status: ModuleDisplayStatus;
-  processingPhase: string;
+  processingPhase: ProcessingPhase;
 }) {
   switch (status) {
     case "complete":
@@ -61,7 +74,7 @@ export function StatusIcon({
         </Tooltip>
       );
     case "incomplete":
-      if (processingPhase === "running" || processingPhase === "preparing") {
+      if (isActiveRunPhase(processingPhase)) {
         return (
           <Tooltip label="In progress">
             <IconLoader
@@ -120,12 +133,14 @@ export function StatusIcon({
 // ---------------------------------------------------------------------------
 
 function buildColumns(
-  processingPhase: string,
+  processingPhase: ProcessingPhase,
   structuralLogInfo: Map<string, LogFileInfo[]>,
   aslLogInfo: Map<string, LogFileInfo[]>,
   existingReports: Set<string>,
   onViewLog: (subjectSession: string, module: "structural" | "asl") => void,
   onViewReport: (subjectSession: string, module: "structural" | "asl") => void,
+  historyState: "ready" | "checking" | "unavailable",
+  inventory: SubjectViewerInventory,
 ): DataTableColumn<SubjectRow>[] {
   return [
     {
@@ -148,178 +163,116 @@ function buildColumns(
         </Text>
       ),
     },
-    {
-      accessor: "_structuralStatus",
-      title: (
-        <>
-          Structural
-          <br />
-          Status
-        </>
-      ),
-      textAlign: "center",
-      render: (row) => (
-        <StatusIcon status={row._structuralStatus} processingPhase={processingPhase} />
-      ),
-    },
-    {
-      accessor: "_structuralLogInfo",
-      title: (
-        <>
-          Structural
-          <br />
-          Logs/Errors
-        </>
-      ),
-      textAlign: "center",
-      render: (row) => {
-        if (row._structuralStatus === "skipped") return null;
-        const files = structuralLogInfo.get(row.subjectSession);
-        const badge = resolveLogBadge(row._structuralStatus, files);
-        if (badge === "no-logs") {
-          return (
-            <Text size="xs" c="dimmed" data-testid="no-structural-logs">
-              No Logs
-            </Text>
-          );
-        }
-        const isError = badge === "errors";
-        return (
-          <Badge
-            size="sm"
-            color={isError ? "red" : "teal"}
-            variant="outline"
-            leftSection={<IconBook size={12} />}
-            style={{ cursor: "pointer" }}
-            onClick={() => onViewLog(row.subjectSession, "structural")}
-            data-testid={isError ? "view-structural-errors" : "view-structural-logs"}
+    ...(
+      [
+        {
+          module: "structural",
+          label: "Structural",
+          statusKey: "_structuralStatus",
+          logs: structuralLogInfo,
+        },
+        { module: "asl", label: "ASL", statusKey: "_aslStatus", logs: aslLogInfo },
+      ] as const
+    ).flatMap<DataTableColumn<SubjectRow>>(({ module, label, statusKey, logs }) => [
+      {
+        accessor: statusKey,
+        title: <>Status</>,
+        textAlign: "center",
+        render: (row) => (
+          <Group
+            gap={4}
+            wrap="nowrap"
+            className={`processing-status processing-status--${row[statusKey]}`}
+            data-testid={`${module}-display-status`}
           >
-            {isError ? "View Errors" : "View Logs"}
-          </Badge>
-        );
-      },
-    },
-    {
-      accessor: "_structuralReport",
-      title: (
-        <>
-          Structural
-          <br />
-          Report
-        </>
-      ),
-      textAlign: "center",
-      render: (row) => {
-        if (row._structuralStatus === "skipped") return null;
-        const hasReport = existingReports.has(`${row.subjectSession}:structural`);
-        if (!hasReport) {
-          return (
-            <Text size="xs" c="dimmed" data-testid="no-structural-report">
-              No Report
+            {historyState === "ready" && (
+              <StatusIcon status={row[statusKey]} processingPhase={processingPhase} />
+            )}
+            <Text size="xs" data-testid={`${module}-status-label`}>
+              {historyState === "ready"
+                ? STATUS_LABELS[row[statusKey]]
+                : historyState === "checking"
+                  ? "Checking…"
+                  : "Unavailable"}
             </Text>
-          );
-        }
-        const isOutdated = row._structuralStatus === "outdated";
-        return (
-          <Badge
-            size="sm"
-            color={isOutdated ? "orange" : "blue"}
-            variant="outline"
-            style={{ cursor: "pointer" }}
-            onClick={() => onViewReport(row.subjectSession, "structural")}
-            data-testid="view-structural-report"
-          >
-            {isOutdated ? "View Outdated Report" : "View Report"}
-          </Badge>
-        );
+          </Group>
+        ),
       },
-    },
-    {
-      accessor: "_aslStatus",
-      title: (
-        <>
-          ASL
-          <br />
-          Status
-        </>
-      ),
-      textAlign: "center",
-      render: (row) => <StatusIcon status={row._aslStatus} processingPhase={processingPhase} />,
-    },
-    {
-      accessor: "_aslLogInfo",
-      title: (
-        <>
-          ASL
-          <br />
-          Logs/Errors
-        </>
-      ),
-      textAlign: "center",
-      render: (row) => {
-        if (row._aslStatus === "skipped") return null;
-        const files = aslLogInfo.get(row.subjectSession);
-        const badge = resolveLogBadge(row._aslStatus, files);
-        if (badge === "no-logs") {
+      {
+        accessor: `_${module}LogInfo`,
+        title: <>Logs / errors</>,
+        textAlign: "center",
+        render: (row) => {
+          if (row[statusKey] === "skipped") return null;
+          if (inventory.logFiles === null) {
+            return (
+              <Text size="xs" c="dimmed" data-testid={`${module}-logs-checking`}>
+                {inventory.logError ? "Logs unavailable" : "Checking logs…"}
+              </Text>
+            );
+          }
+          const badge = resolveLogBadge(row[statusKey], logs.get(row.subjectSession));
+          if (badge === "no-logs") {
+            return (
+              <Text size="xs" c="dimmed" data-testid={`no-${module}-logs`}>
+                No Logs
+              </Text>
+            );
+          }
+          const isError = badge === "errors";
           return (
-            <Text size="xs" c="dimmed" data-testid="no-asl-logs">
-              No Logs
-            </Text>
+            <Button
+              size="compact-xs"
+              color={isError ? "red" : "teal"}
+              variant="subtle"
+              onClick={() => onViewLog(row.subjectSession, module)}
+              aria-label={`View ${label} ${isError ? "errors" : "logs"} for ${row.subjectSession}`}
+              data-testid={`view-${module}-${isError ? "errors" : "logs"}`}
+            >
+              {isError ? "View Errors" : "View Logs"}
+            </Button>
           );
-        }
-        const isError = badge === "errors";
-        return (
-          <Badge
-            size="sm"
-            color={isError ? "red" : "teal"}
-            variant="outline"
-            leftSection={<IconBook size={12} />}
-            style={{ cursor: "pointer" }}
-            onClick={() => onViewLog(row.subjectSession, "asl")}
-            data-testid={isError ? "view-asl-errors" : "view-asl-logs"}
-          >
-            {isError ? "View Errors" : "View Logs"}
-          </Badge>
-        );
+        },
       },
-    },
-    {
-      accessor: "_aslReport",
-      title: (
-        <>
-          ASL
-          <br />
-          Report
-        </>
-      ),
-      textAlign: "center",
-      render: (row) => {
-        if (row._aslStatus === "skipped") return null;
-        const hasReport =
-          existingReports.has(`${row.subjectSession}:asl`) ||
-          existingReports.has(`${row.subjectSession}:m0`);
-        if (!hasReport) {
+      {
+        accessor: `_${module}Report`,
+        title: <>Report</>,
+        textAlign: "center",
+        render: (row) => {
+          if (row[statusKey] === "skipped") return null;
+          if (inventory.reports === null) {
+            return (
+              <Text size="xs" c="dimmed" data-testid={`${module}-reports-checking`}>
+                {inventory.reportError ? "Reports unavailable" : "Checking reports…"}
+              </Text>
+            );
+          }
+          const hasReport =
+            existingReports.has(`${row.subjectSession}:${module}`) ||
+            (module === "asl" && existingReports.has(`${row.subjectSession}:m0`));
+          if (!hasReport) {
+            return (
+              <Text size="xs" c="dimmed" data-testid={`no-${module}-report`}>
+                No Report
+              </Text>
+            );
+          }
+          const isOutdated = row[statusKey] === "outdated";
           return (
-            <Text size="xs" c="dimmed" data-testid="no-asl-report">
-              No Report
-            </Text>
+            <Button
+              size="compact-xs"
+              color={isOutdated ? "orange" : "blue"}
+              variant="subtle"
+              onClick={() => onViewReport(row.subjectSession, module)}
+              aria-label={`View ${isOutdated ? "outdated " : ""}${label} report for ${row.subjectSession}`}
+              data-testid={`view-${module}-report`}
+            >
+              {isOutdated ? "View Outdated Report" : "View Report"}
+            </Button>
           );
-        }
-        const isOutdated = row._aslStatus === "outdated";
-        return (
-          <Badge
-            size="sm"
-            color={isOutdated ? "orange" : "blue"}
-            variant="outline"
-            style={{ cursor: "pointer" }}
-            onClick={() => onViewReport(row.subjectSession, "asl")}
-            data-testid="view-asl-report"
-          >
-            {isOutdated ? "View Outdated Report" : "View Report"}
-          </Badge>
-        );
+        },
       },
-    },
+    ]),
   ];
 }
 
@@ -347,121 +300,34 @@ const FILTER_OPTIONS = [
 // Component
 // ---------------------------------------------------------------------------
 
-export default function SubjectSelection() {
-  const availableSubjects = useProcessingStore((s) => s.availableSubjects);
-  const subjectStatuses = useProcessingStore((s) => s.subjectStatuses);
-  const config = useProcessingStore((s) => s.config);
+export default function SubjectSelection({
+  availableSubjects,
+  subjectStatuses,
+  selectionDisabled,
+  inventory,
+  historyState,
+}: {
+  availableSubjects: SubjectInfo[];
+  subjectStatuses: SubjectModuleStatus[];
+  selectionDisabled: boolean;
+  inventory: SubjectViewerInventory;
+  historyState: "ready" | "checking" | "unavailable";
+}) {
+  const config = useProjectStore((s) => s.project?.uiState.processing?.config);
   const setConfig = useProcessingStore((s) => s.setConfig);
   const processingPhase = useProcessingStore((s) => s.processingPhase);
   const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
 
-  const [logFiles, setLogFiles] = useState<Map<string, LogFileInfo[]>>(new Map());
-  const [modalOpened, setModalOpened] = useState(false);
-  const [modalModule, setModalModule] = useState<"structural" | "asl">("structural");
-  const [modalSubjectSession, setModalSubjectSession] = useState("");
-  const [modalContent, setModalContent] = useState<LogContent | null>(null);
-  const [modalLoading, setModalLoading] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
-
-  const [existingReports, setExistingReports] = useState<Set<string>>(new Set());
-  const [reportModalOpened, setReportModalOpened] = useState(false);
-  const [reportModalModule, setReportModalModule] = useState<"structural" | "asl">("structural");
-  const [reportModalSubjectSession, setReportModalSubjectSession] = useState("");
-  const [reportModalRuns, setReportModalRuns] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (!projectRoot) return;
-    fetchModuleLogs(projectRoot)
-      .then((files) => {
-        const map = new Map<string, LogFileInfo[]>();
-        for (const f of files) {
-          const key = `${f.subjectSession}:${f.module}`;
-          const existing = map.get(key) ?? [];
-          existing.push(f);
-          map.set(key, existing);
-        }
-        setLogFiles(map);
-      })
-      .catch((err) => {
-        console.warn("[SubjectSelection] Failed to fetch module logs:", err);
-        setLogFiles(new Map());
-      });
-  }, [projectRoot]);
-
-  useEffect(() => {
-    if (!projectRoot) return;
-    fetchSubjectReports(projectRoot)
-      .then((reports) => {
-        const set = new Set<string>();
-        for (const r of reports) {
-          set.add(`${r.subjectSession}:${r.module}`);
-        }
-        setExistingReports(set);
-      })
-      .catch((err) => {
-        console.error("Failed to fetch reports list:", err);
-        setExistingReports(new Set());
-      });
-  }, [projectRoot]);
-
-  const structuralLogInfo = useMemo(() => {
-    const map = new Map<string, LogFileInfo[]>();
-    for (const [key, files] of logFiles) {
-      if (key.endsWith(":structural")) {
-        const ss = key.replace(/:structural$/, "");
-        map.set(ss, files);
-      }
-    }
-    return map;
-  }, [logFiles]);
-
-  const aslLogInfo = useMemo(() => {
-    const map = new Map<string, LogFileInfo[]>();
-    for (const [key, files] of logFiles) {
-      if (key.endsWith(":asl")) {
-        const ss = key.replace(/:asl$/, "");
-        map.set(ss, files);
-      }
-    }
-    return map;
-  }, [logFiles]);
-
-  const handleViewLog = useCallback(
-    async (subjectSession: string, module: "structural" | "asl") => {
-      console.log(
-        `[SubjectSelection] Viewing logs for subjectSession: ${subjectSession}, module: ${module}`,
-      );
-      if (!projectRoot) return;
-      setModalModule(module);
-      setModalSubjectSession(subjectSession);
-      setModalOpened(true);
-      setModalLoading(true);
-      setModalError(null);
-      try {
-        const content = await fetchLogContent(projectRoot, subjectSession, module);
-        setModalContent(content);
-      } catch {
-        setModalError("Failed to load log content");
-        setModalContent(null);
-      } finally {
-        setModalLoading(false);
-      }
-    },
-    [projectRoot],
-  );
-
-  const handleCloseModal = useCallback(() => {
-    setModalOpened(false);
-    setModalContent(null);
-    setModalLoading(false);
-    setModalError(null);
-  }, []);
-
-  const handleCloseReportModal = useCallback(() => {
-    setReportModalOpened(false);
-    setReportModalSubjectSession("");
-    setReportModalRuns([]);
-  }, []);
+  const {
+    structuralLogInfo,
+    aslLogInfo,
+    existingReports,
+    handleViewLog,
+    openReport,
+    logModal,
+    reportModal,
+  } = useSubjectViewers(projectRoot, undefined, inventory);
+  const { module: modalModule, subjectSession: modalSubjectSession } = logModal;
 
   const [filter, setFilter] = useState<FilterValue>("all");
   const [page, setPage] = useState(1);
@@ -489,8 +355,8 @@ export default function SubjectSelection() {
 
   const rows: SubjectRow[] = useMemo(() => {
     return sortedSubjects.map((info) => {
-      const structural = resolveModuleDisplayFromIndex(info, "structural", statusIndex);
-      const asl = resolveModuleDisplayFromIndex(info, "asl", statusIndex);
+      const structural = resolveModuleDisplay(info, "structural", statusIndex);
+      const asl = resolveModuleDisplay(info, "asl", statusIndex);
       return {
         ...info,
         _selected: selectedSet.has(info.subjectSession),
@@ -510,32 +376,43 @@ export default function SubjectSelection() {
   }, [rows]);
 
   const filteredRows = useMemo(() => {
-    if (filter === "all") return rows;
+    if (historyState !== "ready" || filter === "all") return rows;
     return rows.filter((r) => r._overallStatus === filter);
-  }, [rows, filter]);
+  }, [rows, filter, historyState]);
 
   const paginatedRows = useMemo(() => {
     const from = (page - 1) * recordsPerPage;
     return filteredRows.slice(from, from + recordsPerPage);
   }, [filteredRows, page, recordsPerPage]);
 
-  const selectedRecords = useMemo(() => paginatedRows.filter((r) => r._selected), [paginatedRows]);
+  const selectedRecords = useMemo(() => rows.filter((r) => r._selected), [rows]);
+  const subjectCount = new Set(availableSubjects.map((subject) => subject.subject)).size;
 
   const updateSubjects = useCallback(
-    (next: string[]) => {
-      if (!config) return;
-      setConfig({ ...config, subjects: next });
+    (next: string[] | ((subjects: string[]) => string[])) => {
+      if (!config || selectionDisabled) return;
+      void setConfig((current) => ({
+        ...current!,
+        subjects: typeof next === "function" ? next(current!.subjects) : next,
+      })).catch(() => undefined);
     },
-    [config, setConfig],
+    [config, setConfig, selectionDisabled],
   );
 
   const handleSelectedRecordsChange = useCallback(
     (selected: SubjectRow[]) => {
       const selectedSessions = new Set(selected.map((r) => r.subjectSession));
-      const next = rowsRef.current
-        .filter((r) => selectedSessions.has(r.subjectSession))
-        .map((r) => r.subjectSession);
-      updateSubjects(next);
+      const changed = rowsRef.current.filter(
+        (row) => row._selected !== selectedSessions.has(row.subjectSession),
+      );
+      updateSubjects((subjects) => {
+        const next = new Set(subjects);
+        for (const row of changed) {
+          if (selectedSessions.has(row.subjectSession)) next.add(row.subjectSession);
+          else next.delete(row.subjectSession);
+        }
+        return [...next];
+      });
     },
     [updateSubjects],
   );
@@ -549,17 +426,13 @@ export default function SubjectSelection() {
     updateSubjects([]);
   }, [updateSubjects]);
 
-  const handleViewReport = useCallback((subjectSession: string, module: "structural" | "asl") => {
-    console.log(
-      `[SubjectSelection] Viewing reports for subjectSession: ${subjectSession}, module: ${module}`,
-    );
-    const row = rowsRef.current.find((r) => r.subjectSession === subjectSession);
-    const runs = row?.aslRuns || [];
-    setReportModalSubjectSession(subjectSession);
-    setReportModalModule(module);
-    setReportModalRuns(runs);
-    setReportModalOpened(true);
-  }, []);
+  const handleViewReport = useCallback(
+    (subjectSession: string, module: "structural" | "asl") => {
+      const row = rowsRef.current.find((r) => r.subjectSession === subjectSession);
+      openReport(subjectSession, module, row?.aslRuns || []);
+    },
+    [openReport],
+  );
 
   const columns = useMemo(
     () =>
@@ -570,6 +443,8 @@ export default function SubjectSelection() {
         existingReports,
         handleViewLog,
         handleViewReport,
+        historyState,
+        inventory,
       ),
     [
       processingPhase,
@@ -578,6 +453,8 @@ export default function SubjectSelection() {
       existingReports,
       handleViewLog,
       handleViewReport,
+      historyState,
+      inventory,
     ],
   );
 
@@ -586,18 +463,8 @@ export default function SubjectSelection() {
       modalModule === "structural"
         ? structuralLogInfo.get(modalSubjectSession)
         : aslLogInfo.get(modalSubjectSession);
-    const row = rowsRef.current.find((r) => r.subjectSession === modalSubjectSession);
-    const moduleIncomplete =
-      modalModule === "structural"
-        ? row?._structuralStatus === "incomplete"
-        : row?._aslStatus === "incomplete";
-    if (!files) return {};
-    const map: Record<string, boolean> = {};
-    for (const f of files) {
-      map[f.filename] = f.hasError || !!moduleIncomplete;
-    }
-    return map;
-  }, [modalModule, modalSubjectSession, structuralLogInfo, aslLogInfo]);
+    return subjectLogErrorMap(files ?? [], statusIndex);
+  }, [modalModule, modalSubjectSession, structuralLogInfo, aslLogInfo, statusIndex]);
 
   const statusCounts = useMemo(() => {
     const counts = { all: rows.length, pending: 0, incomplete: 0, complete: 0 };
@@ -608,27 +475,33 @@ export default function SubjectSelection() {
   }, [rows]);
 
   return (
-    <Stack gap="sm" data-testid="subject-selection">
+    <Stack gap="sm" className="processing-roster" data-testid="subject-selection">
       <Group justify="space-between" align="center">
-        <Text fw={600} size="sm">
-          Select Subject/Session Entries
-        </Text>
+        <Stack gap={4} data-testid="subject-selection-heading">
+          <Text fw={600} size="sm" data-testid="subject-selection-title">
+            Subject / session selection
+          </Text>
+          <Text size="xs" c="dimmed" aria-live="polite" data-testid="subject-selection-count">
+            {selectedRecords.length} of {rows.length} sessions selected · {subjectCount} subject
+            {subjectCount === 1 ? "" : "s"} available
+          </Text>
+        </Stack>
         <Group gap="xs">
           <Button
             size="xs"
-            variant="light"
-            leftSection={<IconSquareCheck size={14} />}
+            variant="subtle"
             onClick={handleSelectAll}
+            disabled={selectionDisabled}
             data-testid="select-all-btn"
           >
             Select all
           </Button>
           <Button
             size="xs"
-            variant="light"
-            color="red"
-            leftSection={<IconSquareX size={14} />}
+            variant="subtle"
+            color="gray"
             onClick={handleDeselectAll}
+            disabled={selectionDisabled}
             data-testid="deselect-all-btn"
           >
             Deselect all
@@ -636,35 +509,66 @@ export default function SubjectSelection() {
         </Group>
       </Group>
 
-      <Group gap="xs" align="center">
-        <IconSelector size={16} color="var(--mantine-color-dimmed)" />
-        <SegmentedControl
-          size="xs"
-          value={filter}
-          onChange={(val) => setFilter(val as FilterValue)}
-          data={FILTER_OPTIONS.map((opt) => ({
-            ...opt,
-            label: (
-              <Stack gap={2} align="center" style={{ minWidth: 70, padding: "2px 0" }}>
-                <Text size="xs" style={{ whiteSpace: "nowrap" }}>
-                  {opt.label}
-                </Text>
-                <Badge size="xs" variant="light">
-                  {statusCounts[opt.value]}
-                </Badge>
-              </Stack>
-            ),
-          }))}
-          data-testid="subject-filter"
-        />
-      </Group>
+      {historyState === "ready" && (
+        <Group
+          gap="xs"
+          align="center"
+          wrap="nowrap"
+          className="processing-filter-scroll"
+          data-testid="subject-filter-scroll"
+        >
+          <SegmentedControl
+            size="xs"
+            fullWidth
+            value={filter}
+            onChange={(val) => setFilter(val as FilterValue)}
+            data={FILTER_OPTIONS.map((opt) => ({
+              ...opt,
+              label: (
+                <Stack gap={2} align="center" style={{ minWidth: 70, padding: "2px 0" }}>
+                  <Text size="xs" style={{ whiteSpace: "nowrap" }}>
+                    {opt.label}
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    · {statusCounts[opt.value]}
+                  </Text>
+                </Stack>
+              ),
+            }))}
+            {...segmentedControlTestIds("subject-filter")}
+          />
+        </Group>
+      )}
 
       <Box style={{ flexShrink: 0, isolation: "isolate" }} data-testid="subject-table-container">
         <DataTable
           records={paginatedRows}
-          columns={columns}
+          groups={[
+            { id: "subject-session", title: "Subject / Session", columns: columns.slice(0, 2) },
+            {
+              id: "structural",
+              title: "Structural",
+              textAlign: "center",
+              className: "processing-table-structural",
+              columns: columns.slice(2, 5),
+            },
+            {
+              id: "asl",
+              title: "ASL",
+              textAlign: "center",
+              className: "processing-table-asl",
+              columns: columns.slice(5),
+            },
+          ]}
           selectedRecords={selectedRecords}
+          isRecordSelectable={() => !selectionDisabled}
           onSelectedRecordsChange={handleSelectedRecordsChange}
+          allRecordsSelectionCheckboxProps={{
+            attributes: { input: { "data-testid": "subject-table-select-all" } },
+          }}
+          getRecordSelectionCheckboxProps={(row) => ({
+            attributes: { input: { "data-testid": `subject-table-select-${row.subjectSession}` } },
+          })}
           idAccessor="subjectSession"
           striped
           highlightOnHover
@@ -677,27 +581,19 @@ export default function SubjectSelection() {
           recordsPerPageOptions={[10, 25, 50]}
           onRecordsPerPageChange={setRecordsPerPage}
           paginationSize="sm"
+          getPaginationControlProps={(control) => ({
+            "data-testid": `subject-table-page-${control}`,
+            "aria-label": `${control[0].toUpperCase()}${control.slice(1)} page`,
+          })}
+          getPaginationItemProps={(page) => ({ "data-testid": `subject-table-page-${page}` })}
           data-testid="subject-table"
         />
       </Box>
-      <LogViewerModal
-        opened={modalOpened}
-        onClose={handleCloseModal}
-        logContent={modalContent}
-        module={modalModule}
-        subjectSession={modalSubjectSession}
-        loading={modalLoading}
-        error={modalError}
-        runErrorMap={modalRunErrorMap}
-      />
-      <ReportViewerModal
-        opened={reportModalOpened}
-        onClose={handleCloseReportModal}
-        projectRoot={projectRoot}
-        subjectSession={reportModalSubjectSession}
-        module={reportModalModule}
-        runs={reportModalRuns}
-      />
+      <Text size="xs" c="dimmed" data-testid="subject-selection-filter-note">
+        Filters don't change your selection. Select all includes all {rows.length} sessions.
+      </Text>
+      <LogViewerModal {...logModal} runErrorMap={modalRunErrorMap} />
+      <ReportViewerModal {...reportModal} />
     </Stack>
   );
 }

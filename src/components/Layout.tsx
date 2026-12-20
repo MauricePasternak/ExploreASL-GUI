@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Alert,
   AppShell,
   Badge,
   Button,
@@ -29,18 +30,21 @@ import {
   IconSettings,
   IconUpload,
 } from "@tabler/icons-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { invoke } from "@tauri-apps/api/core";
 
 import { canAccessPhase, type ProjectPhase } from "../schemas/project";
 import { useProcessingStore } from "../stores/processingStore";
 import { useImportStore } from "../stores/importStore";
 import { useProjectStore } from "../stores/projectStore";
+import { useVisualizationStore } from "../stores/visualizationStore";
 import { logAction } from "../lib/debug";
+import { isActiveRunPhase, isImportActive } from "../lib/runActivity";
+import { showErrorNotification } from "../lib/errorNotifications";
 import { ProjectStorageError, projectStorageErrorMessage } from "../lib/projectPersistence";
 import ProcessingStatusBar from "./processing/ProcessingStatusBar";
+import ProjectName from "./ProjectName";
 
 const PHASE_NAV = [
   { phase: "import", label: "Import", icon: IconUpload },
@@ -51,49 +55,89 @@ const PHASE_NAV = [
 ] as const;
 
 export interface LayoutOutletContext {
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: "profiles") => void;
 }
 
-interface LayoutProps {
-  onOpenSettings: () => void;
+function hasActiveWork() {
+  return (
+    isActiveRunPhase(useProcessingStore.getState().processingPhase) ||
+    isImportActive(useImportStore.getState())
+  );
 }
 
-export default function Layout({ onOpenSettings }: LayoutProps) {
+function showCloseError(projectId: string, title: string, error: unknown) {
+  showErrorNotification({
+    id: `project-close:${projectId}`,
+    title,
+    message: "The project could not be safely saved or closed.",
+    details:
+      error instanceof ProjectStorageError
+        ? projectStorageErrorMessage(error)
+        : "Keep the project open. Finish active work, correct any invalid fields, and try Save before leaving again.",
+    error,
+  });
+}
+
+export default function Layout({ onOpenSettings }: LayoutOutletContext) {
   const [opened, { toggle, close: closeMobileNav }] = useDisclosure(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [leaveTarget, setLeaveTarget] = useState<"home" | "exit">("home");
   const project = useProjectStore((state) => state.project);
   const isDirty = useProjectStore((state) => state.isDirty);
+  const saving = useProjectStore((state) => state.saving);
+  const saveError = useProjectStore((state) => state.saveError);
   const setPhase = useProjectStore((state) => state.setPhase);
   const toggleNavbar = useProjectStore((state) => state.toggleNavbar);
   const saveProject = useProjectStore((state) => state.saveProject);
   const closeProject = useProjectStore((state) => state.closeProject);
   const navigate = useNavigate();
   const location = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const projectNameInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const main = mainRef.current;
+    const page = pageRef.current;
+    if (!main || !page) return;
+    // WebKit can retain an out-of-range offset after content shrinks or the viewport grows.
+    const resizeObserver = new ResizeObserver(() => {
+      const maxScrollTop = Math.max(0, main.scrollHeight - main.clientHeight);
+      if (main.scrollTop > maxScrollTop) main.scrollTop = maxScrollTop;
+    });
+    const observeContent = () => {
+      resizeObserver.disconnect();
+      resizeObserver.observe(main);
+      resizeObserver.observe(page);
+      // The full-height wrapper can overflow without resizing; watch its route roots too.
+      for (const child of page.children) resizeObserver.observe(child);
+    };
+    observeContent();
+    const contentObserver = new MutationObserver(observeContent);
+    contentObserver.observe(page, { childList: true });
+    return () => {
+      contentObserver.disconnect();
+      resizeObserver.disconnect();
+    };
+  }, [location.pathname]);
 
   const saveNow = useCallback(async () => {
-    if (!project || !isDirty) return;
+    if (!project) return;
+    projectNameInput.current?.blur();
     try {
       await saveProject();
+      const current = useProjectStore.getState();
+      if (current.isDirty || current.project?.activationGeneration !== project.activationGeneration)
+        return;
       notifications.show({
         color: "teal",
         title: "Project Saved",
         message: "All changes successfully saved to file.",
       });
-    } catch (err) {
-      notifications.show({
-        color: "red",
-        title: "Failed to save project",
-        message:
-          err instanceof ProjectStorageError
-            ? projectStorageErrorMessage(err)
-            : err instanceof Error
-              ? err.message
-              : "ExploreASL GUI could not save your project.",
-        autoClose: 10000,
-      });
+    } catch {
+      // Shared client retains and reports the save failure.
     }
-  }, [isDirty, project, saveProject]);
+  }, [project, saveProject]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -110,35 +154,53 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
     };
   }, [project, saveNow]);
 
-  const processingPhase = useProcessingStore((state) => state.processingPhase);
-  const importPhase = useImportStore((state) => state.importPhase);
-  const importRunning = useImportStore((state) => state.importRunning);
-  const isProcessRunning =
-    processingPhase === "running" || importPhase === "running" || importRunning;
-  const isProcessingActive = processingPhase === "running" || processingPhase === "preparing";
+  const isProcessingActive = useProcessingStore((state) => isActiveRunPhase(state.processingPhase));
+  const importActive = useImportStore(isImportActive);
+  const dicomSourceAvailability = useImportStore((state) => state.sourceAvailability);
+  const externalSourceAvailability = useVisualizationStore(
+    (state) => state.externalSourceAvailability,
+  );
+  const isProcessRunning = isProcessingActive || importActive;
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let disposed = false;
+    let closing = false;
 
     async function setupCloseListener() {
       try {
         const appWindow = getCurrentWindow();
-        unlisten = await appWindow.onCloseRequested(async (event) => {
-          const { project: currentProject, isDirty: currentIsDirty } = useProjectStore.getState();
-          const currentProcessingPhase = useProcessingStore.getState().processingPhase;
-          const currentImportPhase = useImportStore.getState().importPhase;
-          const currentImportRunning = useImportStore.getState().importRunning;
-          const activeProcess =
-            currentProcessingPhase === "running" ||
-            currentImportPhase === "running" ||
-            currentImportRunning;
-
-          if (currentProject && (currentIsDirty || activeProcess)) {
-            event.preventDefault();
+        const stop = await appWindow.listen<number>("app-close-requested", async ({ payload }) => {
+          if (disposed || closing) return;
+          const handled = () =>
+            appWindow.emitTo("main", "app-close-handled", payload).catch((error) => {
+              console.error("Could not acknowledge close request:", error);
+            });
+          const { project: currentProject } = useProjectStore.getState();
+          if (hasActiveWork()) {
             setLeaveTarget("exit");
             setLeaveModalOpen(true);
+            await handled();
+            return;
+          }
+          closing = true;
+          try {
+            projectNameInput.current?.blur();
+            if (currentProject) await useProjectStore.getState().closeProject();
+            await appWindow.destroy();
+          } catch (error) {
+            showCloseError(
+              currentProject?.projectMeta.id ?? "none",
+              "Could not close project",
+              error,
+            );
+            await handled();
+          } finally {
+            closing = false;
           }
         });
+        if (disposed) stop();
+        else unlisten = stop;
       } catch (err) {
         console.error("Failed to setup close listener:", err);
       }
@@ -147,117 +209,88 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
     void setupCloseListener();
 
     return () => {
+      disposed = true;
       if (unlisten) {
         unlisten();
       }
     };
   }, []);
 
-  const subjectCount = useProcessingStore((s) => {
+  const processingSubjectCount = useProcessingStore((s) => {
     const subjects = new Set(s.availableSubjects.map((info) => info.subject));
     return subjects.size;
   });
+  const isBids = project?.projectMeta.dataSource === "bids";
+  const subjectCount = isBids
+    ? new Set(project.mappingState.subjectRows?.map((row) => row.subject)).size
+    : processingSubjectCount;
   const navbarCollapsed = project?.uiState.navbarCollapsed ?? true;
 
   async function handlePhaseNavigation(phase: ProjectPhase) {
     if (
       !project ||
       !canAccessPhase(project, phase) ||
+      (importActive && phase !== "import") ||
       (isProcessingActive && (phase === "visualization" || phase === "manifest"))
     ) {
       return;
     }
 
     logAction("layout_navigate_phase", { phase });
-    setPhase(phase);
+    projectNameInput.current?.blur();
+    await useProjectStore.getState().flushEdits();
+    const current = useProjectStore.getState().project;
+    if (
+      current?.activationGeneration !== project.activationGeneration ||
+      current.projectMeta.id !== project.projectMeta.id
+    )
+      return;
+    await setPhase(phase);
     await saveProject();
     navigate(`/project/${project.projectMeta.id}/${phase}`);
   }
 
-  async function leaveProject({ saveChanges }: { saveChanges: boolean }) {
-    logAction("layout_leave_project", { saveChanges });
-
-    const currentProcessingPhase = useProcessingStore.getState().processingPhase;
-    const currentImportPhase = useImportStore.getState().importPhase;
-    const currentImportRunning = useImportStore.getState().importRunning;
-    const activeProcess =
-      currentProcessingPhase === "running" ||
-      currentImportPhase === "running" ||
-      currentImportRunning;
-
-    if (activeProcess) {
-      try {
-        if (currentProcessingPhase === "running") {
-          await useProcessingStore.getState().killProcessing();
-        }
-        if (currentImportPhase === "running" || currentImportRunning) {
-          await invoke("stop_active_import");
-        }
-      } catch (err) {
-        console.error("Failed to abort running processes:", err);
-      }
-    }
-
-    if (saveChanges) {
-      try {
-        await saveProject();
-      } catch (error) {
-        notifications.show({
-          color: "red",
-          title: "Failed to save project",
-          message:
-            error instanceof ProjectStorageError
-              ? projectStorageErrorMessage(error)
-              : error instanceof Error
-                ? error.message
-                : "ExploreASL GUI could not save your project before leaving.",
-          autoClose: 10000,
-        });
-        return;
-      }
-    }
-
-    setLeaveModalOpen(false);
-
-    if (leaveTarget === "exit") {
-      try {
+  async function leaveProject() {
+    logAction("layout_leave_project");
+    try {
+      projectNameInput.current?.blur();
+      await closeProject();
+      setLeaveModalOpen(false);
+      if (leaveTarget === "exit") {
         const appWindow = getCurrentWindow();
         await appWindow.destroy();
-      } catch (error) {
-        console.error("Failed to destroy window on exit:", error);
+      } else {
+        closeMobileNav();
+        navigate("/");
       }
-    } else {
-      closeMobileNav();
-      navigate("/");
-      closeProject();
+    } catch (error) {
+      showCloseError(project?.projectMeta.id ?? "none", "Could not leave project", error);
     }
   }
 
-  function handleReturnHome() {
-    const { project: currentProject, isDirty: currentIsDirty } = useProjectStore.getState();
-    const currentProcessingPhase = useProcessingStore.getState().processingPhase;
-    const currentImportPhase = useImportStore.getState().importPhase;
-    const currentImportRunning = useImportStore.getState().importRunning;
-    const activeProcess =
-      currentProcessingPhase === "running" ||
-      currentImportPhase === "running" ||
-      currentImportRunning;
+  async function handleReturnHome() {
+    const { project: currentProject } = useProjectStore.getState();
 
     if (!currentProject) {
       navigate("/");
       return;
     }
 
-    if (currentIsDirty || activeProcess) {
+    if (hasActiveWork()) {
       setLeaveTarget("home");
       setLeaveModalOpen(true);
       return;
     }
 
     logAction("layout_return_home");
-    closeMobileNav();
-    navigate("/");
-    closeProject();
+    try {
+      projectNameInput.current?.blur();
+      await closeProject();
+      closeMobileNav();
+      navigate("/");
+    } catch (error) {
+      showCloseError(currentProject.projectMeta.id, "Could not leave project", error);
+    }
   }
 
   return (
@@ -271,9 +304,15 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
       }}
       padding="md"
     >
-      <AppShell.Header>
-        <Group h="100%" px="md" justify="space-between">
-          <Group gap="sm">
+      <AppShell.Header data-testid="layout-header">
+        <Group
+          h="100%"
+          px="md"
+          justify="space-between"
+          wrap="nowrap"
+          data-testid="layout-header-content"
+        >
+          <Group gap="sm" wrap="nowrap" miw={0} data-testid="layout-header-identity">
             {project ? (
               <Burger
                 opened={opened}
@@ -283,11 +322,26 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
                 data-testid="layout-mobile-nav-toggle"
               />
             ) : null}
-            <Image src={appLogo} alt="ExploreASL GUI" h={32} w={32} style={{ flexShrink: 0 }} />
-            {project ? <Text c="dimmed">{project.projectMeta.name}</Text> : null}
+            <Image
+              src={appLogo}
+              alt="ExploreASL GUI"
+              h={32}
+              w={32}
+              style={{ flexShrink: 0 }}
+              data-testid="layout-logo"
+            />
+            {project ? (
+              <ProjectName
+                key={`${project.projectMeta.id}:${project.activationGeneration}`}
+                name={project.projectMeta.name}
+                projectId={project.projectMeta.id}
+                generation={project.activationGeneration}
+                inputRef={projectNameInput}
+              />
+            ) : null}
           </Group>
 
-          <Group gap="sm">
+          <Group gap="sm" wrap="nowrap" data-testid="layout-header-actions">
             {project ? (
               <Badge variant="light" color="blue" data-testid="layout-phase-badge">
                 {project.projectMeta.currentPhase}
@@ -304,12 +358,20 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
                 withArrow
               >
                 <ActionIcon
-                  aria-label={isDirty ? "Save project changes" : "Project changes in sync"}
+                  aria-label={
+                    saving
+                      ? "Saving project"
+                      : saveError
+                        ? "Project save failed; retry"
+                        : isDirty
+                          ? "Save project changes"
+                          : "Project changes in sync"
+                  }
                   variant="subtle"
                   color={isDirty ? "yellow" : "gray"}
                   onClick={() => void saveNow()}
                   data-testid="layout-save-status-btn"
-                  disabled={!isDirty}
+                  disabled={saving}
                 >
                   {isDirty ? <IconRefreshAlert size={18} /> : <IconRefresh size={18} />}
                 </ActionIcon>
@@ -331,7 +393,7 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
                 aria-label="Open settings"
                 variant="subtle"
                 color="blue"
-                onClick={onOpenSettings}
+                onClick={() => onOpenSettings()}
                 data-testid="layout-open-settings-btn"
               >
                 <IconSettings size={18} />
@@ -366,6 +428,7 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
                 const active = project.projectMeta.currentPhase === phase;
                 const disabled =
                   !canAccessPhase(project, phase) ||
+                  (importActive && phase !== "import") ||
                   (isProcessingActive && (phase === "visualization" || phase === "manifest"));
 
                 const iconElement = (
@@ -376,7 +439,7 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
                     disabled={disabled}
                     label={navbarCollapsed ? undefined : label}
                     leftSection={<Icon size={18} />}
-                    onClick={() => void handlePhaseNavigation(phase)}
+                    onClick={() => void handlePhaseNavigation(phase).catch(() => undefined)}
                     data-testid={`layout-nav-${phase}`}
                   />
                 );
@@ -418,14 +481,31 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
         <AppShell.Footer data-testid="layout-footer">
           <Group h="100%" px="md" justify="space-between" data-testid="layout-footer-content">
             <ProcessingStatusBar />
-            <Text size="sm">Project: {project.projectMeta.name}</Text>
-            <Text size="sm">Subjects: {subjectCount}</Text>
+            <Text size="sm" data-testid="layout-footer-project-name">
+              Project: {project.projectMeta.name}
+            </Text>
+            <Text size="sm" data-testid="layout-footer-subject-count">
+              {isBids ? "Mapped subjects" : "Available subjects"}: {subjectCount}
+            </Text>
           </Group>
         </AppShell.Footer>
       ) : null}
 
-      <AppShell.Main>
+      <AppShell.Main
+        ref={mainRef}
+        mt="var(--app-shell-header-offset, 0px)"
+        pt="md"
+        pb="md"
+        style={{
+          height:
+            "calc(100dvh - var(--app-shell-header-offset, 0px) - var(--app-shell-footer-offset, 0px))",
+          minHeight: 0,
+          overflowY: "auto",
+        }}
+        data-testid="layout-main"
+      >
         <Modal
+          attributes={{ close: { "data-testid": "leave-project-modal-close" } }}
           opened={leaveModalOpen}
           onClose={() => setLeaveModalOpen(false)}
           title={
@@ -461,37 +541,29 @@ export default function Layout({ onOpenSettings }: LayoutProps) {
               {isProcessRunning ? (
                 <Button
                   color="red"
-                  onClick={() => void leaveProject({ saveChanges: project ? isDirty : false })}
+                  onClick={() => void leaveProject()}
                   data-testid="layout-leave-modal-abort-btn"
                 >
                   {leaveTarget === "exit" ? "Abort and exit" : "Abort and leave"}
                 </Button>
-              ) : (
-                <>
-                  <Button
-                    variant="light"
-                    color="red"
-                    onClick={() => void leaveProject({ saveChanges: false })}
-                    data-testid="layout-leave-modal-leave-without-saving-btn"
-                  >
-                    {leaveTarget === "exit" ? "Exit without saving" : "Leave without saving"}
-                  </Button>
-                  <Button
-                    onClick={() => void leaveProject({ saveChanges: true })}
-                    data-testid="layout-leave-modal-save-and-leave-btn"
-                  >
-                    {leaveTarget === "exit" ? "Save and exit" : "Save and leave"}
-                  </Button>
-                </>
-              )}
+              ) : null}
             </Group>
           </Stack>
         </Modal>
         <div
           key={location.pathname}
+          ref={pageRef}
           className="page-fade-container"
           data-testid="page-fade-container"
         >
+          {project &&
+            (["missing", "unreadable", "ambiguous"].includes(dicomSourceAvailability.status) ||
+              ["missing", "unreadable", "changed"].includes(externalSourceAvailability.status)) && (
+              <Alert color="yellow" mb="md" data-testid="layout-missing-source-summary">
+                One or more external sources are unavailable. Use Relink in Import or Visualization;
+                unaffected phases remain available.
+              </Alert>
+            )}
           <Outlet context={{ onOpenSettings } satisfies LayoutOutletContext} />
         </div>
       </AppShell.Main>

@@ -1,28 +1,20 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { ActionIcon, Badge, Box, Button, Group, Modal, Tabs, Text, Tooltip } from "@mantine/core";
 import { IconPlus, IconX } from "@tabler/icons-react";
 
 import { MAX_REVIEWERS } from "../../schemas/manifestSchemas";
 import { useProjectStore } from "../../stores/projectStore";
+import { reviewerCompletion, type ReviewUnit } from "../../stores/manifestStore";
 
 export interface ReviewerTabsProps {
-  /** Subject-sessions eligible for review; excludes No Info rows. */
-  eligibleSubjectSessions: Iterable<string>;
-  /** Reports whether every reviewer completed every eligible subject-session. */
-  onMultiReviewerReady?: (ready: boolean) => void;
-  children: (reviewerId?: string, addControl?: ReactNode) => ReactNode;
-}
-
-type ReviewerVerdictSlices = Record<string, Record<string, unknown>>;
-
-function verdictSlices(value: unknown): ReviewerVerdictSlices {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-  return value as ReviewerVerdictSlices;
+  eligibleUnits: Pick<ReviewUnit, "subjectSession" | "run">[];
+  inventoryCount: number;
+  children: (reviewerId?: string) => ReactNode;
 }
 
 export default function ReviewerTabs({
-  eligibleSubjectSessions,
-  onMultiReviewerReady,
+  eligibleUnits,
+  inventoryCount,
   children,
 }: ReviewerTabsProps) {
   const manifest = useProjectStore((state) => state.project?.uiState.manifest);
@@ -33,43 +25,31 @@ export default function ReviewerTabs({
 
   const reviewers = manifest?.reviewers ?? [];
   const multiReviewer = reviewers.length > 1;
-  const activeReviewerId = reviewers.some((reviewer) => reviewer.id === manifest?.activeReviewerId)
-    ? manifest?.activeReviewerId
-    : (reviewers[0]?.id ?? null);
-  const slices = verdictSlices(manifest?.verdicts);
-  const eligibleSessions = useMemo(
-    () => Array.from(new Set(eligibleSubjectSessions)),
-    [eligibleSubjectSessions],
-  );
+  const activeReviewerId = manifest?.activeReviewerId;
+  const slices = useMemo(() => manifest?.verdicts ?? {}, [manifest?.verdicts]);
   const pendingReviewer = reviewers.find((reviewer) => reviewer.id === pendingRemovalId);
 
   const completion = useCallback(
     (reviewerId: string) => {
-      const reviewerVerdicts = slices[reviewerId] ?? {};
-      return eligibleSessions.reduce(
-        (resolved, subjectSession) => resolved + Number(subjectSession in reviewerVerdicts),
-        0,
-      );
+      return reviewerCompletion(manifest, reviewerId, eligibleUnits);
     },
-    [eligibleSessions, slices],
+    [eligibleUnits, manifest],
   );
-  const multiReviewerReady =
-    multiReviewer &&
-    reviewers.every((reviewer) => completion(reviewer.id) === eligibleSessions.length);
-
-  useEffect(() => {
-    if (multiReviewer) onMultiReviewerReady?.(multiReviewerReady);
-  }, [multiReviewer, multiReviewerReady, onMultiReviewerReady]);
-
   const requestRemoval = useCallback(
     (reviewerId: string) => {
-      if (Object.keys(slices[reviewerId] ?? {}).length === 0) {
+      if (
+        Object.keys(slices[reviewerId] ?? {}).length === 0 &&
+        !Object.values(manifest?.runVerdicts?.[reviewerId] ?? {}).some(
+          (runs) => Object.keys(runs).length,
+        ) &&
+        !manifest?.pairReviews?.[reviewerId]?.length
+      ) {
         removeReviewer(reviewerId);
         return;
       }
       setPendingRemovalId(reviewerId);
     },
-    [removeReviewer, slices],
+    [removeReviewer, slices, manifest?.runVerdicts, manifest?.pairReviews],
   );
 
   const confirmRemoval = useCallback(() => {
@@ -93,19 +73,46 @@ export default function ReviewerTabs({
       </Box>
     </Tooltip>
   );
+  const heading = (
+    <Group justify="space-between" align="start" mb="md" data-testid="qc-worklist-heading">
+      <Box>
+        <Text fw={600} size="lg">
+          QC work list
+        </Text>
+        <Text size="xs" c="dimmed" data-testid="qc-cohort-summary">
+          {inventoryCount.toLocaleString()} visit/run units ·{" "}
+          {eligibleUnits.length.toLocaleString()} eligible ·{" "}
+          {(inventoryCount - eligibleUnits.length).toLocaleString()} No Info
+        </Text>
+      </Box>
+      {addControl}
+    </Group>
+  );
 
   if (!multiReviewer) {
-    return <Box data-testid="reviewer-tabs-controls">{children(undefined, addControl)}</Box>;
+    return (
+      <Box className="manifest-worklist" data-testid="reviewer-tabs-controls">
+        {heading}
+        {activeReviewerId && (
+          <Text size="sm" fw={600} mb="sm" data-testid="single-reviewer-completion">
+            {reviewers[0]?.label} · {completion(activeReviewerId)}/{eligibleUnits.length} complete
+          </Text>
+        )}
+        {children(activeReviewerId)}
+      </Box>
+    );
   }
 
   return (
     <>
       <Tabs
+        className="manifest-worklist"
         value={activeReviewerId}
         onChange={(reviewerId) => reviewerId && setActiveReviewerId(reviewerId)}
         keepMounted={false}
         data-testid="reviewer-tabs"
       >
+        {heading}
         <Group justify="space-between" align="center" mb="sm" wrap="wrap">
           <Tabs.List>
             {reviewers.map((reviewer) => (
@@ -123,7 +130,7 @@ export default function ReviewerTabs({
                       variant="light"
                       data-testid={`reviewer-completion-${reviewer.id}`}
                     >
-                      {completion(reviewer.id)}/{eligibleSessions.length}
+                      {completion(reviewer.id)}/{eligibleUnits.length}
                     </Badge>
                   </Group>
                 </Tabs.Tab>
@@ -144,7 +151,7 @@ export default function ReviewerTabs({
 
         {reviewers.map((reviewer) => (
           <Tabs.Panel key={reviewer.id} value={reviewer.id} pt="sm">
-            {children(reviewer.id, addControl)}
+            {children(reviewer.id)}
           </Tabs.Panel>
         ))}
       </Tabs>
@@ -154,11 +161,12 @@ export default function ReviewerTabs({
         onClose={() => setPendingRemovalId(null)}
         title="Remove reviewer?"
         data-testid="remove-reviewer-confirmation"
+        attributes={{ close: { "data-testid": "remove-reviewer-confirmation-close" } }}
         centered
       >
         <Text size="sm">
-          Removing {pendingReviewer?.label ?? "this reviewer"} will permanently delete their
-          verdicts.
+          Removing {pendingReviewer?.label ?? "this reviewer"} will permanently delete their visit
+          ratings, run ratings and visit-pair judgments.
         </Text>
         <Group justify="flex-end" mt="md">
           <Button

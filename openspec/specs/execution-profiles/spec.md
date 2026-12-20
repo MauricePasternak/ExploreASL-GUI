@@ -2,13 +2,20 @@
 
 ## Purpose
 
-Unified execution profile abstraction replacing scattered MATLAB path configuration. Supports `matlab` profile type in Phase 1 with future variants (`compiled`, `docker`, `apptainer`). Profiles are globally-stored, validated at four lifecycle points, and referenced by projects via ID.
+Define globally stored MATLAB and Apptainer execution profiles, validation at four lifecycle points, and project references by profile ID.
 
 ## Requirements
 
 ### Requirement: Execution Profile schema
 
-The system SHALL define an `ExecutionProfileSchema` as a Zod discriminated union on the `type` field. All profile variants SHALL share a base shape containing: `id: z.string().uuid()`, `label: z.string().min(1)`, and `exploreAslVersion: z.string().optional()`. Phase 1 SHALL include only the `matlab` variant:
+Execution profiles SHALL use a validated discriminated union of MATLAB and Apptainer variants with shared identity, label, and optional detected-version fields, rejecting unsupported types.
+
+#### Scenario: An execution profile is parsed
+
+- **WHEN** profile data enters the frontend schema
+- **THEN** shared fields and variant shapes SHALL satisfy these definitions:
+
+The system SHALL define an `ExecutionProfileSchema` as a Zod discriminated union on the `type` field. All profile variants SHALL share a base shape containing: `id: z.string().uuid()`, `label: z.string().min(1)`, and `exploreAslVersion: z.string().optional()`. The supported variants SHALL be `matlab` and `apptainer`. The MATLAB variant SHALL be:
 
 ```
 MatlabProfileSchema = ExecutionProfileBaseSchema.extend({
@@ -21,10 +28,10 @@ MatlabProfileSchema = ExecutionProfileBaseSchema.extend({
 The discriminated union SHALL be defined as:
 
 ```
-ExecutionProfileSchema = z.discriminatedUnion("type", [MatlabProfileSchema])
+ExecutionProfileSchema = z.discriminatedUnion("type", [MatlabProfileSchema, ApptainerProfileSchema])
 ```
 
-Future variants (`compiled`, `docker`, `apptainer`) SHALL be added by extending this union without changing the base or existing variants.
+The Apptainer variant SHALL follow the Apptainer Execution Profile schema requirement below. Unsupported profile types SHALL be rejected.
 
 #### Scenario: Valid MATLAB profile parses successfully
 
@@ -39,7 +46,7 @@ Future variants (`compiled`, `docker`, `apptainer`) SHALL be added by extending 
 #### Scenario: Unknown type fails validation
 
 - **WHEN** `ExecutionProfileSchema.parse()` is called with `{ id: "...", label: "Test", type: "docker", ... }`
-- **THEN** the parse SHALL throw a Zod validation error because `docker` is not a recognized discriminator value in Phase 1
+- **THEN** the parse SHALL throw a Zod validation error because `docker` is not a supported discriminator value
 
 #### Scenario: Missing label fails validation
 
@@ -49,6 +56,13 @@ Future variants (`compiled`, `docker`, `apptainer`) SHALL be added by extending 
 ---
 
 ### Requirement: Global profile storage
+
+Global settings SHALL store execution profiles and provide UUID-based management actions, allowing confirmed deletion of the last profile with a warning about unavailable execution and project access.
+
+#### Scenario: Profiles are created, edited, or deleted
+
+- **WHEN** global execution-profile settings change
+- **THEN** storage, identity, actions, and deletion warnings SHALL follow these rules:
 
 The `GlobalSettingsSchema` SHALL replace `matlabInstallations`, `exploreAslPath`, and `exploreAslVersion` with a single `executionProfiles: z.array(ExecutionProfileSchema).default([])` field. The global settings store SHALL provide actions: `addProfile(profile)`, `updateProfile(id, updates)`, `deleteProfile(id)`, and `getProfileById(id)`. Profile IDs SHALL be UUIDs generated on the frontend when creating a new profile.
 
@@ -93,6 +107,13 @@ Profile deletion SHALL NOT be blocked based on whether projects reference the pr
 
 ### Requirement: App loading gate
 
+Application initialization SHALL finish loading settings and validating profiles before rendering the main UI or making profile-dependent decisions.
+
+#### Scenario: The application initializes settings and profiles
+
+- **WHEN** the application starts
+- **THEN** loading feedback and initialization SHALL follow this sequence:
+
 The app SHALL block rendering of the main UI until settings have loaded and profile validation has completed. The initialization sequence SHALL be:
 
 1. Show a loading indicator (e.g., centered spinner or skeleton).
@@ -116,6 +137,13 @@ This ensures the app never renders with stale default settings and that `profile
 ---
 
 ### Requirement: First-run onboarding
+
+An empty execution-profile list SHALL show setup guidance and an Open Settings action instead of project controls, switching to normal controls once a valid profile is saved.
+
+#### Scenario: No execution profiles are configured
+
+- **WHEN** the application starts without profiles or all profiles have been deleted
+- **THEN** welcome-card content and transition to project controls SHALL follow these rules:
 
 When the app starts with zero execution profiles (first launch or all profiles deleted), the landing page SHALL display a **welcome card** instead of the normal "New Project" / "Open Project" controls. The welcome card SHALL:
 
@@ -146,41 +174,67 @@ The welcome card SHALL be shown whenever `executionProfiles` is empty, not only 
 
 ### Requirement: Profile validation — multi-phase
 
+Profiles SHALL validate at save, startup, selection, and native preparation boundaries, maintaining reconciled in-memory validity and detected versions while preserving execution gates and actionable errors.
+
+#### Scenario: Profile lifecycle events trigger validation
+
+- **WHEN** profiles are saved, loaded, selected, or admitted for execution
+- **THEN** validation ownership, result reuse, reconciliation, and error reporting SHALL follow these rules:
+
 Profile validation SHALL occur at four points in the application lifecycle. The system SHALL maintain an in-memory `profileValidationState: Record<string, { valid: boolean, errors: string[] }>` in the global store. This state is NOT persisted — it is recomputed at each validation trigger. When validation runs, `exploreAslVersion` SHALL also be re-detected via the Rust validation command and updated on the profile if it has changed.
 
-**`profileValidationState` reconciliation:** The state map SHALL mirror the `executionProfiles[]` array — one entry per profile, no gaps, no orphans. Store actions (`addProfile`, `updateProfile`, `deleteProfile`, `validateAllProfiles`) manage both the array and the state map atomically. Adding a profile: validate first, then persist the profile AND set its validation entry. Deleting a profile: remove from both array and map. No external code SHALL ever observe a profile in the array missing from the validation map. `hasValidProfile()` derives from `profiles.some(p => validationState[p.id]?.valid === true)`.
+**`profileValidationState` reconciliation:** Adding a profile SHALL insert it and an initially invalid validation entry together, then apply the supplied or freshly obtained validation result and persist. Deleting a profile SHALL remove it from both array and map. Updating a profile SHALL update the profile without independently refreshing its validation entry. `validateAllProfiles` SHALL reconcile the map against current profiles; loading settings publishes profiles before validation, and a failed validation call can leave entries absent. `hasValidProfile()` derives from `profiles.some(p => validationState[p.id]?.valid === true)`.
 
 **Validation triggers:**
 
 1. **On profile save** (blocking, <500ms): The frontend SHALL call `invoke("validate_execution_profile", { executionProfile })` before persisting. This is a fast operation — checks `matlabPath` is an executable file, `exploreAslPath` contains `ExploreASL.m`, and reads `exploreAslVersion` from VERSION file. No MATLAB process spawn. If `valid: false`, the save is blocked and errors are shown inline. If `valid: true`, the profile is persisted and `profileValidationState[id].valid` is set to `true`.
-2. **On app startup** (blocking): After `loadSettings()`, the frontend SHALL call `invoke("validate_all_execution_profiles", { executionProfiles })` for all profiles. Results populate `profileValidationState`. Any profile whose returned `explore_asl_version` differs from the stored value SHALL be updated and persisted. A notification SHALL be shown listing invalid profiles.
+2. **On app startup** (blocking): After `loadSettings()`, the frontend SHALL call `invoke("validate_all_execution_profiles", { executionProfiles })` for all profiles. Results populate `profileValidationState`. Any profile whose returned `explore_asl_version` differs from the stored value SHALL be updated and persisted. One persistent error notification SHALL summarize invalid profiles, with human-facing explanations grouped by profile in its details modal rather than concatenated into the notification body.
 3. **On profile switch** (non-blocking): When the user selects a different profile in a ProfileSelector dropdown, the frontend SHALL call `invoke("validate_execution_profile", { executionProfile })`. If invalid, a warning is shown and the Start button is disabled.
-4. **During preparation phase** (blocking): `run_import_pipeline` and `run_pipeline` SHALL call `profile.validate()` internally before any destructive operations. If validation fails, the command SHALL return an error and no destructive operations SHALL occur.
+4. **During preparation phase** (blocking): `launch_import_run` and `run_pipeline` SHALL validate the admitted profile natively before any destructive operations. If validation fails, the admitted run SHALL return an authoritative failure and no destructive operations SHALL occur. Launch-time probes SHALL use cancellable native process scopes; UI-facing validation and launch validation SHALL enforce the same profile validity rules.
+
+Each profile save SHALL perform one native validation. Profile persistence, detected version, and `profileValidationState` refresh SHALL reuse that save's result without a second validation invocation. Startup, profile-switch, and native preparation validation SHALL remain independent triggers.
+
+UI-facing validation `errors` SHALL contain human-readable explanations and next steps, not raw process output or full error chains. The original failures SHALL be logged through the existing native logger before conversion. Unknown external tool failures SHALL receive honest operation-specific guidance rather than inferred causes from arbitrary stderr. Existing inline validation and execution gating SHALL remain in place. Profile-switch failure notifications SHALL use the shared persistent error presenter with profile-specific identity.
 
 #### Scenario: Valid profile on save
 
 - **WHEN** the user saves a profile with valid MATLAB and ExploreASL paths
 - **THEN** validation passes, profile is persisted, `profileValidationState[id].valid` is `true`, and `exploreAslVersion` is populated from the VERSION file (fast file read, no MATLAB spawn)
 
+#### Scenario: Saving an edited profile refreshes stale validation
+
+- **WHEN** a profile with stale cached validation is edited and save-time native validation succeeds with a new detected version
+- **THEN** the edited profile, version, and validation entry SHALL reflect that single result without invoking native validation again during persistence
+
 #### Scenario: Invalid MATLAB path blocks save
 
 - **WHEN** the user enters `/nonexistent/matlab` as the MATLAB path and clicks Save
-- **THEN** the save is blocked, an error "MATLAB executable not found at this path" is shown inline
+- **THEN** the save is blocked and inline guidance reports that the MATLAB executable was not found or is unavailable
 
 #### Scenario: ExploreASL path missing ExploreASL.m blocks save
 
 - **WHEN** the user enters a valid directory without `ExploreASL.m` and clicks Save
-- **THEN** the save is blocked, an error "ExploreASL.m not found in this directory" is shown inline
+- **THEN** the save is blocked and inline guidance reports that `ExploreASL.m` was not found at the selected path
 
 #### Scenario: Startup validation finds invalid profile
 
 - **WHEN** the app starts and profile "R2024b" has `matlabPath` pointing to an uninstalled MATLAB
-- **THEN** `profileValidationState["<id>"].valid` is `false`, `errors` contains "MATLAB executable not found", a notification is shown: "Profile 'R2024b' is invalid: MATLAB executable not found"
+- **THEN** `profileValidationState["<id>"].valid` is `false`, `errors` contains human-readable MATLAB configuration guidance, and one persistent notification states that profile "R2024b" needs attention in Settings, with its explanation available through "See details"
+
+#### Scenario: Startup validation finds multiple invalid profiles
+
+- **WHEN** startup validation finds more than one invalid profile
+- **THEN** one notification SHALL summarize the invalid-profile count and its details SHALL list each invalid profile with its own explanations, excluding valid profiles
 
 #### Scenario: Startup validation all profiles valid
 
 - **WHEN** the app starts and all profiles have valid paths
 - **THEN** all `profileValidationState` entries have `valid: true`, no notification is shown
+
+#### Scenario: Startup validation command fails
+
+- **WHEN** settings load successfully but execution-profile validation fails
+- **THEN** the loaded settings SHALL remain intact, startup SHALL finish with a human-facing error notification, and later settings saves SHALL NOT replace the loaded profiles or recent projects with defaults
 
 #### Scenario: Startup re-detects version change
 
@@ -199,17 +253,24 @@ Profile validation SHALL occur at four points in the application lifecycle. The 
 
 #### Scenario: Preparation-phase validation failure
 
-- **WHEN** `run_import_pipeline` or `run_pipeline` is called and profile path validation fails on the Rust side
-- **THEN** the command returns an error, no destructive operations (lock cleanup, status file deletion) are performed
+- **WHEN** `launch_import_run` or `run_pipeline` launches an admitted run and profile path validation fails on the Rust side
+- **THEN** the run SHALL report authoritative failure and no destructive operations (lock cleanup, status file deletion) SHALL be performed
 
 #### Scenario: Preparation-phase validation success
 
-- **WHEN** `run_import_pipeline` is called and profile paths are valid
+- **WHEN** `launch_import_run` is called for a reserved run and profile paths are valid
 - **THEN** preparation proceeds normally (symlink creation, config writing, MATLAB spawning)
 
 ---
 
 ### Requirement: Project gating on valid profiles
+
+Project creation and opening SHALL require at least one valid execution profile, while Settings remains accessible and successful profile configuration immediately lifts the gate.
+
+#### Scenario: Landing-page actions evaluate validated profiles
+
+- **WHEN** startup validation completes or profile validity changes
+- **THEN** onboarding, alerts, Settings access, and project-action gates SHALL follow these rules:
 
 Creating or opening a project SHALL be blocked if no valid execution profiles exist. The system SHALL check `profileValidationState` after startup validation completes:
 
@@ -247,6 +308,13 @@ Creating or opening a project SHALL be blocked if no valid execution profiles ex
 
 ### Requirement: Execution blocking when all profiles invalid
 
+Import and processing SHALL remain blocked without a valid configured profile, including revalidation of the selected profile before native command invocation.
+
+#### Scenario: Start is requested after profiles become unavailable or invalid
+
+- **WHEN** an open project's execution controls evaluate profile readiness
+- **THEN** alerts, button state, and pre-start checks SHALL follow these rules:
+
 Even when a project is already open, ExploreASL execution SHALL be blocked if no valid execution profiles exist. Specifically:
 
 - The Import page's "Start Import" button SHALL be disabled with an alert when `executionProfiles` is empty or all profiles are invalid.
@@ -271,11 +339,18 @@ This covers the case where a user has a project open and then deletes all profil
 
 ### Requirement: Profile management UI in Settings modal
 
+Settings SHALL provide type-specific profile creation, editing, discovery, and validity display, showing detected Apptainer versions only in saved profile rows.
+
+#### Scenario: An Apptainer profile is edited in Settings
+
+- **WHEN** the add/edit form or profile list is displayed
+- **THEN** fields, discovery actions, version display, and validity indicators SHALL follow these rules:
+
 The Settings modal's "Execution Profiles" section SHALL support the creation and editing of Apptainer profiles:
 
-1. When selecting `Apptainer` as the profile type in the add/edit form, the UI SHALL display inputs for `Label`, `SIF Path` (with file browser option), and `Apptainer Path` (with default placeholder "apptainer").
+1. When selecting `Apptainer` as the profile type in the add/edit form, the UI SHALL display inputs for `Label`, `SIF Path` (with file browser option), and `Apptainer Path` (default value "apptainer", subject to auto-detection).
 2. The `matlabPath` and `exploreAslPath` inputs SHALL be hidden.
-3. The detected ExploreASL version (e.g. "1.11.0") or "not detected" warning SHALL be displayed below the `sifPath` input.
+3. The Apptainer add/edit form SHALL NOT display an inline detected-version or "not detected" message below `sifPath`. Native validation SHALL still detect the version on save; a saved profile's detected ExploreASL version SHALL be displayed in its profile-list row when available.
 4. The list of existing profiles SHALL show the profile label, type badge (e.g., "MATLAB" or "Apptainer"), a summary of key paths, and a validity indicator (green checkmark for valid, red warning icon for invalid with error tooltip).
 5. The "Detect MATLAB" and "Detect Apptainer" buttons SHALL support auto-detecting installations on the system.
 
@@ -283,6 +358,12 @@ The Settings modal's "Execution Profiles" section SHALL support the creation and
 
 - **WHEN** the user selects "Apptainer" from the Type dropdown in the profile creation form
 - **THEN** the MATLAB Path and ExploreASL Path inputs are removed, and SIF Path and Apptainer Path inputs are rendered
+
+#### Scenario: Apptainer version appears in saved profile list
+
+- **WHEN** the user enters a SIF path in the Apptainer form
+- **THEN** no inline ExploreASL version message SHALL appear below that input
+- **AND** after successful save with detected version "1.11.0", the saved profile row SHALL show "ExploreASL v1.11.0"
 
 #### Scenario: Empty profiles list shows add button
 
@@ -319,7 +400,19 @@ The Settings modal's "Execution Profiles" section SHALL support the creation and
 - **WHEN** the user clicks "Detect MATLAB" and no MATLAB is found on the system
 - **THEN** a message is shown: "No MATLAB installations found. Enter the path manually or use Browse."
 
+#### Scenario: MATLAB release discovery times out
+
+- **WHEN** a discovered MATLAB executable does not finish its release probe within the 15-second execution deadline
+- **THEN** native discovery SHALL settle its supported process scope before returning the candidate with an absent version; successful release output SHALL retain the `R<release>` format
+
 ### Requirement: Profile selector on Import page
+
+Import execution SHALL select a persisted configured profile with visible type, version, and validity, disabling Start for invalid or absent profiles.
+
+#### Scenario: Import step 5 displays execution-profile selection
+
+- **WHEN** configured profiles are available or missing on the Import page
+- **THEN** selection, persistence, and execution gating SHALL follow these rules:
 
 The Import step 5 execution view SHALL replace the MATLAB version select dropdown with a Profile selector dropdown. The dropdown SHALL list all execution profiles from `globalStore.settings.executionProfiles`, displaying each profile's label, type badge, ExploreASL version (if available), and validity state. The selection SHALL be stored as `selectedProfileId` and persisted in the `.easl` project file under `uiState.import.selectedProfileId`. Invalid profiles SHALL be shown in the dropdown (so the user knows they exist) but SHALL be visually marked and SHALL disable the Start button when selected.
 
@@ -344,7 +437,7 @@ If no profiles are configured, the "Start Import" button SHALL be disabled and a
 
 - **WHEN** the user selects a valid profile and clicks "Start Import"
 - **THEN** the handler SHALL pre-validate: resolve the profile from `executionProfiles` (checking it still exists) and check `profileValidationState[id].valid`. If the profile was deleted or is invalid, an inline error SHALL be shown ("Selected profile was deleted or is invalid") and the Start button SHALL be disabled. No pipeline state transition occurs.
-- **THEN** if pre-validation passes, `runImportPipeline` is called with the full typed `ExecutionProfile` object
+- **THEN** if pre-validation passes, reservation SHALL bind the selected profile ID and `launch_import_run` SHALL receive the matching full typed `ExecutionProfile` and exact reserved run identity
 
 #### Scenario: Start clicked with deleted profile
 
@@ -365,7 +458,14 @@ If no profiles are configured, the "Start Import" button SHALL be disabled and a
 
 ### Requirement: Profile selector on Processing page
 
-The Processing page SHALL replace the MATLAB selection dropdown with a Profile selector dropdown. The dropdown SHALL list all execution profiles from `globalStore.settings.executionProfiles` with validity indicators. The selection SHALL be stored as `selectedProfileId` in the processing config (replacing `matlabPath` and `exploreAslPath`). The selected profile SHALL be resolved to a full profile object and passed to `run_pipeline`. The Start button SHALL be disabled when the selected profile is invalid.
+Processing SHALL select a configured profile, default to the first valid profile when unset, and bind its resolved value into immutable native reservation rather than replacing it at launch.
+
+#### Scenario: Processing selects and reserves an execution profile
+
+- **WHEN** the Processing page initializes or prepares a run
+- **THEN** selection defaults, validity, reservation, and launch SHALL follow these rules:
+
+The Processing page SHALL replace the MATLAB selection dropdown with a Profile selector dropdown. The dropdown SHALL list all execution profiles from `globalStore.settings.executionProfiles` with validity indicators. The selection SHALL be stored as `selectedProfileId` in the processing config (replacing `matlabPath` and `exploreAslPath`). The selected profile SHALL be resolved to a full profile object in the immutable `reserve_processing_run` request. `run_pipeline` SHALL launch only the returned run ID, without replacement profile arguments. The Start button SHALL be disabled when the selected profile is invalid.
 
 When the processing page first renders and no `selectedProfileId` has been set (e.g., new project or first visit to processing), the selector SHALL auto-select the first valid profile from `executionProfiles`.
 
@@ -383,7 +483,7 @@ When the processing page first renders and no `selectedProfileId` has been set (
 
 - **WHEN** the user selects a valid profile and clicks Start
 - **THEN** the handler SHALL pre-validate the profile (resolved from `executionProfiles`, checked in `profileValidationState`). If deleted or invalid, an inline error blocks execution without transitioning to `failed` pipeline state.
-- **THEN** if pre-validation passes, `run_pipeline` is called with the full typed `ExecutionProfile` object
+- **THEN** if pre-validation passes, `reserve_processing_run` SHALL receive the full typed `ExecutionProfile` in its immutable request and `run_pipeline` SHALL receive only the reserved run ID
 
 #### Scenario: Invalid profile prevents start
 
@@ -415,9 +515,16 @@ When a new project is created, the Import phase SHALL have `selectedProfileId` i
 
 ### Requirement: Rust ExecutionProfile deserialization and validation
 
-The Rust backend SHALL define an `ExecutionProfile` enum with `serde(tag = "type")` for internally-tagged deserialization. Phase 1 SHALL include a `Matlab` variant with fields: `id: String`, `label: String`, `matlab_path: String`, `explore_asl_path: String`, `explore_asl_version: Option<String>`. The Rust `serde` field names SHALL use `snake_case` with `#[serde(rename_all = "camelCase")]` to match the frontend's `camelCase` JSON.
+Rust SHALL deserialize MATLAB and Apptainer profiles as a typed camelCase-compatible enum, accepting profiles at validation and reservation boundaries and only reserved identity at processing launch.
 
-All Tauri commands (`run_import_pipeline`, `run_pipeline`, `validate_execution_profile`, `validate_all_execution_profiles`) SHALL accept `ExecutionProfile` as a typed parameter — Tauri handles serde deserialization natively. No manual JSON string wrapping.
+#### Scenario: Native commands receive execution-profile arguments
+
+- **WHEN** a profile-bearing command or reserved processing launch is invoked
+- **THEN** enum fields and argument boundaries SHALL satisfy this contract:
+
+The Rust backend SHALL define an `ExecutionProfile` enum with `serde(tag = "type")` for internally-tagged deserialization. It SHALL include `Matlab` and `Apptainer` variants. `Matlab` SHALL contain fields: `id: String`, `label: String`, `matlab_path: String`, `explore_asl_path: String`, `explore_asl_version: Option<String>`. The Rust fields SHALL serialize as `camelCase` to match the frontend JSON.
+
+`launch_import_run`, `validate_execution_profile`, and `validate_all_execution_profiles` SHALL accept typed `ExecutionProfile` values. `reserve_processing_run` SHALL accept the typed profile within its immutable request; `run_pipeline` SHALL accept only the reserved run ID. Tauri SHALL handle serde deserialization natively without manual JSON string wrapping.
 
 #### Scenario: Valid MATLAB profile JSON deserializes
 
@@ -427,9 +534,16 @@ All Tauri commands (`run_import_pipeline`, `run_pipeline`, `validate_execution_p
 #### Scenario: Unknown type fails deserialization
 
 - **WHEN** Rust receives a JSON object with `"type": "docker"`
-- **THEN** deserialization SHALL fail with a serde error (no `Docker` variant in Phase 1)
+- **THEN** deserialization SHALL fail with a serde error (no supported `Docker` variant)
 
 ### Requirement: Rust profile validation commands
+
+Native single-profile and batch validation SHALL share type-specific validation logic and return profile identity, validity, human-facing errors, and detected ExploreASL version.
+
+#### Scenario: Native profile validation is invoked singly or in a batch
+
+- **WHEN** validation commands receive typed profiles
+- **THEN** signatures, result fields, and MATLAB checks SHALL satisfy this contract:
 
 The Rust backend SHALL expose two validation commands that reuse the same internal `ExecutionProfile::validate()` method:
 
@@ -472,7 +586,7 @@ For future profile types, validation SHALL be type-specific.
 #### Scenario: Singular validation — invalid profile
 
 - **WHEN** `validate_execution_profile` is called with a `Matlab` profile whose `matlab_path` does not exist
-- **THEN** the result SHALL have `valid: false`, `errors` containing "MATLAB executable not found", and `explore_asl_version: null`
+- **THEN** the result SHALL have `valid: false` and `errors` containing MATLAB executable guidance; `explore_asl_version` SHALL still be detected if the ExploreASL path is valid and contains a version marker
 
 #### Scenario: Batch validation
 
@@ -480,6 +594,13 @@ For future profile types, validation SHALL be type-specific.
 - **THEN** the result SHALL be a `Vec` of 3 `ProfileValidationResult` entries, each keyed by the profile's `id`, with the correct `valid`/`errors`/`explore_asl_version` values
 
 ### Requirement: Apptainer Execution Profile schema
+
+Apptainer profiles SHALL extend the shared profile base with a required SIF path and executable path defaulting to `apptainer`, using compatible frontend and native discriminated variants.
+
+#### Scenario: An Apptainer profile is represented across the IPC boundary
+
+- **WHEN** frontend schemas or Rust types represent an Apptainer profile
+- **THEN** fields, defaults, and serialization SHALL satisfy these definitions:
 
 The system SHALL define an `ApptainerProfileSchema` as a Zod object extending `ExecutionProfileBaseSchema`. It SHALL contain:
 
@@ -538,14 +659,21 @@ pub enum ExecutionProfile {
 
 ### Requirement: Apptainer profile validation
 
+Apptainer validation SHALL check the image and host executable, support the default Singularity fallback, and detect ExploreASL version through bounded native probes without performing MCR warmup.
+
+#### Scenario: An Apptainer profile is validated before use
+
+- **WHEN** profile validation receives the Apptainer variant
+- **THEN** filesystem checks, executable fallback, probe deadlines, and warmup separation SHALL follow these rules:
+
 Apptainer profile validation SHALL occur at the same lifecycle points as Matlab validation. The Rust validation command `validate_execution_profile` and `validate_all_execution_profiles` SHALL handle the `Apptainer` variant:
 
 1. Verify that `sifPath` exists on disk and is a file.
 2. Verify that `apptainerPath` is executable on the host system. If the user-supplied `apptainerPath` is the default `"apptainer"` and is not found on the system PATH, the validation routine SHALL automatically attempt to fall back to `"singularity"` as the default executable.
 3. Detect the ExploreASL version by checking if the SIF image contains a file matching `VERSION_*` inside `/opt/xasl/xASL_latest/` (by running `<apptainerPath> exec <sifPath> ls /opt/xasl/xASL_latest/` and extracting the version suffix).
-   - This command SHALL run with a strict 5-second timeout.
+   - This command and the executable `--version` check SHALL use the shared native runtime probe mechanism with a 5-second execution deadline and bounded concurrent stdout/stderr capture. Timeout handling SHALL settle the supported scope before returning failure; termination and settlement MAY extend the call beyond five seconds.
    - If the version detection command fails or times out, validation SHALL fail with an error.
-4. **MCR Warmup**: The validation routine itself SHALL NOT perform the MCR warmup cache extraction, keeping validation fast and responsive. Instead, the MCR warmup check and execution is deferred to a pre-flight step inside the pipeline running commands (`run_import_pipeline` / `run_pipeline`).
+4. **MCR Warmup**: The validation routine itself SHALL NOT perform the MCR warmup cache extraction, keeping validation fast and responsive. Instead, the MCR warmup check and execution is deferred to native preparation in `launch_import_run` / `run_pipeline`.
 
 #### Scenario: Valid Apptainer profile passes validation
 
@@ -559,12 +687,20 @@ Apptainer profile validation SHALL occur at the same lifecycle points as Matlab 
 
 ### Requirement: Apptainer Executable Auto-Detection and Label Inference
 
+Apptainer discovery SHALL find and canonicalize PATH installations, infer version-based or path-based labels through bounded probes, and populate selected form paths without overwriting a nonempty user label.
+
+#### Scenario: Apptainer or Singularity installations are discovered
+
+- **WHEN** executable discovery supplies candidates to the profile form
+- **THEN** deduplication, probing, labels, and form population SHALL follow these rules:
+
 The system SHALL support auto-detecting and auto-labeling Apptainer and Singularity installations:
 
 1. **Auto-Detection of Multiple Instances**:
    - The backend command `which_apptainer` SHALL scan all directories listed on the system `PATH` for executable binaries named `apptainer` or `singularity`.
    - Discovered paths SHALL be deduplicated by canonicalizing them (resolving symlinks).
    - For each unique binary path, it SHALL detect its version by running `<binary> --version`.
+   - Version discovery SHALL use the same native runtime probe mechanism and 5-second execution deadline as executable validation. Spawn, supervision, or timeout failures SHALL return an absent version after any started supported scope settles, preserving the path-based fallback label. A nonzero exit status SHALL NOT discard a parseable version from stdout or stderr.
 
 2. **Auto-Inference of Profile Label**:
    - The system SHALL format a user-friendly label for each candidate:

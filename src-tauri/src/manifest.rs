@@ -1,100 +1,14 @@
-use serde::Serialize;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::matlab::probe_matlab_version;
+use crate::processing::{completion_from_lock_or_log, lock_module_roots, normalize_asl_run_id};
 use crate::tracing::CommandTrace;
 
 #[path = "manifest_tests.rs"]
 #[cfg(test)]
 mod manifest_tests;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct EnvironmentVersions {
-    pub explore_asl: String,
-    pub matlab: String,
-}
-
-fn read_exploreasl_version_file(explore_asl_path: &Path) -> Result<String, String> {
-    let entries = fs::read_dir(explore_asl_path).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        if let Some(version) = file_name.strip_prefix("VERSION_")
-            && !version.is_empty()
-        {
-            return Ok(version.to_string());
-        }
-    }
-    Err("no VERSION_* file found".to_string())
-}
-
-fn capture_environment_versions_impl(
-    explore_asl_path: String,
-    matlab_path: String,
-) -> EnvironmentVersions {
-    let explore_asl = read_exploreasl_version_file(&PathBuf::from(explore_asl_path.trim()))
-        .unwrap_or_else(|_| "unknown".to_string());
-    let matlab = if matlab_path.trim().is_empty() {
-        "unknown".to_string()
-    } else {
-        probe_matlab_version(&PathBuf::from(matlab_path.trim()))
-            .unwrap_or_else(|_| "unknown".to_string())
-    };
-
-    EnvironmentVersions {
-        explore_asl,
-        matlab,
-    }
-}
-
 #[tauri::command]
-pub async fn capture_environment_versions(
-    explore_asl_path: String,
-    matlab_path: String,
-) -> EnvironmentVersions {
-    let trace = CommandTrace::new("capture_environment_versions");
-    trace.arg("explore_asl_path", &explore_asl_path);
-    trace.arg("matlab_path", &matlab_path);
-
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        capture_environment_versions_impl(explore_asl_path, matlab_path)
-    })
-    .await
-    .unwrap_or_else(|_| EnvironmentVersions {
-        explore_asl: "unknown".to_string(),
-        matlab: "unknown".to_string(),
-    });
-
-    trace.success(&result);
-    result
-}
-
-#[tauri::command]
-pub fn read_population_ready_mtime(project_root: String) -> Option<i64> {
-    let trace = CommandTrace::new("read_population_ready_mtime");
-    trace.arg("project_root", &project_root);
-
-    let p = PathBuf::from(&project_root)
-        .join("derivatives")
-        .join("ExploreASL")
-        .join("lock")
-        .join("xASL_module_Population")
-        .join("xASL_module_Population")
-        .join("999_ready.status");
-
-    let result = p.metadata().ok().and_then(|m| {
-        m.modified().ok().and_then(|t| {
-            t.duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_millis() as i64)
-        })
-    });
-
-    trace.success(&result);
-    result
-}
-
-#[tauri::command]
+#[specta::specta]
 pub async fn read_prior_modules_mtimes(
     project_root: String,
     subject_sessions: Vec<String>,
@@ -120,7 +34,7 @@ pub async fn read_prior_modules_mtimes(
 /// `.easl_staging/derivatives/ExploreASL` tree for lock ready files and logs.
 /// Log directories are scanned exactly once and grouped by subject session to
 /// keep the per-subject lookup O(1) rather than O(total log entries).
-fn read_prior_modules_mtimes_impl(
+pub(crate) fn read_prior_modules_mtimes_impl(
     project_root: &Path,
     subject_sessions: &[String],
 ) -> std::collections::HashMap<String, Option<i64>> {
@@ -162,7 +76,7 @@ fn read_prior_modules_mtimes_impl(
             let Some(run_str) = run_part.strip_suffix(".log") else {
                 continue;
             };
-            let run = crate::processing::normalize_asl_run_id(run_str);
+            let run = normalize_asl_run_id(run_str);
             let bucket = runs_by_subject.entry(ss_part.to_string()).or_default();
             if !bucket.contains(&run) {
                 bucket.push(run);
@@ -199,7 +113,7 @@ fn read_prior_modules_mtimes_impl(
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if let Some(run_str) = name.strip_prefix("xASL_module_ASL_ASL_") {
-                    let run = crate::processing::normalize_asl_run_id(run_str);
+                    let run = normalize_asl_run_id(run_str);
                     if !all_runs.contains(&run) {
                         all_runs.push(run);
                     }
@@ -237,73 +151,4 @@ fn read_prior_modules_mtimes_impl(
     }
 
     result
-}
-
-/// Returns the two candidate lock roots (`derivatives/ExploreASL/lock/<module>`
-/// and `.easl_staging/derivatives/ExploreASL/lock/<module>`) for a given module.
-fn lock_module_roots(project_root: &Path, module: &str) -> [PathBuf; 2] {
-    [
-        project_root
-            .join("derivatives")
-            .join("ExploreASL")
-            .join("lock")
-            .join(module),
-        project_root
-            .join(".easl_staging")
-            .join("derivatives")
-            .join("ExploreASL")
-            .join("lock")
-            .join(module),
-    ]
-}
-
-/// Resolves the completion time for one module/subject/run by checking the
-/// `999_ready.status` file in each lock root first, then falling back to the
-/// matching log file in any of the log directories. Logs with detected errors
-/// are skipped. `run` is `Some(run_id)` for ASL modules, `None` for Structural.
-fn completion_from_lock_or_log(
-    lock_roots: &[PathBuf],
-    log_dirs: &[PathBuf],
-    subject_session: &str,
-    module: &str,
-    run: Option<&str>,
-) -> Option<std::time::SystemTime> {
-    // Lock ready file: <lock_root>/<subject_session>/<module_dir>/999_ready.status
-    // where <module_dir> is the module name plus an ASL run suffix for ASL.
-    let module_dir = match run {
-        Some(r) => format!("{}_ASL_{}", module, r),
-        None => module.to_string(),
-    };
-    for lock_root in lock_roots {
-        let ready = lock_root
-            .join(subject_session)
-            .join(&module_dir)
-            .join("999_ready.status");
-        if let Ok(metadata) = std::fs::metadata(&ready)
-            && let Ok(mtime) = metadata.modified()
-        {
-            return Some(mtime);
-        }
-    }
-
-    // Log fallback: <log_dir>/<module>_<subject_session>[_ASL_<run>].log
-    let log_name = match run {
-        Some(r) => format!("{}_{}_ASL_{}.log", module, subject_session, r),
-        None => format!("{}_{}.log", module, subject_session),
-    };
-    for log_dir in log_dirs {
-        let log_file = log_dir.join(&log_name);
-        if !log_file.is_file() {
-            continue;
-        }
-        if crate::processing::check_log_for_error(&log_file) {
-            continue;
-        }
-        if let Ok(metadata) = std::fs::metadata(&log_file)
-            && let Ok(mtime) = metadata.modified()
-        {
-            return Some(mtime);
-        }
-    }
-    None
 }

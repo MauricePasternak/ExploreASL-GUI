@@ -1,14 +1,10 @@
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { cleanup, screen, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderWithMantine } from "../../test/render";
 
 import { FlagToggle } from "./FlagToggle";
 
 afterEach(cleanup);
-
-function renderWithMantine(ui: React.ReactNode) {
-  return render(<MantineProvider>{ui}</MantineProvider>);
-}
 
 describe("FlagToggle", () => {
   it("renders a switch with label", () => {
@@ -64,12 +60,11 @@ describe("FlagToggle", () => {
     expect(screen.getByTestId("field-bRegisterM02ASL")).not.toBeChecked();
   });
 
-  it("is checked when value is undefined with default=true", () => {
+  it("is checked when undefined motion correction uses native policy", () => {
     renderWithMantine(
       <FlagToggle
         fieldKey="motionCorrection"
         value={undefined}
-        defaultValue={true}
         onChange={() => {}}
         testId="field-motionCorrection"
       />,

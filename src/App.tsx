@@ -32,7 +32,7 @@ export default function App({ e2e }: AppProps) {
     });
   }, [location]);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"general" | "profiles" | null>(null);
   const loadSettings = useGlobalStore((state) => state.loadSettings);
   const loaded = useGlobalStore((state) => state.loaded);
   const theme = useGlobalStore((state) => state.settings.theme);
@@ -70,18 +70,27 @@ export default function App({ e2e }: AppProps) {
     <ErrorBoundary>
       <div data-testid="app-ready">
         <Routes>
-          <Route element={<Layout onOpenSettings={() => setSettingsOpen(true)} />}>
+          <Route element={<Layout onOpenSettings={(tab) => setSettingsTab(tab ?? "general")} />}>
             <Route path="/" element={<LandingPage />} />
             <Route path="/project/:id/:phase" element={<ProjectPage />} />
             <Route path="/overview" element={<OverviewPage />} />
           </Route>
         </Routes>
 
-        <UpdateManager enabled={e2e?.enabled ? false : undefined} />
-
-        {settingsOpen && (
-          <SettingsModal opened={settingsOpen} onClose={() => setSettingsOpen(false)} />
-        )}
+        <UpdateManager
+          enabled={e2e?.enabled ? false : undefined}
+          renderSettings={(updateCheckControls) =>
+            settingsTab && (
+              <SettingsModal
+                key={settingsTab}
+                opened
+                initialTab={settingsTab}
+                onClose={() => setSettingsTab(null)}
+                updateCheckControls={updateCheckControls}
+              />
+            )
+          }
+        />
       </div>
     </ErrorBoundary>
   );

@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { MantineProvider, createTheme } from "@mantine/core";
+import { installE2EBridge, isE2EScenario } from "./e2e/bridge";
+import { MantineProvider } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { RouterProvider } from "react-router";
 
@@ -11,6 +12,8 @@ import "./App.css";
 
 import { createAppRouter } from "./app/router";
 import { renderBootstrapError } from "./app/bootstrapError";
+import { theme } from "./app/theme";
+import ErrorDetailsModal from "./components/common/ErrorDetailsModal";
 import type { E2EBridgeControl } from "./e2e/bridge";
 import {
   captureSnapshot,
@@ -19,67 +22,61 @@ import {
   initConsoleBridge,
   initDebugKeyboardShortcuts,
 } from "./lib/debug";
-import { compressSnapshot, decompressSnapshot } from "./lib/snapshotCompression";
 import { useGlobalStore } from "./stores/globalStore";
 import { useImportStore } from "./stores/importStore";
-import { useDataParStore } from "./stores/dataParStore";
+import { acceptedDataPar, useDataParStore } from "./stores/dataParStore";
 import { useProjectStore } from "./stores/projectStore";
+import { useProcessingStore } from "./stores/processingStore";
+import { processingProgress } from "./lib/processingProgress";
 
-const theme = createTheme({
-  primaryColor: "teal",
-  breakpoints: {
-    xs: "30em",
-    sm: "48em",
-    md: "62em",
-    lg: "75em",
-    xl: "88em",
-  },
-  colors: {
-    teal: [
-      "#e3fafc",
-      "#c5f6fa",
-      "#99e9f2",
-      "#66d9e8",
-      "#3bc9db",
-      "#15aabf",
-      "#0c8599",
-      "#0b7285",
-      "#09677a",
-      "#084e5b",
-    ],
-    red: [
-      "#fff5f5",
-      "#ffe3e3",
-      "#ffc9c9",
-      "#ffa8a8",
-      "#ff8787",
-      "#ff6b6b",
-      "#fa5252",
-      "#f03e3e",
-      "#e03131",
-      "#c92a2a",
-    ],
-    blue: [
-      "#eef3ff",
-      "#dbe4ff",
-      "#bac8ff",
-      "#91a7ff",
-      "#748ffc",
-      "#5c7cfa",
-      "#4c6ef5",
-      "#4263eb",
-      "#3b5bdb",
-      "#364fc7",
-    ],
-  },
-});
+// Select runtime diagnostics explicitly: never copy study data, config, or raw worker output.
+function getRuntimeDiagnostics() {
+  const importing = useImportStore.getState();
+  const processing = useProcessingStore.getState();
+  const snapshot = processing.snapshot;
+  return {
+    import: {
+      activeRunId: importing.activeRunId,
+      terminalRunId: importing.terminalRunId,
+      lifecycle: importing.importPhase,
+      ownershipGeneration: importing.ownershipGeneration,
+      nativeSnapshotUpdatedAtMs: importing.nativeSnapshotUpdatedAtMs,
+      running: importing.importRunning,
+      completed: importing.importCompleted,
+      confirmationRequired: importing.confirmationRequired,
+      confirmingStoppedRunId: importing.confirmingStoppedRunId,
+      confirmingStoppedGeneration: importing.confirmingStoppedGeneration,
+      error: importing.importRunError,
+      profileError: importing.profileError,
+    },
+    processing: {
+      activeRunId: processing.activeRunId,
+      terminalRunId: processing.terminalRunId,
+      lifecycle: processing.processingPhase,
+      attachmentGeneration: processing.attachmentGeneration,
+      revision: snapshot?.revision ?? null,
+      terminalRevision: snapshot?.terminalRevision ?? null,
+      availableAction: processing.availableAction,
+      actionPending: processing.actionPending,
+      error: processing.processingError,
+      profileError: processing.profileError,
+      bidsCompatibilityError: processing.bidsCompatibilityError,
+      nativeError: snapshot?.error ?? null,
+      workerCount: snapshot?.workerCount ?? null,
+      logicalExits:
+        snapshot?.logicalExits.map(({ workerId, exitCode }) => ({ workerId, exitCode })) ?? [],
+      executionCommitted: snapshot?.executionCommitted ?? false,
+    },
+  };
+}
 
 // Initialize debug tooling before React mounts
 initConsoleBridge();
 initDebugKeyboardShortcuts(
   () => useGlobalStore.getState(),
   () => useProjectStore.getState(),
-  () => useDataParStore.getState().dataPar,
+  acceptedDataPar,
+  getRuntimeDiagnostics,
 );
 
 // Expose debug utilities to window for devtools console access
@@ -87,10 +84,18 @@ initDebugKeyboardShortcuts(
 // Usage: window.__DEBUG__.stores.globalStore → current global store state
 // Usage: window.__DEBUG__.log → recent action log
 // Usage: window.__DEBUG__.route → current hash route
-// Usage: window.__DEBUG__.compressSnapshot(obj) → gzip+base64 string for .easl
-// Usage: window.__DEBUG__.decompressSnapshot(str) → full ImportSnapshot object
 // @ts-expect-error -- intentional global for debugging
 window.__DEBUG__ = {
+  // Separate from clipboard snapshots: target labels can identify study participants.
+  get processingStatus() {
+    const { snapshot, activeRunId, subjectStatuses } = useProcessingStore.getState();
+    return {
+      ...getRuntimeDiagnostics().processing,
+      runId: snapshot?.runId ?? null,
+      savedPhase: useProjectStore.getState().project?.uiState.processing?.currentPhase ?? null,
+      ...processingProgress(snapshot?.expectedTargets ?? [], activeRunId ? subjectStatuses : []),
+    };
+  },
   get stores() {
     return {
       globalStore: useGlobalStore.getState(),
@@ -109,15 +114,14 @@ window.__DEBUG__ = {
     const snapshot = await captureSnapshot(
       () => useGlobalStore.getState(),
       () => useProjectStore.getState(),
-      () => useDataParStore.getState().dataPar,
+      acceptedDataPar,
+      getRuntimeDiagnostics,
     );
     await copySnapshotToClipboard(snapshot);
 
     console.log("[DEBUG] Snapshot copied to clipboard");
     return snapshot;
   },
-  compressSnapshot,
-  decompressSnapshot,
 };
 
 const e2eControlRef: { current: E2EBridgeControl | undefined } = { current: undefined };
@@ -141,6 +145,7 @@ function renderApp() {
     <React.StrictMode>
       <MantineProvider theme={theme} defaultColorScheme="light">
         <Notifications />
+        <ErrorDetailsModal />
         <RouterProvider router={router} />
       </MantineProvider>
     </React.StrictMode>,
@@ -149,7 +154,6 @@ function renderApp() {
 
 async function bootstrap() {
   if (import.meta.env.VITE_E2E === "1") {
-    const { installE2EBridge, isE2EScenario } = await import("./e2e/bridge");
     const e2eControl = installE2EBridge({ enabled: true, router });
     if (!e2eControl) {
       throw new Error("E2E bridge installation failed");
@@ -158,7 +162,9 @@ async function bootstrap() {
     const scenario = new URLSearchParams(window.location.search).get("e2eScenario");
     if (scenario) {
       if (isE2EScenario(scenario)) {
-        await e2eControl.bridge.seed(scenario);
+        const easlPath = new URLSearchParams(window.location.search).get("easlPath");
+        if (!easlPath) throw new Error("E2E scenario requires easlPath for native activation.");
+        await e2eControl.bridge.seed(scenario, easlPath);
       } else {
         console.error(`[E2E] Unsupported e2eScenario: ${scenario}`);
       }

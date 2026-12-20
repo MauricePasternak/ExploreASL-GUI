@@ -83,8 +83,8 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
           )}
 
           {this.state.errorInfo && (
-            <details>
-              <summary style={{ cursor: "pointer", fontWeight: 600 }}>Component stack</summary>
+            <details data-testid="error-component-stack">
+              <summary data-testid="error-component-stack-toggle">Component stack</summary>
               <Code block mt="xs" style={{ whiteSpace: "pre-wrap" }}>
                 {this.state.errorInfo.componentStack}
               </Code>

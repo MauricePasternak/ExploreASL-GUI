@@ -1,21 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { LogContent } from "../../lib/logViewer";
-
-vi.mock("../../lib/logViewer", () => ({
-  fetchLogContent: vi.fn(),
-  fetchModuleLogs: vi.fn(),
-  LogFileInfoSchema: {
-    parse: (v: unknown) => v,
-  },
-  LogContentSchema: {
-    parse: (v: unknown) => v,
-  },
-}));
-
-const { default: LogViewerModal } = await import("./LogViewerModal");
+import LogViewerModal from "./LogViewerModal";
 
 function renderModal(props: {
   opened: boolean;
@@ -28,7 +16,7 @@ function renderModal(props: {
   runErrorMap?: Record<string, boolean>;
 }) {
   return render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <LogViewerModal
         opened={props.opened}
         onClose={props.onClose ?? vi.fn()}
@@ -114,25 +102,6 @@ describe("LogViewerModal", () => {
       },
     });
     expect(screen.getByTestId("log-run-select")).toBeInTheDocument();
-  });
-
-  it("calls onClose via onClose prop", () => {
-    const onClose = vi.fn();
-    render(
-      <MantineProvider>
-        <LogViewerModal
-          opened={true}
-          onClose={onClose}
-          logContent={{ "xASL_module_Structural_sub-001_01.log": "content" }}
-          module="structural"
-          subjectSession="sub-001_01"
-        />
-      </MantineProvider>,
-    );
-    const modal = screen.getByTestId("log-viewer-modal");
-    expect(modal).toBeInTheDocument();
-    const innerModal = modal.closest('[role="dialog"]') ?? modal;
-    expect(innerModal).toBeTruthy();
   });
 
   it("shows Loader when loading and no content", () => {

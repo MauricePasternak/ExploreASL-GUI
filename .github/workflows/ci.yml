@@ -4,6 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      full_analysis:
+        description: "Run slow real ds003151 analysis (Linux/Apptainer)"
+        type: boolean
+        default: false
+      sif_url:
+        description: "HTTPS URL for compatible compiled ExploreASL SIF (no default asset)"
+        type: string
+      sif_sha256:
+        description: "Expected SHA256 of supplied SIF"
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -24,8 +36,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install OpenSpec
+        run: npm install --global @fission-ai/openspec@2.0.0
 
       - name: Validate canonical specifications
         run: pnpm spec:validate
@@ -33,7 +45,7 @@ jobs:
       - name: Check OpenSpec relationships
         run: pnpm spec:doctor
 
-  # ── TypeScript pipeline ────────────────────────────────────────────────
+  # ── Frontend pipeline ──────────────────────────────────────────────────
 
   format-ts:
     runs-on: ubuntu-latest
@@ -51,7 +63,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Prettier
-        run: pnpm format:check
+        run: pnpm format:check:frontend
 
   lint-ts:
     needs: format-ts
@@ -66,11 +78,23 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # Type checking verifies bindings against the native command registry.
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Oxlint
-        run: pnpm lint:oxlint
+        run: pnpm lint:frontend
 
       - name: Type-check
         run: pnpm typecheck
@@ -92,27 +116,36 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run frontend tests
-        run: pnpm test
+        run: pnpm test:frontend
 
-  # ── Rust pipeline ──────────────────────────────────────────────────────
+      - name: Check production bundle for E2E code
+        run: |
+          pnpm build
+          pnpm check:e2e-bundle
+
+  # ── Backend pipeline ───────────────────────────────────────────────────
 
   format-rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
 
       - name: Rustfmt
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+        run: pnpm format:check:backend
 
   lint-rust:
     needs: format-rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
 
       - name: Install Tauri system dependencies
         run: |
@@ -128,13 +161,15 @@ jobs:
           workspaces: "./src-tauri -> target"
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+        run: pnpm lint:backend
 
   test-rust:
     needs: format-rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
 
       - name: Install Tauri system dependencies
         run: |
@@ -148,12 +183,63 @@ jobs:
           workspaces: "./src-tauri -> target"
 
       - name: Run Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml -p exploreasl_gui
+
+  # Standalone process/filesystem runtime needs no Tauri GUI dependencies.
+  # Retained platform-specific process and capability tests compile on each desktop OS.
+  execution-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - name: Test process scopes and capability filesystem operations
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p easl-execution-runtime --all-targets
+
+  bids-conformance:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.6.6
+      - name: Cache conformance dependencies (network allowed)
+        run: deno install --config tools/bids-conformance/deno.json --frozen --entrypoint tools/bids-conformance/check.ts
+      - name: Test native BIDS inheritance
+        run: "cargo test --locked --manifest-path src-tauri/Cargo.toml -p exploreasl_gui bids::"
+      - name: Test Windows import preflight regression
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p exploreasl_gui import::tests::pipeline::windows_absolute_run_alias_rejection_preserves_staging_and_run -- --exact
+      - name: Test Windows processing acknowledgement regression
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -p exploreasl_gui processing::tests::native::windows_acknowledgement_preserves_terminal_until_committed_archive_cleanup_succeeds -- --exact
+      - name: Validate fixture (network denied)
+        run: deno task --config tools/bids-conformance/deno.json check
 
   # ── E2E ────────────────────────────────────────────────────────────────
 
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -199,10 +285,40 @@ jobs:
       - name: Run native E2E tests
         run: xvfb-run -a env E2E_SKIP_BUILD=1 pnpm test:e2e
 
-      - name: Upload E2E failure artifacts
-        if: failure()
+      - name: Install Apptainer for opted-in analysis
+        if: github.event_name == 'workflow_dispatch' && inputs.full_analysis
+        run: |
+          sudo add-apt-repository -y ppa:apptainer/ppa
+          sudo apt-get update
+          sudo apt-get install -y apptainer
+
+      - name: Fetch explicitly supplied compiled SIF
+        if: github.event_name == 'workflow_dispatch' && inputs.full_analysis
+        env:
+          SIF_URL: ${{ inputs.sif_url }}
+          SIF_SHA256: ${{ inputs.sif_sha256 }}
+        run: |
+          [[ "$SIF_URL" == https://* ]] || { echo 'Full analysis requires an explicit HTTPS SIF URL'; exit 1; }
+          [[ "$SIF_SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo 'Full analysis requires a SHA256 checksum'; exit 1; }
+          curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 "$SIF_URL" --output "$RUNNER_TEMP/full-analysis.sif"
+          printf '%s  %s\n' "$SIF_SHA256" "$RUNNER_TEMP/full-analysis.sif" | sha256sum --check -
+          echo "E2E_SIF_PATH=$RUNNER_TEMP/full-analysis.sif" >> "$GITHUB_ENV"
+          echo "E2E_SIF_SHA256=$SIF_SHA256" >> "$GITHUB_ENV"
+
+      - name: Run opted-in real analysis through native GUI
+        if: github.event_name == 'workflow_dispatch' && inputs.full_analysis
+        run: xvfb-run -a dbus-run-session -- env E2E_SKIP_BUILD=1 pnpm test:e2e:full-analysis
+
+      - name: Upload E2E artifacts
+        if: failure() || (github.event_name == 'workflow_dispatch' && inputs.full_analysis)
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-failure-artifacts
-          path: e2e-tests/artifacts/
+          name: e2e-artifacts
+          path: |
+            e2e-tests/artifacts/
+            !e2e-tests/artifacts/**/home/**
+            !e2e-tests/artifacts/**/cache/**
+            !e2e-tests/artifacts/**/tmp/**
+            !e2e-tests/artifacts/**/apptainer-cache/**
+          include-hidden-files: true
           if-no-files-found: ignore

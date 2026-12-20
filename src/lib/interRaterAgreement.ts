@@ -1,7 +1,7 @@
 type Verdict = "pass" | "fail";
 
 export const KAPPA_GUIDANCE =
-  "Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject counts.";
+  "Initial agreement is the percentage of unanimous visits. Kappa adjusts for chance agreement. The approximate 95% bootstrap CI resamples participants with their eligible visits. Use caution with few participants or rare verdicts.";
 
 export interface KappaResult {
   kappa: number | null;
@@ -11,114 +11,120 @@ export interface KappaResult {
   agreementRate: number;
 }
 
-const unavailableResult = (n: number, agreementRate: number): KappaResult => ({
-  kappa: null,
-  ci95Lower: null,
-  ci95Upper: null,
-  n,
-  agreementRate,
-});
+const BOOTSTRAP_SAMPLES = 2_000;
+// Discard at most one percentile tail's worth of undefined estimates.
+const MIN_USABLE = 1_950;
 
-const resultWithConfidenceInterval = (
-  kappa: number,
-  standardError: number,
-  n: number,
-  agreementRate: number,
-): KappaResult => ({
-  kappa,
-  ci95Lower: kappa - 1.96 * standardError,
-  ci95Upper: kappa + 1.96 * standardError,
-  n,
-  agreementRate,
-});
+interface Counts {
+  visits: number;
+  firstPasses: number;
+  passes: number;
+  agreeingPairs: number;
+}
+
+function addCounts(total: Counts, participant: Counts) {
+  total.visits += participant.visits;
+  total.firstPasses += participant.firstPasses;
+  total.passes += participant.passes;
+  total.agreeingPairs += participant.agreeingPairs;
+}
+
+function kappaFromCounts(
+  { visits, firstPasses, passes, agreeingPairs }: Counts,
+  reviewers: number,
+): number | null {
+  if (visits < 2 || passes === 0 || passes === visits * reviewers) return null;
+  const observed = agreeingPairs / (visits * reviewers * (reviewers - 1));
+  // Cohen uses separate reviewer margins; Fleiss uses the pooled margin for both.
+  const pooled = passes / (visits * reviewers);
+  const p1 = reviewers === 2 ? firstPasses / visits : pooled;
+  const p2 = reviewers === 2 ? (passes - firstPasses) / visits : pooled;
+  const expected = p1 * p2 + (1 - p1) * (1 - p2);
+  return expected === 1 ? null : (observed - expected) / (1 - expected);
+}
+
+function percentile(sorted: number[], probability: number): number {
+  const position = (sorted.length - 1) * probability;
+  const lower = Math.floor(position);
+  return sorted[lower] + (position - lower) * (sorted[Math.ceil(position)] - sorted[lower]);
+}
+
+function calculateKappa(
+  ratings: Record<string, Verdict>[],
+  participantByVisit: ReadonlyMap<string, string>,
+): KappaResult {
+  const reviewers = ratings.length;
+  const byParticipant = new Map<string, Counts>();
+  let unanimous = 0;
+  for (const visit of Object.keys(ratings[0])) {
+    if (!ratings.every((votes) => Object.prototype.hasOwnProperty.call(votes, visit))) continue;
+    const id = participantByVisit.get(visit) ?? "";
+    let counts = byParticipant.get(id);
+    if (!counts) {
+      counts = { visits: 0, firstPasses: 0, passes: 0, agreeingPairs: 0 };
+      byParticipant.set(id, counts);
+    }
+    // Count pairs within each visit before summing visits into participant clusters.
+    const passes = ratings.reduce((sum, votes) => sum + Number(votes[visit] === "pass"), 0);
+    const fails = reviewers - passes;
+    counts.visits++;
+    counts.firstPasses += Number(ratings[0][visit] === "pass");
+    counts.passes += passes;
+    counts.agreeingPairs += passes * (passes - 1) + fails * (fails - 1);
+    if (passes === 0 || fails === 0) unanimous++;
+  }
+
+  const sample = { visits: 0, firstPasses: 0, passes: 0, agreeingPairs: 0 };
+  for (const counts of byParticipant.values()) addCounts(sample, counts);
+  const result: KappaResult = {
+    n: sample.visits,
+    agreementRate: sample.visits ? unanimous / sample.visits : 0,
+    kappa: kappaFromCounts(sample, reviewers),
+    ci95Lower: null,
+    ci95Upper: null,
+  };
+  if (result.kappa === null || byParticipant.size < 2 || byParticipant.has("")) return result;
+
+  const participants = [...byParticipant.keys()].sort().map((id) => byParticipant.get(id)!);
+  const estimates: number[] = [];
+  let seed = 0x9e3779b9; // Local xorshift32, restarted for each analysis.
+  for (let i = 0; i < BOOTSTRAP_SAMPLES; i++) {
+    sample.visits = sample.firstPasses = sample.passes = sample.agreeingPairs = 0;
+    for (let draw = 0; draw < participants.length; draw++) {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      const index = Math.floor(((seed >>> 0) / 2 ** 32) * participants.length);
+      addCounts(sample, participants[index]);
+    }
+    const estimate = kappaFromCounts(sample, reviewers);
+    if (estimate !== null && Number.isFinite(estimate)) estimates.push(estimate);
+  }
+  if (estimates.length >= MIN_USABLE) {
+    estimates.sort((a, b) => a - b);
+    result.ci95Lower = percentile(estimates, 0.025);
+    result.ci95Upper = percentile(estimates, 0.975);
+  }
+  return result;
+}
 
 export function cohensKappa(
   verdicts1: Record<string, Verdict>,
   verdicts2: Record<string, Verdict>,
+  participantByVisit: ReadonlyMap<string, string>,
 ): KappaResult {
-  const subjectSessions = Object.keys(verdicts1).filter((subjectSession) =>
-    Object.prototype.hasOwnProperty.call(verdicts2, subjectSession),
-  );
-  const n = subjectSessions.length;
-  const agreements = subjectSessions.filter(
-    (subjectSession) => verdicts1[subjectSession] === verdicts2[subjectSession],
-  ).length;
-  const agreementRate = n === 0 ? 0 : agreements / n;
-
-  if (n < 2) return unavailableResult(n, agreementRate);
-
-  const passCount1 = subjectSessions.filter(
-    (subjectSession) => verdicts1[subjectSession] === "pass",
-  ).length;
-  const passCount2 = subjectSessions.filter(
-    (subjectSession) => verdicts2[subjectSession] === "pass",
-  ).length;
-  const passProportion1 = passCount1 / n;
-  const passProportion2 = passCount2 / n;
-  const expectedAgreement =
-    passProportion1 * passProportion2 + (1 - passProportion1) * (1 - passProportion2);
-  const denominator = 1 - expectedAgreement;
-
-  if (denominator === 0) return unavailableResult(n, agreementRate);
-  if (agreementRate === 1) return { kappa: 1, ci95Lower: 1, ci95Upper: 1, n, agreementRate };
-
-  const kappa = (agreementRate - expectedAgreement) / denominator;
-  const standardError = Math.sqrt((agreementRate * (1 - agreementRate)) / (n * denominator ** 2));
-  return resultWithConfidenceInterval(kappa, standardError, n, agreementRate);
+  return calculateKappa([verdicts1, verdicts2], participantByVisit);
 }
 
 export function fleissKappa(
   verdictsByReviewer: Record<string, Record<string, Verdict>>,
+  participantByVisit: ReadonlyMap<string, string>,
 ): KappaResult {
-  const reviewerVerdicts = Object.values(verdictsByReviewer);
-  const reviewers = reviewerVerdicts.length;
-  if (reviewers <= 2) return unavailableResult(0, 0);
-
-  const subjectSessions = Object.keys(reviewerVerdicts[0]).filter((subjectSession) =>
-    reviewerVerdicts.every((verdicts) =>
-      Object.prototype.hasOwnProperty.call(verdicts, subjectSession),
-    ),
-  );
-  const n = subjectSessions.length;
-  const ratings = subjectSessions.map((subjectSession) =>
-    reviewerVerdicts.map((verdicts) => verdicts[subjectSession]),
-  );
-  const unanimousSubjects = ratings.filter((subjectRatings) =>
-    subjectRatings.every((verdict) => verdict === subjectRatings[0]),
-  ).length;
-  const agreementRate = n === 0 ? 0 : unanimousSubjects / n;
-
-  if (n < 2) return unavailableResult(n, agreementRate);
-
-  const passCounts = ratings.map(
-    (subjectRatings) => subjectRatings.filter((verdict) => verdict === "pass").length,
-  );
-  const totalPasses = passCounts.reduce((sum, passCount) => sum + passCount, 0);
-  const totalRatings = n * reviewers;
-  if (totalPasses === 0 || totalPasses === totalRatings) {
-    return unavailableResult(n, agreementRate);
+  const ratings = Object.values(verdictsByReviewer);
+  if (ratings.length <= 2) {
+    return { kappa: null, ci95Lower: null, ci95Upper: null, n: 0, agreementRate: 0 };
   }
-
-  const meanPairAgreement =
-    passCounts.reduce((sum, passCount) => {
-      const failCount = reviewers - passCount;
-      return sum + passCount * (passCount - 1) + failCount * (failCount - 1);
-    }, 0) /
-    (n * reviewers * (reviewers - 1));
-  const passProportion = totalPasses / totalRatings;
-  const expectedAgreement = passProportion ** 2 + (1 - passProportion) ** 2;
-  const denominator = 1 - expectedAgreement;
-
-  if (denominator === 0) return unavailableResult(n, agreementRate);
-  if (meanPairAgreement === 1) {
-    return { kappa: 1, ci95Lower: 1, ci95Upper: 1, n, agreementRate };
-  }
-
-  const kappa = (meanPairAgreement - expectedAgreement) / denominator;
-  const variance =
-    (2 * (expectedAgreement - expectedAgreement ** 2)) /
-    (n * reviewers * (reviewers - 1) * denominator ** 2);
-  return resultWithConfidenceInterval(kappa, Math.sqrt(variance), n, agreementRate);
+  return calculateKappa(ratings, participantByVisit);
 }
 
 export function formatKappa(
@@ -126,15 +132,14 @@ export function formatKappa(
   ci95Lower: number | null,
   ci95Upper: number | null,
 ): string {
+  if (kappa === null || !Number.isFinite(kappa)) return "N/A";
   if (
-    kappa === null ||
     ci95Lower === null ||
     ci95Upper === null ||
-    !Number.isFinite(kappa) ||
     !Number.isFinite(ci95Lower) ||
     !Number.isFinite(ci95Upper)
   ) {
-    return "N/A";
+    return `${kappa.toFixed(2)} (95% CI unavailable)`;
   }
 
   return `${kappa.toFixed(2)} [${ci95Lower.toFixed(2)}, ${ci95Upper.toFixed(2)}]`;

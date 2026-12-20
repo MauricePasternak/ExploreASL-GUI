@@ -1,12 +1,15 @@
-import { MantineProvider } from "@mantine/core";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { processingSnapshot } from "../../test/processingFixtures";
+import type { ProcessingRunSnapshot } from "../../schemas/processingSchemas";
 
 let mockConfig: Record<string, unknown> | null = {
   subjects: ["sub-001_01", "sub-002_01"],
   modules: ["structural", "asl"],
 };
+let mockSnapshot: ProcessingRunSnapshot | null = null;
 let mockSubjectStatuses: Array<{
   subjectSession: string;
   module: string;
@@ -35,17 +38,21 @@ let mockAvailableSubjects = [
 vi.mock("../../stores/processingStore", () => ({
   useProcessingStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      config: mockConfig,
       subjectStatuses: mockSubjectStatuses,
       availableSubjects: mockAvailableSubjects,
       processingPhase: "running",
+      activeRunId: "run-1",
+      snapshot: mockSnapshot,
     }),
 }));
 
 vi.mock("../../stores/projectStore", () => ({
   useProjectStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      project: { projectMeta: { rootPath: "/test/project" } },
+      project: {
+        projectMeta: { rootPath: "/test/project" },
+        uiState: { processing: { config: mockConfig } },
+      },
     }),
 }));
 
@@ -56,8 +63,22 @@ vi.mock("@tauri-apps/api/core", () => ({
 const { default: ExecutionDashboard } = await import("./ExecutionDashboard");
 
 function renderDashboard() {
+  if (!mockSnapshot && mockConfig) {
+    mockSnapshot = processingSnapshot({
+      runId: "run-1",
+      lifecycle: "running",
+      selectedModules: mockConfig.modules as ProcessingRunSnapshot["selectedModules"],
+      selectedSubjectSessions: mockConfig.subjects as string[],
+      expectedTargets: mockSubjectStatuses.map((status) => ({
+        module: status.module as ProcessingRunSnapshot["selectedModules"][number],
+        subjectSession: status.subjectSession || null,
+        run: status.run ?? null,
+        complete: status.status === "complete",
+      })),
+    });
+  }
   return render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <ExecutionDashboard />
     </MantineProvider>,
   );
@@ -74,6 +95,7 @@ describe("ExecutionDashboard component", () => {
       subjects: ["sub-001_01", "sub-002_01"],
       modules: ["structural", "asl"],
     };
+    mockSnapshot = null;
     mockSubjectStatuses = [];
     mockAvailableSubjects = [
       {
@@ -112,13 +134,6 @@ describe("ExecutionDashboard component", () => {
     expect(screen.getByText("ASL")).toBeInTheDocument();
   });
 
-  it("renders subject rows for structural module", () => {
-    renderDashboard();
-    const structSection = screen.getByTestId("structural-section");
-    const rows = within(structSection).getAllByTestId("subject-row");
-    expect(rows).toHaveLength(2);
-  });
-
   it("renders step timeline for complete subject", () => {
     mockSubjectStatuses = [
       {
@@ -134,18 +149,22 @@ describe("ExecutionDashboard component", () => {
     expect(timelines.length).toBeGreaterThan(0);
   });
 
-  it("renders running badge for locked subjects", () => {
+  it("shows module activity without guessing that optional lesion filling is running", () => {
     mockSubjectStatuses = [
       {
         subjectSession: "sub-001_01",
         module: "structural",
         status: "incomplete",
-        completedSteps: ["060_Segment_T1w"],
+        completedSteps: ["040_LST_Segment_FLAIR_WMH"],
         locked: true,
       },
     ];
     renderDashboard();
     expect(screen.getAllByText("Running").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Processing this module: running")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Fill in white matter lesions.*: running/),
+    ).not.toBeInTheDocument();
   });
 
   it("renders Done badge for complete subjects", () => {
@@ -281,28 +300,47 @@ describe("ExecutionDashboard component", () => {
     const headers = screen.getAllByTestId("module-header");
     expect(headers.length).toBeGreaterThan(0);
     // Badge should show 1/2 (one of two subjects complete)
-    expect(within(headers[0]).getByText("1/2")).toBeInTheDocument();
+    expect(within(headers[0]).getByText("1 / 2 complete")).toBeInTheDocument();
   });
 
-  it("shows no Done or Running badges when subjectStatuses is empty (stale cleared)", () => {
+  it("shows pending steps without Done or Running badges when statuses are empty", () => {
     mockSubjectStatuses = [];
     renderDashboard();
     expect(screen.queryByText("Done")).not.toBeInTheDocument();
     expect(screen.queryByText("Running")).not.toBeInTheDocument();
-    // Steps should be empty — "No steps recorded"
-    expect(screen.getAllByText("No steps recorded").length).toBeGreaterThan(0);
-  });
-
-  it("shows no stale step timeline when statuses were cleared before re-processing", () => {
-    // Simulates: subject completed previously, statuses cleared on startProcessing,
-    // dashboard should show empty steps, not old completed steps
-    mockSubjectStatuses = [];
-    renderDashboard();
+    expect(screen.getAllByText("Pending")).toHaveLength(4);
     const section = screen.getByTestId("structural-section");
     const rows = within(section).getAllByTestId("subject-row");
     expect(rows).toHaveLength(2);
-    const noSteps = within(section).getAllByText("No steps recorded");
-    expect(noSteps).toHaveLength(2);
+    expect(within(section).getAllByTestId("step-pending")).toHaveLength(20);
+  });
+
+  it("does not mark a session Done while an attached ASL target has no status", () => {
+    const subjectSession = "sub-001_01";
+    mockSnapshot = processingSnapshot({
+      runId: "run-1",
+      lifecycle: "running",
+      selectedModules: ["asl"],
+      selectedSubjectSessions: [subjectSession],
+      expectedTargets: [
+        { module: "asl", subjectSession, run: "01", complete: true },
+        { module: "asl", subjectSession, run: "02", complete: false },
+      ],
+    });
+    mockSubjectStatuses = [
+      {
+        module: "asl",
+        subjectSession,
+        run: "1",
+        status: "complete",
+        completedSteps: [],
+        locked: false,
+      },
+    ];
+    renderDashboard();
+    expect(screen.getByTestId("module-header")).toHaveTextContent("0 / 1 complete");
+    expect(screen.getByTestId("subject-row")).not.toHaveTextContent("Done");
+    expect(screen.getByTestId("runs-summary-text")).toHaveTextContent("1 of 2 runs complete");
   });
 
   it("renders collapsible nested rows for ASL subjects with multiple runs", async () => {
@@ -348,24 +386,42 @@ describe("ExecutionDashboard component", () => {
     expect(parentRows).toHaveLength(1);
 
     // Verify parent row displays "2 runs" badge and "1 of 2 runs complete" text
-    expect(within(parentRows[0]).getByTestId("runs-count-badge").textContent).toBe("2 runs");
-    expect(within(parentRows[0]).getByTestId("runs-summary-text").textContent).toBe(
+    expect(within(parentRows[0]).getByTestId("runs-summary-text")).toHaveTextContent(
       "1 of 2 runs complete",
     );
 
-    // Click the parent row to toggle expand
+    // Run lanes open by default; toggle remains keyboard-accessible.
+    expect(within(aslSection).getAllByTestId("run-sub-row")).toHaveLength(2);
     const user = userEvent.setup();
-    await user.click(parentRows[0]);
+    await user.click(within(parentRows[0]).getByTestId("expand-toggle"));
+    expect(within(parentRows[0]).getByTestId("expand-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await user.click(within(parentRows[0]).getByTestId("expand-toggle"));
 
     // Sub-rows should now be rendered (e.g. Run 1 and Run 2)
     const runRows = within(aslSection).getAllByTestId("run-sub-row");
     expect(runRows).toHaveLength(2);
-    expect(within(runRows[0]).getByText("Run 1")).toBeInTheDocument();
-    expect(within(runRows[1]).getByText("Run 2")).toBeInTheDocument();
+    expect(within(runRows[0]).getByText("Run 01")).toBeInTheDocument();
+    expect(within(runRows[1]).getByText("Run 02")).toBeInTheDocument();
 
     // The header progress badge should count complete subjects (0/1 complete)
     // because sub-001_01 is not fully complete (run 2 is incomplete)
     const headers = screen.getAllByTestId("module-header");
-    expect(within(headers[0]).getByText("0/1")).toBeInTheDocument();
+    expect(within(headers[0]).getByText("0 / 1 complete")).toBeInTheDocument();
+  });
+
+  it("keeps attached modules and subjects when next-run configuration changes", () => {
+    mockSnapshot = processingSnapshot({
+      runId: "run-1",
+      lifecycle: "running",
+      selectedModules: ["structural"],
+      selectedSubjectSessions: ["sub-001_01"],
+    });
+    mockConfig = { subjects: ["sub-002_01"], modules: ["asl"] };
+    renderDashboard();
+    expect(screen.getByTestId("structural-section")).toHaveTextContent("sub-001_01");
+    expect(screen.queryByTestId("execution-module-asl")).not.toBeInTheDocument();
   });
 });

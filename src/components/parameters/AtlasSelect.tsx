@@ -1,4 +1,6 @@
-import { MultiSelect, Select, NumberInput, Group, Text, Stack } from "@mantine/core";
+import { MultiSelect, Select, Group, Text, Stack, Pill } from "@mantine/core";
+import { comboboxTestIds } from "../common/comboboxTestIds";
+import { ParameterNumberInput } from "./ParameterNumberInput";
 
 import {
   ATLAS_OPTIONS,
@@ -35,10 +37,10 @@ const atlasData = [
 interface AtlasSelectProps {
   atlases: string[];
   tissueMasking: string[];
-  tissueThreshold: number[];
+  tissueThreshold: (number | string)[];
   onAtlasesChange: (v: string[]) => void;
   onTissueMaskingChange: (v: string[]) => void;
-  onTissueThresholdChange: (v: number[]) => void;
+  onTissueThresholdChange: (v: (number | string)[]) => void;
 }
 
 export function AtlasSelect({
@@ -78,60 +80,81 @@ export function AtlasSelect({
   };
 
   const updateThreshold = (idx: number, value: number | string) => {
-    const next = [...tissueThreshold];
-    next[idx] = typeof value === "number" ? value : parseFloat(value) || 0.7;
+    const next = atlases.map((_, i) => tissueThreshold[i] ?? 0.7);
+    next[idx] = value;
     onTissueThresholdChange(next);
   };
 
   return (
     <Stack gap="sm">
       <MultiSelect
+        aria-label="Atlases"
         data={atlasData}
         value={atlases}
         onChange={handleChange}
         placeholder="Select atlases"
         searchable
-        data-testid="field-Atlases"
+        renderPill={({ option, onRemove, disabled }) => (
+          <Pill
+            withRemoveButton={!option.disabled}
+            onRemove={onRemove}
+            disabled={disabled}
+            attributes={{ remove: { "data-testid": `field-Atlases-remove-${option.value}` } }}
+          >
+            {option.label}
+          </Pill>
+        )}
+        {...comboboxTestIds("field-Atlases")}
       />
       {atlases.map((atlas, idx) => (
-        <Group key={atlas} gap="xs" align="center" wrap="nowrap">
+        <Group
+          key={atlas}
+          gap="xs"
+          align="center"
+          className="datapar-atlas-row"
+          data-testid={`atlas-row-${atlas}`}
+        >
           <Text
             size="sm"
-            w={240}
             fw={500}
-            style={{ textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap" }}
+            className="datapar-atlas-name"
+            data-testid={`atlas-name-${atlas}`}
           >
             {ATLAS_DISPLAY_LABELS[atlas] ?? atlas}
           </Text>
           <Group gap={4} align="center" wrap="nowrap">
             <Select
+              aria-label={`Tissue masking for ${ATLAS_DISPLAY_LABELS[atlas] ?? atlas}`}
               data={TISSUE_MASKING_OPTIONS}
               value={tissueMasking[idx] ?? (atlas === "DeepWM" ? "WM" : "GM")}
               onChange={(v) => v && updateMasking(idx, v)}
               placeholder="Tissue masking"
               size="xs"
               w={120}
-              data-testid={`field-TissueMasking-${atlas}`}
+              {...comboboxTestIds(`field-TissueMasking-${atlas}`)}
             />
             <FieldInfoIcon
               tooltipLabel={FIELD_METADATA.TissueMasking.description}
               aria-label={`Info for Tissue Masking (${atlas})`}
+              data-testid={`field-TissueMasking-${atlas}-info`}
             />
           </Group>
           <Group gap={4} align="center" wrap="nowrap">
-            <NumberInput
+            <ParameterNumberInput
+              aria-label={`Tissue threshold for ${ATLAS_DISPLAY_LABELS[atlas] ?? atlas}`}
               value={tissueThreshold[idx] ?? 0.7}
-              onChange={(v) => updateThreshold(idx, v ?? 0.7)}
+              onChange={(v) => updateThreshold(idx, v)}
               step={0.1}
               min={0}
               max={1}
               size="xs"
               w={100}
-              data-testid={`field-TissueThreshold-${atlas}`}
+              testId={`field-TissueThreshold-${atlas}`}
             />
             <FieldInfoIcon
               tooltipLabel={FIELD_METADATA.TissueThreshold.description}
               aria-label={`Info for Tissue Threshold (${atlas})`}
+              data-testid={`field-TissueThreshold-${atlas}-info`}
             />
           </Group>
         </Group>

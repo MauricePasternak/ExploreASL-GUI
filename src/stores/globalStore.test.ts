@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import { notifications } from "@mantine/notifications";
+import { showErrorNotification } from "../lib/errorNotifications";
 import { Store } from "@tauri-apps/plugin-store";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../schemas/globalSettings";
 import type { MatlabProfile } from "../schemas/executionProfile";
-import { useGlobalStore } from "./globalStore";
+import { useGlobalStore, type ProfileValidationResult } from "./globalStore";
+
+vi.mock("../lib/errorNotifications", () => ({ showErrorNotification: vi.fn() }));
 
 // Helper to create a valid matlab profile
 function makeMatlabProfile(overrides: Partial<MatlabProfile> = {}): MatlabProfile {
@@ -20,7 +22,10 @@ function makeMatlabProfile(overrides: Partial<MatlabProfile> = {}): MatlabProfil
 }
 
 describe("useGlobalStore", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   beforeEach(async () => {
+    vi.mocked(showErrorNotification).mockClear();
     useGlobalStore.setState({
       settings: DEFAULT_SETTINGS,
       loaded: false,
@@ -47,7 +52,7 @@ describe("useGlobalStore", () => {
       settings: {
         ...DEFAULT_SETTINGS,
         theme: "dark",
-        recentProjects: ["/tmp/project.easl"],
+        recentProjects: [{ path: "/tmp/project.easl" }],
       },
     });
   });
@@ -59,7 +64,10 @@ describe("useGlobalStore", () => {
     useGlobalStore.getState().addRecentProject("/tmp/project-5.easl");
 
     expect(useGlobalStore.getState().settings.recentProjects).toHaveLength(20);
-    expect(useGlobalStore.getState().settings.recentProjects[0]).toBe("/tmp/project-5.easl");
+    expect(useGlobalStore.getState().settings.recentProjects[0]).toEqual({
+      path: "/tmp/project-5.easl",
+      projectId: undefined,
+    });
   });
 
   it("persists the current settings snapshot", async () => {
@@ -70,7 +78,7 @@ describe("useGlobalStore", () => {
 
     const store = await Store.load("settings.json");
     await expect(store.get("theme")).resolves.toBe("dark");
-    await expect(store.get("recentProjects")).resolves.toEqual(["/tmp/a/project.easl"]);
+    await expect(store.get("recentProjects")).resolves.toEqual([{ path: "/tmp/a/project.easl" }]);
   });
 
   it("loads and saves tokenizer delimiters", async () => {
@@ -156,7 +164,9 @@ describe("useGlobalStore", () => {
     useGlobalStore.getState().addRecentProject("/tmp/auto-saved/project.easl");
 
     await vi.waitFor(async () => {
-      await expect(store.get("recentProjects")).resolves.toEqual(["/tmp/auto-saved/project.easl"]);
+      await expect(store.get("recentProjects")).resolves.toEqual([
+        { path: "/tmp/auto-saved/project.easl" },
+      ]);
     });
 
     useGlobalStore.getState().removeRecentProject("/tmp/auto-saved/project.easl");
@@ -166,15 +176,84 @@ describe("useGlobalStore", () => {
     });
   });
 
+  it("loads identity-aware recent records and canonicalizes legacy strings", async () => {
+    const store = await Store.load("settings.json");
+    await store.set("recentProjects", [
+      "/legacy/project.easl",
+      { path: "/known/project.easl", projectId: "known-id" },
+    ]);
+    await store.save();
+
+    await useGlobalStore.getState().loadSettings();
+
+    const expected = [
+      { path: "/legacy/project.easl" },
+      { path: "/known/project.easl", projectId: "known-id" },
+    ];
+    expect(useGlobalStore.getState().settings.recentProjects).toEqual(expected);
+    await expect(store.get("recentProjects")).resolves.toEqual(expected);
+  });
+
+  it("drops malformed recent entries while retaining unmatched legacy paths", async () => {
+    const store = await Store.load("settings.json");
+    await store.set("recentProjects", [
+      " /legacy/stale/project.easl ",
+      { path: "/known/project.easl", projectId: "known-id", ignored: true },
+      "",
+      null,
+      { path: 42 },
+      { projectId: "orphan" },
+      "/legacy/stale/project.easl",
+    ]);
+    await store.save();
+
+    await useGlobalStore.getState().loadSettings();
+
+    const expected = [
+      { path: "/legacy/stale/project.easl" },
+      { path: "/known/project.easl", projectId: "known-id" },
+    ];
+    expect(useGlobalStore.getState().settings.recentProjects).toEqual(expected);
+    await expect(store.get("recentProjects")).resolves.toEqual(expected);
+  });
+
+  it("fills identity for a successfully opened legacy recent path", () => {
+    useGlobalStore.setState((state) => ({
+      settings: {
+        ...state.settings,
+        recentProjects: [{ path: "/legacy/project.easl" }],
+      },
+    }));
+
+    useGlobalStore.getState().addRecentProject("/legacy/project.easl", "project-id");
+
+    expect(useGlobalStore.getState().settings.recentProjects).toEqual([
+      { path: "/legacy/project.easl", projectId: "project-id" },
+    ]);
+  });
+
+  it("replaces a moved recent path without deleting unrelated records", () => {
+    useGlobalStore.setState((state) => ({
+      settings: {
+        ...state.settings,
+        recentProjects: [
+          { path: "/old/project.easl", projectId: "same-id" },
+          { path: "/other/project.easl", projectId: "other-id" },
+        ],
+      },
+    }));
+
+    useGlobalStore
+      .getState()
+      .replaceRecentProject("/old/project.easl", "/new/project.easl", "same-id");
+
+    expect(useGlobalStore.getState().settings.recentProjects).toEqual([
+      { path: "/new/project.easl", projectId: "same-id" },
+      { path: "/other/project.easl", projectId: "other-id" },
+    ]);
+  });
+
   describe("addProfile", () => {
-    it("appends profile to executionProfiles list", async () => {
-      const profile = makeMatlabProfile({ label: "MATLAB A" });
-      await useGlobalStore.getState().addProfile(profile);
-
-      expect(useGlobalStore.getState().settings.executionProfiles).toHaveLength(1);
-      expect(useGlobalStore.getState().settings.executionProfiles[0]).toEqual(profile);
-    });
-
     it("appends multiple profiles", async () => {
       const p1 = makeMatlabProfile({ label: "A" });
       const p2 = makeMatlabProfile({ label: "B" });
@@ -186,16 +265,23 @@ describe("useGlobalStore", () => {
       expect(useGlobalStore.getState().settings.executionProfiles[1]).toEqual(p2);
     });
 
-    it("sets placeholder validation entry when backend returns null", async () => {
+    it("keeps placeholder validation entry while backend validation is pending", async () => {
       const profile = makeMatlabProfile();
-      await useGlobalStore.getState().addProfile(profile);
+      let resolve!: (result: ProfileValidationResult) => void;
+      vi.mocked(invoke).mockReturnValueOnce(
+        new Promise<ProfileValidationResult>((done) => {
+          resolve = done;
+        }),
+      );
+      const adding = useGlobalStore.getState().addProfile(profile);
 
-      // Default invoke mock returns null → validateProfile early-returns.
-      // Placeholder set by addProfile persists the invariant.
       expect(useGlobalStore.getState().profileValidationState[profile.id]).toEqual({
         valid: false,
         errors: [],
       });
+      resolve({ id: profile.id, valid: true, errors: [] });
+      await adding;
+      expect(useGlobalStore.getState().profileValidationState[profile.id].valid).toBe(true);
     });
 
     it("sets validation entry from backend result when invoke returns data", async () => {
@@ -271,16 +357,8 @@ describe("useGlobalStore", () => {
   });
 
   describe("deleteProfile", () => {
-    it("removes matching profile by id", async () => {
-      const profile = makeMatlabProfile();
-      await useGlobalStore.getState().addProfile(profile);
-
-      useGlobalStore.getState().deleteProfile(profile.id);
-
-      expect(useGlobalStore.getState().settings.executionProfiles).toHaveLength(0);
-    });
-
     it("persists deletion automatically via saveSettings", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       const profile = makeMatlabProfile();
       await useGlobalStore.getState().addProfile(profile);
 
@@ -291,17 +369,9 @@ describe("useGlobalStore", () => {
         const persisted = await store.get<any[]>("executionProfiles");
         expect(persisted).toHaveLength(0);
       });
-    });
-
-    it("removes the validation state entry for deleted profile", async () => {
-      const profile = makeMatlabProfile();
-      await useGlobalStore.getState().addProfile(profile);
-
-      expect(useGlobalStore.getState().profileValidationState[profile.id]).toBeDefined();
-
-      useGlobalStore.getState().deleteProfile(profile.id);
-
-      expect(useGlobalStore.getState().profileValidationState[profile.id]).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
+        "[globalStore] Deleting the last execution profile. Project actions will be gated.",
+      );
     });
 
     it("deletes the last remaining profile and logs a warning", async () => {
@@ -309,6 +379,7 @@ describe("useGlobalStore", () => {
       await useGlobalStore.getState().addProfile(profile);
 
       expect(useGlobalStore.getState().settings.executionProfiles).toHaveLength(1);
+      expect(useGlobalStore.getState().profileValidationState[profile.id]).toBeDefined();
 
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -349,7 +420,7 @@ describe("useGlobalStore", () => {
   });
 
   describe("validateProfile", () => {
-    it("calls invoke with correct args and updates profileValidationState", async () => {
+    it("calls invoke with correct args and updates validation state and detected version", async () => {
       const profile = makeMatlabProfile();
       await useGlobalStore.getState().addProfile(profile);
 
@@ -369,21 +440,6 @@ describe("useGlobalStore", () => {
         valid: true,
         errors: [],
       });
-    });
-
-    it("updates exploreAslVersion on the profile when returned", async () => {
-      const profile = makeMatlabProfile();
-      await useGlobalStore.getState().addProfile(profile);
-
-      vi.mocked(invoke).mockResolvedValueOnce({
-        id: profile.id,
-        valid: true,
-        errors: [],
-        exploreAslVersion: "1.15.0",
-      });
-
-      await useGlobalStore.getState().validateProfile(profile);
-
       expect(useGlobalStore.getState().settings.executionProfiles[0].exploreAslVersion).toBe(
         "1.15.0",
       );
@@ -408,6 +464,7 @@ describe("useGlobalStore", () => {
     });
 
     it("handles concurrent deletion gracefully and guards mirror invariant", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       const profile = makeMatlabProfile();
       await useGlobalStore.getState().addProfile(profile);
 
@@ -435,6 +492,9 @@ describe("useGlobalStore", () => {
 
       // Verify that no orphaned entry is added to profileValidationState
       expect(useGlobalStore.getState().profileValidationState[profile.id]).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
+        "[globalStore] Deleting the last execution profile. Project actions will be gated.",
+      );
     });
   });
 
@@ -602,6 +662,34 @@ describe("useGlobalStore", () => {
   });
 
   describe("loadSettings", () => {
+    it("preserves loaded settings when startup validation fails, including on a later save", async () => {
+      const profile = makeMatlabProfile({ label: "Saved profile" });
+      const recentProjects = [{ path: "/saved/project.easl", projectId: "saved-project" }];
+      const store = await Store.load("settings.json");
+      await store.set("executionProfiles", [profile]);
+      await store.set("recentProjects", recentProjects);
+      await store.set("theme", "dark");
+      const error = new Error("private validation diagnostic");
+      vi.mocked(invoke).mockRejectedValueOnce(error);
+
+      await useGlobalStore.getState().loadSettings();
+      await useGlobalStore.getState().saveSettings();
+
+      expect(useGlobalStore.getState()).toMatchObject({
+        loaded: true,
+        settings: { theme: "dark", executionProfiles: [profile], recentProjects },
+      });
+      await expect(store.get("executionProfiles")).resolves.toEqual([profile]);
+      await expect(store.get("recentProjects")).resolves.toEqual(recentProjects);
+      expect(showErrorNotification).toHaveBeenCalledExactlyOnceWith({
+        id: "startup-profile-validation",
+        title: "Profile validation failed",
+        message:
+          "Execution profiles could not be checked. Review them in Settings before starting work.",
+        error,
+      });
+    });
+
     it("sets loaded: true only after validation completes", async () => {
       vi.mocked(invoke).mockResolvedValueOnce([]);
 
@@ -618,7 +706,7 @@ describe("useGlobalStore", () => {
       });
     });
 
-    it("shows a notification for each invalid profile after startup validation", async () => {
+    it("shows a concise startup notification with the profile's explanation in details", async () => {
       const profile = makeMatlabProfile({ label: "Broken MATLAB" });
       const store = await Store.load("settings.json");
       await store.set("executionProfiles", [profile]);
@@ -630,14 +718,47 @@ describe("useGlobalStore", () => {
 
       await useGlobalStore.getState().loadSettings();
 
-      expect(notifications.show).toHaveBeenCalledWith(
+      expect(showErrorNotification).toHaveBeenCalledWith(
         expect.objectContaining({
-          color: "red",
-          message: expect.stringMatching(
-            /Profile 'Broken MATLAB' is invalid: MATLAB not found\. Fix it in Settings\./,
-          ),
+          id: "startup-invalid-execution-profiles",
+          message: 'Profile "Broken MATLAB" needs attention. Review it in Settings.',
+          details: "Broken MATLAB\n• MATLAB not found",
         }),
       );
+    });
+
+    it("groups multiple invalid profiles into one notification without including valid profiles", async () => {
+      const first = makeMatlabProfile({ label: "First MATLAB" });
+      const second = makeMatlabProfile({ label: "Second MATLAB" });
+      const valid = makeMatlabProfile({ label: "Working MATLAB" });
+      const store = await Store.load("settings.json");
+      await store.set("executionProfiles", [first, second, valid]);
+      vi.mocked(invoke).mockResolvedValueOnce([
+        { id: first.id, valid: false, errors: ["Select the MATLAB executable in Settings."] },
+        { id: second.id, valid: false, errors: ["Select the ExploreASL folder in Settings."] },
+        { id: valid.id, valid: true, errors: [] },
+      ]);
+
+      await useGlobalStore.getState().loadSettings();
+
+      expect(showErrorNotification).toHaveBeenCalledExactlyOnceWith({
+        id: "startup-invalid-execution-profiles",
+        title: "Invalid execution profiles",
+        message: "2 execution profiles need attention. Review them in Settings.",
+        details:
+          "First MATLAB\n• Select the MATLAB executable in Settings.\n\nSecond MATLAB\n• Select the ExploreASL folder in Settings.",
+      });
+    });
+
+    it("omits details when a single invalid profile has no explanation", async () => {
+      const profile = makeMatlabProfile();
+      const store = await Store.load("settings.json");
+      await store.set("executionProfiles", [profile]);
+      vi.mocked(invoke).mockResolvedValueOnce([{ id: profile.id, valid: false, errors: [] }]);
+
+      await useGlobalStore.getState().loadSettings();
+
+      expect(showErrorNotification).toHaveBeenCalledWith(expect.objectContaining({ details: "" }));
     });
 
     it("persists exploreAslVersion when startup re-detection changes it", async () => {
@@ -658,6 +779,47 @@ describe("useGlobalStore", () => {
       await expect(store.get("executionProfiles")).resolves.toEqual([
         expect.objectContaining({ id: profile.id, exploreAslVersion: "1.15.0" }),
       ]);
+    });
+
+    it("reports version persistence separately without discarding validation results", async () => {
+      const valid = makeMatlabProfile({ label: "Valid", exploreAslVersion: "1.14.0" });
+      const invalid = makeMatlabProfile({ label: "Invalid" });
+      const store = await Store.load("settings.json");
+      await store.set("executionProfiles", [valid, invalid]);
+      const error = new Error("private settings-write diagnostic");
+      vi.mocked(store.save).mockRejectedValueOnce(error);
+      vi.mocked(Store.load).mockResolvedValueOnce(store).mockResolvedValueOnce(store);
+      vi.mocked(invoke).mockResolvedValueOnce([
+        { id: valid.id, valid: true, errors: [], exploreAslVersion: "1.15.0" },
+        { id: invalid.id, valid: false, errors: ["Select the MATLAB executable in Settings."] },
+      ]);
+
+      await useGlobalStore.getState().loadSettings();
+
+      expect(useGlobalStore.getState().loaded).toBe(true);
+      expect(useGlobalStore.getState().hasValidProfile()).toBe(true);
+      expect(useGlobalStore.getState().settings.executionProfiles[0].exploreAslVersion).toBe(
+        "1.15.0",
+      );
+      expect(showErrorNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "execution-profile-version-save",
+          message: "Detected execution-profile versions could not be saved.",
+          details: expect.stringContaining("Validation completed"),
+          error,
+        }),
+      );
+      expect(showErrorNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "startup-invalid-execution-profiles",
+          message: 'Profile "Invalid" needs attention. Review it in Settings.',
+        }),
+      );
+      expect(showErrorNotification).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "startup-profile-validation",
+        }),
+      );
     });
   });
 

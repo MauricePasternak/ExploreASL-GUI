@@ -1,6 +1,6 @@
-import { Alert, Button, Group, Stack, Stepper, Text, useMantineColorScheme } from "@mantine/core";
+import { Alert, Button, Code, Group, Stack, Stepper, Text } from "@mantine/core";
 import { IconAlertCircle, IconChartDots } from "@tabler/icons-react";
-import { invoke } from "@tauri-apps/api/core";
+import { commands, unwrap } from "../lib/ipc";
 import { useEffect, useState } from "react";
 import HeaderCard from "../components/common/HeaderCard";
 
@@ -8,26 +8,26 @@ import ColumnTypes from "../components/visualization/ColumnTypes";
 import DataSelection from "../components/visualization/DataSelection";
 import LevelOrdering from "../components/visualization/LevelOrdering";
 import VisualizeStep from "../components/visualization/VisualizeStep";
-import { useVisualizationSync } from "../hooks/useVisualizationSync";
 import { useProjectStore } from "../stores/projectStore";
-import { DataInspection, useVisualizationStore } from "../stores/visualizationStore";
-
-interface FileStats {
-  mtime: string;
-  size: number;
-}
+import { useVisualizationStore } from "../stores/visualizationStore";
+import {
+  acceptedVisualizationSettings,
+  externalSourcePath,
+  visualizationSettings,
+} from "../stores/visualizationStore";
+import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
+import "../components/visualization/Visualization.css";
 
 export default function VisualizationPage() {
-  useVisualizationSync();
-  const { colorScheme } = useMantineColorScheme();
-
-  const stage = useVisualizationStore((s) => s.stage);
+  const stage = useProjectStore((s) => visualizationSettings(s.project).stage);
   const setStage = useVisualizationStore((s) => s.setStage);
   const inspection = useVisualizationStore((s) => s.inspection);
-  const columnTypes = useVisualizationStore((s) => s.columnTypes);
+  const columnTypes = useProjectStore((s) => visualizationSettings(s.project).columnTypes);
   const setAvailableFiles = useVisualizationStore((s) => s.setAvailableFiles);
+  const joinConfig = useProjectStore((s) => visualizationSettings(s.project).joinConfig);
+  const externalSourceAvailability = useVisualizationStore((s) => s.externalSourceAvailability);
 
-  const project = useProjectStore((s) => s.project);
+  const projectRoot = useProjectStore((s) => s.project?.projectMeta.rootPath);
   const [invalidationBanner, setInvalidationBanner] = useState<string | null>(null);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,12 +44,13 @@ export default function VisualizationPage() {
   const activeStep = visibleSteps.indexOf(stage);
 
   useEffect(() => {
+    const lease = captureProjectLease();
+    const isCurrent = () => !lease || isCurrentProjectLease(lease);
     async function scanStats() {
-      if (!project) return;
+      if (!projectRoot) return;
       try {
-        const files = await invoke<
-          Array<{ fileName: string; relativePath: string; size: number; modified: string }>
-        >("list_stats_files", { projectRoot: project.projectMeta.rootPath });
+        const files = await unwrap(commands.listStatsFiles(projectRoot));
+        if (!isCurrent()) return;
         setAvailableFiles(files);
         if (files.length === 0) {
           setStatsError("No statistics files found in Population/Stats.");
@@ -57,6 +58,7 @@ export default function VisualizationPage() {
           setStatsError(null);
         }
       } catch {
+        if (!isCurrent()) return;
         setStatsError("Population Stats not found. Population may have been modified externally.");
       }
     }
@@ -64,173 +66,175 @@ export default function VisualizationPage() {
 
     const handleFocus = async () => {
       await scanStats();
+      if (!isCurrent()) return;
 
-      const joinConfig = useVisualizationStore.getState().joinConfig;
-      const qcbfSource = useVisualizationStore.getState().qcbfSource;
       const currentProject = useProjectStore.getState().project;
+      const { joinConfig, qcbfSource } = visualizationSettings(currentProject);
       if (!joinConfig || !qcbfSource || !currentProject) return;
-
-      // Step 1: Stat external file mtime (cheap, no full read)
-      let stats: FileStats;
+      const contract = JSON.stringify([qcbfSource, joinConfig]);
+      const isCurrentContract = () => {
+        if (!isCurrent()) return false;
+        const current = useProjectStore.getState().project;
+        if (current?.activationGeneration !== currentProject.activationGeneration) return false;
+        const { qcbfSource, joinConfig } = visualizationSettings(current);
+        return JSON.stringify([qcbfSource, joinConfig]) === contract;
+      };
+      const externalPath = externalSourcePath(joinConfig.externalSource);
+      const store = useVisualizationStore.getState();
+      let status: "missing" | "unreadable" | "changed" = "missing";
       try {
-        stats = await invoke<FileStats>("stat_file", {
-          path: joinConfig.externalSource.absolutePath,
-        });
-      } catch {
-        // File deleted mid-session
-        useVisualizationStore.getState().setJoinConfig(null);
-        const filename =
-          joinConfig.externalSource.absolutePath.split(/[/\\]/).pop() ??
-          joinConfig.externalSource.absolutePath;
-        setInvalidationBanner(`External file '${filename}' no longer exists.`);
-        // Re-run load_qcbf_data to revert to qCBF-only
-        try {
-          const result = await invoke<DataInspection>("load_qcbf_data", {
-            projectRoot: currentProject.projectMeta.rootPath,
-            relativePath: qcbfSource.relativePath,
-          });
-          useVisualizationStore.getState().setInspection(result);
-          const types: Record<string, string> = {};
-          for (const col of result.columns) {
-            types[col.name] = col.inferredType;
-          }
-          useVisualizationStore.getState().setColumnTypes(types);
-          useVisualizationStore.getState().setLevelOrderings({});
-          useVisualizationStore.getState().setAxisAssignment({ x: null, y: null, colorBy: null });
-        } catch {
-          // qCBF file also gone — full invalidation
-          useVisualizationStore.getState().invalidateContract();
-        }
-        return;
-      }
-
-      // Step 2: Compare mtime — skip if unchanged
-      const lastMtime = useVisualizationStore.getState()._lastExtMtime;
-      if (lastMtime && stats.mtime === lastMtime) return;
-      useVisualizationStore.getState()._setLastExtMtime(stats.mtime);
-
-      // Step 3: mtime changed — re-run execute_join to get fresh hash
-      try {
-        const result = await invoke<DataInspection>("execute_join", {
-          projectRoot: currentProject.projectMeta.rootPath,
-          qcbfRelativePath: qcbfSource.relativePath,
-          externalAbsolutePath: joinConfig.externalSource.absolutePath,
-          keys: joinConfig.keys,
-          dropRightOn: joinConfig.dropRightOn,
-          naTokens: joinConfig.naTokens,
-          sheetName: joinConfig.externalSource.sheetName,
-          delimiter: joinConfig.delimiter === "auto" ? null : joinConfig.delimiter,
-        });
-
-        // Step 4: Compare external hash
-        if (result.externalHash !== joinConfig.externalSource.fileHash) {
-          // Content changed — invalidate join, revert to qCBF-only
-          useVisualizationStore.getState().setJoinConfig(null);
-          const qcbfOnlyResult = await invoke<DataInspection>("load_qcbf_data", {
-            projectRoot: currentProject.projectMeta.rootPath,
-            relativePath: qcbfSource.relativePath,
-          });
-          useVisualizationStore.getState().setInspection(qcbfOnlyResult);
-          const types: Record<string, string> = {};
-          for (const col of qcbfOnlyResult.columns) {
-            types[col.name] = col.inferredType;
-          }
-          useVisualizationStore.getState().setColumnTypes(types);
-          useVisualizationStore.getState().setLevelOrderings({});
-          useVisualizationStore.getState().setAxisAssignment({ x: null, y: null, colorBy: null });
-          setInvalidationBanner(
-            "External data file has changed. Join configuration has been reset.",
-          );
-        } else {
-          // Content identical (file was touched but unchanged) — update inspection with fresh merged data
-          useVisualizationStore.getState().setInspection(result);
-        }
-      } catch {
-        // execute_join failed (e.g., file became unreadable) — invalidate join
-        useVisualizationStore.getState().setJoinConfig(null);
-        setInvalidationBanner(
-          "External data file could not be read. Join configuration has been reset.",
+        const { mtime } = await unwrap(
+          commands.statFile(currentProject.activationGeneration, externalPath),
         );
+        if (!isCurrentContract()) return;
+        if (mtime && mtime === useVisualizationStore.getState()._lastExtMtime) return;
+        status = "unreadable";
+        const result = await unwrap(
+          commands.executeJoin(
+            currentProject.activationGeneration,
+            qcbfSource.relativePath,
+            externalPath,
+            joinConfig.keys,
+            joinConfig.dropRightOn,
+            joinConfig.naTokens,
+            joinConfig.externalSource.sheetName,
+            joinConfig.delimiter === "auto" ? null : joinConfig.delimiter,
+          ),
+        );
+        if (!isCurrentContract()) return;
+        if (result.qcbfHash !== qcbfSource.fileHash) {
+          store.invalidateContract();
+          setInvalidationBanner("Data file has changed. Please reconfigure.");
+          return;
+        }
+        store._setLastExtMtime(mtime || null);
+        if (result.externalHash === joinConfig.externalSource.fileHash) {
+          store.setExternalSourceAvailability({
+            status: "available",
+            savedPath: externalPath,
+            message: null,
+          });
+          store.setInspection(result);
+          return;
+        }
+        status = "changed";
+      } catch {
+        // The last attempted operation determines the warning.
+      }
+      if (!isCurrentContract()) return;
+      store.setExternalSourceAvailability({
+        status,
+        savedPath: externalPath,
+        message:
+          status === "changed"
+            ? "External data content changed. Relink and confirm before resetting dependent visualization setup."
+            : `The saved external visualization file is ${status}. Relink it to restore joined data.`,
+      });
+      try {
+        const result = await unwrap(
+          commands.loadQcbfData(currentProject.projectMeta.rootPath, qcbfSource.relativePath),
+        );
+        if (!isCurrentContract()) return;
+        if (result.qcbfHash === qcbfSource.fileHash) {
+          store.setInspection(result);
+        } else {
+          store.invalidateContract();
+          setInvalidationBanner("Data file has changed. Please reconfigure.");
+        }
+      } catch {
+        if (!isCurrentContract()) return;
+        store.invalidateContract();
+        setInvalidationBanner(`File '${qcbfSource.relativePath}' no longer exists.`);
       }
     };
 
     window.addEventListener("focus", handleFocus);
     return () => window.removeEventListener("focus", handleFocus);
-  }, [project, setAvailableFiles]);
+  }, [projectRoot, setAvailableFiles]);
 
   useEffect(() => {
+    const lease = captureProjectLease();
+    const isCurrent = () => !lease || isCurrentProjectLease(lease);
     async function validateContract() {
       const currentProject = useProjectStore.getState().project;
-      const qcbfSource = useVisualizationStore.getState().qcbfSource;
-      const joinConfig = useVisualizationStore.getState().joinConfig;
+      const { qcbfSource, joinConfig } = acceptedVisualizationSettings();
       if (!currentProject || !qcbfSource) return;
 
       if (joinConfig) {
+        const externalPath = externalSourcePath(joinConfig.externalSource);
         // Join-active path: call execute_join
         try {
-          const result = await invoke<{
-            columns: Array<{
-              name: string;
-              originalName: string;
-              source: "qcbf" | "external";
-              units: string;
-              inferredType: string;
-              levels: string[];
-              isIdentifier: boolean;
-            }>;
-            rowCount: number;
-            qcbfRowCount: number;
-            qcbfHash: string;
-            externalHash: string | null;
-          }>("execute_join", {
-            projectRoot: currentProject.projectMeta.rootPath,
-            qcbfRelativePath: qcbfSource.relativePath,
-            externalAbsolutePath: joinConfig.externalSource.absolutePath,
-            keys: joinConfig.keys,
-            dropRightOn: joinConfig.dropRightOn,
-            naTokens: joinConfig.naTokens,
-            sheetName: joinConfig.externalSource.sheetName,
-            delimiter: joinConfig.delimiter,
-          });
+          const result = await unwrap(
+            commands.executeJoin(
+              currentProject.activationGeneration,
+              qcbfSource.relativePath,
+              externalPath,
+              joinConfig.keys,
+              joinConfig.dropRightOn,
+              joinConfig.naTokens,
+              joinConfig.externalSource.sheetName,
+              joinConfig.delimiter,
+            ),
+          );
+          if (!isCurrent()) return;
           if (result.qcbfHash !== qcbfSource.fileHash) {
             useVisualizationStore.getState().invalidateContract();
             setInvalidationBanner("Data file has changed. Please reconfigure.");
             return;
           }
           if (result.externalHash !== joinConfig.externalSource.fileHash) {
-            useVisualizationStore.getState().setJoinConfig(null);
-            setInvalidationBanner(
-              "External data file has changed. Join configuration has been reset.",
+            useVisualizationStore.getState().setExternalSourceAvailability({
+              status: "changed",
+              savedPath: externalPath,
+              message:
+                "External data content changed. Relink and confirm before resetting dependent visualization setup.",
+            });
+            const qcbfOnly = await unwrap(
+              commands.loadQcbfData(currentProject.projectMeta.rootPath, qcbfSource.relativePath),
             );
+            if (!isCurrent()) return;
+            useVisualizationStore.getState().setInspection(qcbfOnly);
             return;
           }
+          useVisualizationStore.getState().setExternalSourceAvailability({
+            status: "available",
+            savedPath: externalPath,
+            message: null,
+          });
           useVisualizationStore.getState().setInspection(result);
         } catch {
-          useVisualizationStore.getState().invalidateContract();
-          setInvalidationBanner(`File '${qcbfSource.relativePath}' no longer exists.`);
+          if (!isCurrent()) return;
+          try {
+            const qcbfOnly = await unwrap(
+              commands.loadQcbfData(currentProject.projectMeta.rootPath, qcbfSource.relativePath),
+            );
+            if (!isCurrent()) return;
+            if (qcbfOnly.qcbfHash !== qcbfSource.fileHash) {
+              useVisualizationStore.getState().invalidateContract();
+              setInvalidationBanner("Data file has changed. Please reconfigure.");
+              return;
+            }
+            useVisualizationStore.getState().setInspection(qcbfOnly);
+            useVisualizationStore.getState().setExternalSourceAvailability({
+              status: "unreadable",
+              savedPath: externalPath,
+              message:
+                "The saved external visualization file is missing or unreadable. Relink it to restore joined data.",
+            });
+          } catch {
+            if (!isCurrent()) return;
+            useVisualizationStore.getState().invalidateContract();
+            setInvalidationBanner(`File '${qcbfSource.relativePath}' no longer exists.`);
+          }
           return;
         }
       } else {
         // qCBF-only path: call load_qcbf_data
         try {
-          const result = await invoke<{
-            columns: Array<{
-              name: string;
-              originalName: string;
-              source: "qcbf" | "external";
-              units: string;
-              inferredType: string;
-              levels: string[];
-              isIdentifier: boolean;
-            }>;
-            rowCount: number;
-            qcbfRowCount: number;
-            qcbfHash: string;
-            externalHash: string | null;
-          }>("load_qcbf_data", {
-            projectRoot: currentProject.projectMeta.rootPath,
-            relativePath: qcbfSource.relativePath,
-          });
+          const result = await unwrap(
+            commands.loadQcbfData(currentProject.projectMeta.rootPath, qcbfSource.relativePath),
+          );
+          if (!isCurrent()) return;
           if (result.qcbfHash !== qcbfSource.fileHash) {
             useVisualizationStore.getState().invalidateContract();
             setInvalidationBanner("Data file has changed. Please reconfigure.");
@@ -238,6 +242,7 @@ export default function VisualizationPage() {
           }
           useVisualizationStore.getState().setInspection(result);
         } catch {
+          if (!isCurrent()) return;
           useVisualizationStore.getState().invalidateContract();
           setInvalidationBanner(`File '${qcbfSource.relativePath}' no longer exists.`);
           return;
@@ -248,8 +253,8 @@ export default function VisualizationPage() {
   }, []);
 
   async function handleSelectDataNext() {
-    const joinConfig = useVisualizationStore.getState().joinConfig;
-    const qcbfSource = useVisualizationStore.getState().qcbfSource;
+    const lease = captureProjectLease();
+    const { joinConfig, qcbfSource } = acceptedVisualizationSettings();
     const project = useProjectStore.getState().project;
     if (!project || !qcbfSource) return;
 
@@ -260,30 +265,19 @@ export default function VisualizationPage() {
     ) {
       // Join active: call execute_join to produce merged schema
       try {
-        const result = await invoke<{
-          columns: Array<{
-            name: string;
-            originalName: string;
-            source: "qcbf" | "external";
-            units: string;
-            inferredType: string;
-            levels: string[];
-            isIdentifier: boolean;
-          }>;
-          rowCount: number;
-          qcbfRowCount: number;
-          qcbfHash: string;
-          externalHash: string | null;
-        }>("execute_join", {
-          projectRoot: project.projectMeta.rootPath,
-          qcbfRelativePath: qcbfSource.relativePath,
-          externalAbsolutePath: joinConfig.externalSource.absolutePath,
-          keys: joinConfig.keys,
-          dropRightOn: joinConfig.dropRightOn,
-          naTokens: joinConfig.naTokens,
-          sheetName: joinConfig.externalSource.sheetName,
-          delimiter: joinConfig.delimiter === "auto" ? null : joinConfig.delimiter,
-        });
+        const result = await unwrap(
+          commands.executeJoin(
+            project.activationGeneration,
+            qcbfSource.relativePath,
+            externalSourcePath(joinConfig.externalSource),
+            joinConfig.keys,
+            joinConfig.dropRightOn,
+            joinConfig.naTokens,
+            joinConfig.externalSource.sheetName,
+            joinConfig.delimiter === "auto" ? null : joinConfig.delimiter,
+          ),
+        );
+        if (lease && !isCurrentProjectLease(lease)) return;
         useVisualizationStore.getState().setInspection(result);
         // Reset column types, level orderings, axis assignment (schema changed)
         const types: Record<string, string> = {};
@@ -295,6 +289,7 @@ export default function VisualizationPage() {
         useVisualizationStore.getState().setAxisAssignment({ x: null, y: null, colorBy: null });
         useVisualizationStore.getState().setStage("columnTypes");
       } catch (err) {
+        if (lease && !isCurrentProjectLease(lease)) return;
         setError(`Join failed: ${err instanceof Error ? err.message : "Unknown error"}`);
       }
     } else {
@@ -328,7 +323,9 @@ export default function VisualizationPage() {
   }
 
   const nextDisabled =
-    (stage === "selectData" && !inspection) ||
+    (stage === "selectData" &&
+      (!inspection ||
+        (joinConfig !== null && externalSourceAvailability.status !== "available"))) ||
     (stage === "columnTypes" && Object.values(columnTypes).every((t) => t === "excluded"));
 
   const nextLabel =
@@ -355,9 +352,13 @@ export default function VisualizationPage() {
   return (
     <Stack
       data-testid="visualization-page"
+      className="visualization-page"
+      data-stage={stage}
       p="md"
-      h="calc(100vh - 128px)"
-      style={{ overflow: "hidden" }}
+      style={{
+        flexShrink: 0,
+        overflowY: "visible",
+      }}
     >
       <HeaderCard
         icon={IconChartDots}
@@ -366,6 +367,31 @@ export default function VisualizationPage() {
         color="orange"
         dataTestId="visualization-header"
       />
+
+      {["missing", "unreadable", "changed"].includes(externalSourceAvailability.status) && (
+        <Alert
+          icon={<IconAlertCircle size={16} />}
+          color="yellow"
+          title="External visualization data unavailable"
+          data-testid="visualization-missing-source-warning"
+        >
+          <Stack gap="xs">
+            <Text size="sm">{externalSourceAvailability.message}</Text>
+            <Code data-testid="visualization-missing-source-path" className="dataviz-path">
+              {externalSourceAvailability.savedPath}
+            </Code>
+            {stage !== "selectData" && (
+              <Button
+                variant="light"
+                onClick={() => setStage("selectData")}
+                data-testid="visualization-relink-btn"
+              >
+                Relink
+              </Button>
+            )}
+          </Stack>
+        </Alert>
+      )}
       {invalidationBanner && (
         <Alert icon={<IconAlertCircle size={16} />} color="red" data-testid="invalidation-banner">
           {invalidationBanner}
@@ -379,26 +405,28 @@ export default function VisualizationPage() {
 
       <Stepper
         active={activeStep}
+        size="sm"
+        aria-label="Visualization setup steps"
         data-testid="visualization-stepper"
         styles={{
-          root: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 },
+          root: {
+            display: "flex",
+            flexDirection: "column",
+            flex: 1,
+            minHeight: "auto",
+          },
           steps: {
             paddingBottom: "var(--mantine-spacing-md)",
-            borderBottom: colorScheme === "dark" ? "1px solid #373a40" : "1px solid #e9ecef",
-            boxShadow:
-              colorScheme === "dark"
-                ? "0 4px 6px -1px rgba(0, 0, 0, 0.3)"
-                : "0 4px 6px -1px rgba(0, 0, 0, 0.03)",
-            zIndex: 10,
+            borderBottom: "1px solid var(--mantine-color-default-border)",
+            flexWrap: "wrap",
+            rowGap: "var(--mantine-spacing-xs)",
           },
           content: {
             flex: 1,
-            minHeight: 0,
+            minHeight: "auto",
             display: "flex",
             flexDirection: "column",
-            overflow: "auto",
-            paddingRight: "16px",
-            paddingLeft: "4px",
+            overflow: "visible",
             paddingTop: "var(--mantine-spacing-md)",
           },
         }}
@@ -424,13 +452,8 @@ export default function VisualizationPage() {
         mt="md"
         data-testid="dataviz-stepper-buttons-group"
         style={{
-          borderTop: colorScheme === "dark" ? "1px solid #373a40" : "1px solid #e9ecef",
-          boxShadow:
-            colorScheme === "dark"
-              ? "0 -4px 6px -1px rgba(0, 0, 0, 0.3)"
-              : "0 -4px 6px -1px rgba(0, 0, 0, 0.03)",
+          borderTop: "1px solid var(--mantine-color-default-border)",
           paddingTop: "var(--mantine-spacing-md)",
-          zIndex: 10,
         }}
       >
         {activeStep > 0 && (

@@ -1,172 +1,140 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import {
   BidsAslMetadataBaseSchema,
   BidsAslMetadataSchema,
   DerivedMetadataGroupSchema,
   ImportProgressSchema,
-  ImportSnapshotSchema,
+  ImportRunSnapshotSchema,
   MetadataGroupSchema,
-  ModalityAliasSchema,
-  PathPatternSchema,
-  SessionAliasSchema,
   SourcestructureJsonSchema,
+  StagingModalitySchema,
+  StagingSubjectSchema,
+  PortableStagingComponentSchema,
   StagingEntrySchema,
   StudyParEntrySchema,
   StudyParJsonSchema,
-  SubjectRenameSchema,
-  SubjectRowSchema,
-  TokenAssignmentSchema,
-  TokenizerConfigSchema,
   validateBidsMetadataGroup,
 } from "./importSchemas";
 
-// ---------------------------------------------------------------------------
-// PathPatternSchema
-// ---------------------------------------------------------------------------
-describe("PathPatternSchema", () => {
-  it("accepts valid path pattern", () => {
-    const data = {
-      signature: "SUBJECT/FIXED/VARYING",
-      samplePath: "BAR/05022026_01/sernum-0001_ser-AAHead_Scout",
-      blocks: ["BAR", "05022026_01", "sernum-0001_ser-AAHead_Scout"],
-      uniqueNames: {
-        "0": ["BAR", "FOO"],
-        "1": ["05022026_01"],
-        "2": ["sernum-0001_ser-AAHead_Scout", "sernum-0002_ser-AAHead_Scout_MPR_sag"],
+const stagingVectors = JSON.parse(
+  readFileSync(resolve(process.cwd(), "test/fixtures/staging_identifier_vectors.json"), "utf8"),
+) as {
+  components: Array<{ value: string; valid: boolean }>;
+  subjects: Array<{ value: string; valid: boolean }>;
+  modalities: Array<{ value: string; valid: boolean }>;
+};
+
+describe("ImportRunSnapshotSchema", () => {
+  const snapshot = {
+    runId: "import-run-1",
+    lifecycle: "failed",
+    ownershipGeneration: 1,
+    profileId: "profile-1",
+    selectedSubjects: ["ONE"],
+    createdAtMs: 1,
+    updatedAtMs: 2,
+    exitEvidence: { exitCode: 1, successful: false },
+    subjectOutcomes: [
+      {
+        subject: "ONE",
+        outcome: "failed",
+        readyLockVerified: false,
+        rawdataVerified: false,
+        committed: false,
+        error: { code: "readyLockMissing", message: "missing", subject: "ONE" },
       },
-      count: 34,
-      depth: 3,
+    ],
+    error: { code: "finalization", message: "failed" },
+    terminalResult: "failed",
+  };
+  it("accepts camelCase authoritative terminal snapshots", () => {
+    expect(ImportRunSnapshotSchema.parse(snapshot)).toMatchObject({
+      runId: "import-run-1",
+      lifecycle: "failed",
+    });
+  });
+
+  it("accepts structured launch-time staging issues", () => {
+    const value = {
+      ...snapshot,
+      lifecycle: "failed",
+      terminalResult: "failed",
+      error: {
+        code: "preflight",
+        message: "Import staging preflight failed",
+        stagingIssues: [
+          {
+            code: "PORTABLE_COLLISION",
+            field: "destination",
+            entryIndex: 0,
+            conflictingEntryIndex: 1,
+            message: "Two entries collide",
+          },
+        ],
+      },
     };
-    expect(PathPatternSchema.parse(data)).toMatchObject(data);
+    expect(ImportRunSnapshotSchema.parse(value).error?.stagingIssues).toHaveLength(1);
   });
-
-  it("rejects count < 1", () => {
-    const data = {
-      signature: "A",
-      samplePath: "a",
-      blocks: ["a"],
-      uniqueNames: {},
-      count: 0,
-      depth: 1,
-    };
-    expect(() => PathPatternSchema.parse(data)).toThrow();
+  it("rejects PID/path/unknown wire authority", () => {
+    expect(ImportRunSnapshotSchema.safeParse({ ...snapshot, pid: 1 })).toMatchObject({
+      success: false,
+    });
   });
-
-  it("rejects depth < 1", () => {
-    const data = {
-      signature: "A",
-      samplePath: "a",
-      blocks: ["a"],
-      uniqueNames: {},
-      count: 1,
-      depth: 0,
-    };
-    expect(() => PathPatternSchema.parse(data)).toThrow();
+  it.each([
+    "preparing",
+    "running",
+    "finalizing",
+    "completed",
+    "failed",
+    "cancelling",
+    "cancelled",
+    "interrupted",
+  ] as const)("accepts lifecycle %s with matching terminal authority", (lifecycle) => {
+    const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(lifecycle);
+    expect(
+      ImportRunSnapshotSchema.safeParse({
+        ...snapshot,
+        lifecycle,
+        terminalResult: terminal ? lifecycle : undefined,
+      }).success,
+    ).toBe(true);
   });
-});
-
-// ---------------------------------------------------------------------------
-// TokenAssignmentSchema
-// ---------------------------------------------------------------------------
-describe("TokenAssignmentSchema", () => {
-  it("accepts valid assignment with null subBlockIndex", () => {
-    const data = { blockIndex: 0, subBlockIndex: null, tag: "Subject" };
-    expect(TokenAssignmentSchema.parse(data)).toMatchObject(data);
-  });
-
-  it("accepts valid assignment with numeric subBlockIndex", () => {
-    const data = { blockIndex: 2, subBlockIndex: 1, tag: "Modality" };
-    expect(TokenAssignmentSchema.parse(data)).toMatchObject(data);
-  });
-
-  it("defaults subBlockIndex to null when omitted", () => {
-    const data = { blockIndex: 0, tag: "Subject" };
-    const result = TokenAssignmentSchema.parse(data);
-    expect(result.subBlockIndex).toBeNull();
-  });
-
-  it("rejects invalid tag", () => {
-    const data = { blockIndex: 0, subBlockIndex: null, tag: "InvalidTag" };
-    expect(() => TokenAssignmentSchema.parse(data)).toThrow();
-  });
-
-  it("rejects negative blockIndex", () => {
-    const data = { blockIndex: -1, subBlockIndex: null, tag: "Subject" };
-    expect(() => TokenAssignmentSchema.parse(data)).toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// TokenizerConfigSchema
-// ---------------------------------------------------------------------------
-describe("TokenizerConfigSchema", () => {
-  it("accepts valid tokenizer config", () => {
-    const data = {
-      patternSignature: "SUBJECT/FIXED/VARYING",
-      folderHierarchy: ["^(.*)$", "^.*$", "^(.*)$", "^(.*)$"],
-      tokenOrdering: [1, 2, 3, 4],
-      assignments: [
-        { blockIndex: 0, subBlockIndex: null, tag: "Subject" },
-        { blockIndex: 2, subBlockIndex: null, tag: "Modality" },
-      ],
-    };
-    expect(TokenizerConfigSchema.parse(data)).toMatchObject(data);
-  });
-
-  it("rejects tokenOrdering with wrong length", () => {
-    const data = {
-      patternSignature: "A",
-      folderHierarchy: [],
-      tokenOrdering: [0, 1, 2],
-      assignments: [],
-    };
-    expect(() => TokenizerConfigSchema.parse(data)).toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// ModalityAliasSchema
-// ---------------------------------------------------------------------------
-describe("ModalityAliasSchema", () => {
-  it("accepts valid modality alias", () => {
-    const data = { captured: "t1_mpr_tra_iso", mapped: "T1w" };
-    expect(ModalityAliasSchema.parse(data)).toEqual(data);
-  });
-
-  it("accepts null mapped (Ignore)", () => {
-    const data = { captured: "PhoenixZIPReport", mapped: null };
-    expect(ModalityAliasSchema.parse(data)).toEqual(data);
-  });
-
-  it("rejects invalid modality name", () => {
-    const data = { captured: "something", mapped: "InvalidModality" };
-    expect(() => ModalityAliasSchema.parse(data)).toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// SessionAliasSchema
-// ---------------------------------------------------------------------------
-describe("SessionAliasSchema", () => {
-  it("accepts valid session alias", () => {
-    const data = { captured: "05022026_01", alias: "ASL_1", index: 1 };
-    expect(SessionAliasSchema.parse(data)).toEqual(data);
-  });
-
-  it("rejects index < 1", () => {
-    const data = { captured: "a", alias: "ASL_0", index: 0 };
-    expect(() => SessionAliasSchema.parse(data)).toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// SubjectRenameSchema
-// ---------------------------------------------------------------------------
-describe("SubjectRenameSchema", () => {
-  it("accepts valid subject rename", () => {
-    const data = { original: "BAR", target: "sub-BAR" };
-    expect(SubjectRenameSchema.parse(data)).toEqual(data);
+  it.each(["verified", "committed", "failed", "cancelled", "interrupted"] as const)(
+    "accepts subject outcome %s",
+    (outcome) => {
+      expect(
+        ImportRunSnapshotSchema.safeParse({
+          ...snapshot,
+          subjectOutcomes: [
+            {
+              ...snapshot.subjectOutcomes[0],
+              outcome,
+              committed: outcome === "committed",
+            },
+          ],
+        }).success,
+      ).toBe(true);
+    },
+  );
+  it("rejects mismatched terminal and subject authority", () => {
+    expect(
+      ImportRunSnapshotSchema.safeParse({ ...snapshot, terminalResult: "completed" }).success,
+    ).toBe(false);
+    expect(
+      ImportRunSnapshotSchema.safeParse({
+        ...snapshot,
+        subjectOutcomes: [{ ...snapshot.subjectOutcomes[0], subject: "OTHER" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      ImportRunSnapshotSchema.safeParse({
+        ...snapshot,
+        subjectOutcomes: [{ ...snapshot.subjectOutcomes[0], committed: true }],
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -246,13 +214,25 @@ describe("BidsAslMetadataSchema", () => {
     expect(pasl.LabelingType).toBe("PASL");
   });
 
-  it("rejects invalid BolusCutOffTechnique", () => {
-    expect(() =>
-      BidsAslMetadataSchema.parse({
+  it.each(["Q2TIPS", "QUIPSS", "QUIPSSII", "PICORE", "Custom technique"])(
+    "preserves BolusCutOffTechnique string %s in metadata and studyPar",
+    (BolusCutOffTechnique) => {
+      const data = {
         ...validBase,
-        BolusCutOffTechnique: "InvalidTechnique" as any,
-      }),
-    ).toThrow();
+        ArterialSpinLabelingType: "PASL",
+        BolusCutOffFlag: true,
+        BolusCutOffDelayTime: 1.675,
+        BolusCutOffTechnique,
+      };
+      expect(BidsAslMetadataSchema.parse(data).BolusCutOffTechnique).toBe(BolusCutOffTechnique);
+      expect(StudyParEntrySchema.parse(data).BolusCutOffTechnique).toBe(BolusCutOffTechnique);
+    },
+  );
+
+  it.each([1, true, [], {}])("rejects non-string BolusCutOffTechnique %j", (value) => {
+    expect(
+      BidsAslMetadataSchema.safeParse({ ...validBase, BolusCutOffTechnique: value }).success,
+    ).toBe(false);
   });
 
   it("rejects invalid M0_GMScaleFactor <= 0", () => {
@@ -283,73 +263,6 @@ describe("BidsAslMetadataSchema", () => {
     expect(() => BidsAslMetadataSchema.parse({ ...validBase, SliceTiming: "1, a, 3" })).toThrow();
   });
 
-  it("enforces matching number of elements between PostLabelingDelay and BolusCutOffDelayTime if multiple values are provided", () => {
-    // Valid: both single values
-    expect(
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        PostLabelingDelay: 1.8,
-        BolusCutOffDelayTime: 0.8,
-      }),
-    ).toMatchObject({
-      PostLabelingDelay: 1.8,
-      BolusCutOffDelayTime: 0.8,
-    });
-
-    // Valid: both arrays of same length
-    expect(
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        PostLabelingDelay: [1.8, 2.0],
-        BolusCutOffDelayTime: [0.8, 0.9],
-      }),
-    ).toMatchObject({
-      PostLabelingDelay: [1.8, 2.0],
-      BolusCutOffDelayTime: [0.8, 0.9],
-    });
-
-    // Invalid: array vs single
-    expect(() =>
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        PostLabelingDelay: [1.8, 2.0],
-        BolusCutOffDelayTime: 0.8,
-      }),
-    ).toThrow();
-
-    // Invalid: differing array lengths
-    expect(() =>
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        PostLabelingDelay: [1.8, 2.0],
-        BolusCutOffDelayTime: [0.8, 0.9, 1.0],
-      }),
-    ).toThrow();
-  });
-
-  it("enforces matching zero index positions between PostLabelingDelay and BolusCutOffDelayTime", () => {
-    // Valid: matching zero positions
-    expect(
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        PostLabelingDelay: [1.8, 0, 2.0],
-        BolusCutOffDelayTime: [0.8, 0, 0.9],
-      }),
-    ).toMatchObject({
-      PostLabelingDelay: [1.8, 0, 2.0],
-      BolusCutOffDelayTime: [0.8, 0, 0.9],
-    });
-
-    // Invalid: mismatching zero positions
-    expect(() =>
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        PostLabelingDelay: [1.8, 0, 2.0],
-        BolusCutOffDelayTime: [0.8, 0.9, 0],
-      }),
-    ).toThrow();
-  });
-
   it("accepts ASLContext with comma-separated control,label,m0scan,deltam tokens", () => {
     expect(
       BidsAslMetadataSchema.parse({ ...validBase, ASLContext: "m0scan,deltam" }),
@@ -376,6 +289,104 @@ describe("BidsAslMetadataSchema", () => {
     ).toThrow();
   });
 
+  it.each(["control,,label", ",control,label", "control,label,", "control, ,label"])(
+    "rejects empty ASLContext entries in DICOM groups and studyPar: %s",
+    (ASLContext) => {
+      const data = { ...validBase, ASLContext, M0Type: "Separate" as const };
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        const result = schema.safeParse(data);
+        expect(result.success).toBe(false);
+        if (!result.success) expect(result.error.issues[0].path).toEqual(["ASLContext"]);
+      }
+      expect(validateBidsMetadataGroup(data)).not.toEqual([]);
+    },
+  );
+
+  it.each(["control", "deltam", " control , label "])(
+    "preserves valid scalar/pattern ASLContext %j with optional DICOM overrides absent",
+    (ASLContext) => {
+      const data = { ...validBase, ASLContext, M0Type: "Absent" as const };
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        expect(schema.parse(data)).toEqual(data);
+      }
+      expect(validateBidsMetadataGroup(data)).toEqual([]);
+    },
+  );
+
+  it.each([undefined, false, true])(
+    "requires an explicit PASL BolusCutOffFlag in DICOM groups and studyPar: %s",
+    (BolusCutOffFlag) => {
+      const data = {
+        ...validBase,
+        ArterialSpinLabelingType: "PASL" as const,
+        BolusCutOffFlag,
+        ...(BolusCutOffFlag && {
+          BolusCutOffDelayTime: 0.8,
+          BolusCutOffTechnique: "Q2TIPS",
+        }),
+      };
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        expect(schema.safeParse(data).success).toBe(BolusCutOffFlag !== undefined);
+      }
+      expect(validateBidsMetadataGroup(data).length > 0).toBe(BolusCutOffFlag === undefined);
+    },
+  );
+
+  it.each([undefined, null, "", "100", 0, -1, NaN, Infinity, -Infinity, [], {}])(
+    "rejects missing/invalid M0Estimate in DICOM groups and studyPar: %s",
+    (M0Estimate) => {
+      const data = { ...validBase, ASLContext: "deltam", M0Type: "Estimate" as const, M0Estimate };
+      expect(BidsAslMetadataBaseSchema.safeParse(data).success).toBe(M0Estimate === undefined);
+      for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+        const result = schema.safeParse(data);
+        expect(result.success).toBe(false);
+        if (!result.success) expect(result.error.issues[0].path).toEqual(["M0Estimate"]);
+      }
+      if (M0Estimate === undefined || typeof M0Estimate === "number") {
+        expect(validateBidsMetadataGroup({ ...data, M0Estimate })).not.toEqual([]);
+      }
+    },
+  );
+
+  it("accepts a positive numeric M0Estimate in DICOM groups and studyPar", () => {
+    const data = {
+      ...validBase,
+      ASLContext: "deltam",
+      M0Type: "Estimate" as const,
+      M0Estimate: 100.5,
+    };
+    for (const schema of [BidsAslMetadataSchema, StudyParEntrySchema]) {
+      expect(schema.parse(data)).toEqual(data);
+    }
+    expect(validateBidsMetadataGroup(data)).toEqual([]);
+  });
+
+  it.each([{ ArterialSpinLabelingType: "PASL" }, { M0Type: "Estimate" }])(
+    "keeps BIDS-direct sparse base metadata permissive: %j",
+    (data) => {
+      expect(BidsAslMetadataBaseSchema.parse(data)).toEqual(data);
+      expect(BidsAslMetadataSchema.safeParse(data).success).toBe(false);
+      expect(StudyParEntrySchema.safeParse(data).success).toBe(false);
+    },
+  );
+
+  it.each([undefined, 1, 30])("accepts optional TotalAcquiredPairs: %s", (TotalAcquiredPairs) => {
+    expect(BidsAslMetadataSchema.safeParse({ ...validBase, TotalAcquiredPairs }).success).toBe(
+      true,
+    );
+  });
+
+  it.each([0, -1, 1.5, NaN, Infinity, "30"])(
+    "rejects invalid TotalAcquiredPairs: %s",
+    (TotalAcquiredPairs) => {
+      const result = BidsAslMetadataSchema.safeParse({ ...validBase, TotalAcquiredPairs });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues[0].path).toEqual(["TotalAcquiredPairs"]);
+      }
+    },
+  );
+
   it("accepts ASLContext: null on BaseSchema (RI2: legacy sidecars ship null)", () => {
     // BidsAslMetadataBaseSchema (no superRefine) must accept null at the
     // Zod layer so groups are not dropped via `skipped`. The full
@@ -390,26 +401,6 @@ describe("BidsAslMetadataSchema", () => {
     const { ASLContext: _omit, ...noCtx } = validBase;
     const parsed = BidsAslMetadataBaseSchema.parse(noCtx);
     expect(parsed.ASLContext).toBeUndefined();
-  });
-
-  it("rejects M0Type 'Included' when ASLContext does not contain m0scan", () => {
-    expect(() =>
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        ASLContext: "control,label",
-        M0Type: "Included",
-      }),
-    ).toThrow();
-  });
-
-  it("accepts M0Type 'separate' when ASLContext does not contain m0scan", () => {
-    expect(
-      BidsAslMetadataSchema.parse({
-        ...validBase,
-        ASLContext: "control,label",
-        M0Type: "Separate",
-      }),
-    ).toMatchObject({ M0Type: "Separate" });
   });
 
   it("rejects PostLabelingDelay, BolusCutOffDelayTime, and LabelingDuration values outside [0.01, 10] range (excluding 0)", () => {
@@ -481,17 +472,6 @@ describe("validateBidsMetadataGroup", () => {
       M0Type: "Included",
     });
     expect(errors).toContain(
-      "M0 Type cannot be 'Included' when ASL Context does not contain 'm0scan'.",
-    );
-  });
-
-  it("auto-accepts M0Type 'Included' when m0scan is in ASLContext", () => {
-    const errors = validateBidsMetadataGroup({
-      ...validData,
-      M0Type: "Included",
-      ASLContext: "m0scan,deltam",
-    });
-    expect(errors).not.toContain(
       "M0 Type cannot be 'Included' when ASL Context does not contain 'm0scan'.",
     );
   });
@@ -616,28 +596,41 @@ describe("validateBidsMetadataGroup", () => {
     expect(errors).toContain("Slice Timing is required when MR Acquisition Type is 2D.");
   });
 
-  it("flags mismatch in number of elements for PostLabelingDelay and BolusCutOffDelayTime when multiple values are provided", () => {
-    const data = {
-      ...validData,
-      PostLabelingDelay: [1.8, 2.0],
-      BolusCutOffDelayTime: [0.8],
-    };
-    const errors = validateBidsMetadataGroup(data);
-    expect(errors).toContain(
-      "Post Labeling Delay and Bolus Cut Off Delay Time must have the same number of elements.",
-    );
+  it.each([
+    { PostLabelingDelay: 1.8, BolusCutOffDelayTime: 0.8 },
+    { PostLabelingDelay: 1.8, BolusCutOffDelayTime: [0.7, 1.6] },
+    { PostLabelingDelay: [1.8], BolusCutOffDelayTime: [0.7, 1.6] },
+    { PostLabelingDelay: [1.8, 2.0], BolusCutOffDelayTime: 0.8 },
+    { PostLabelingDelay: [0, 1.8, 1.8, 2.0], BolusCutOffDelayTime: [0.7, 1.6] },
+    { PostLabelingDelay: 1.8, BolusCutOffDelayTime: [0, 0.8] },
+  ])("accepts bolus pulse timings independently of PLD volumes: %j", (delays) => {
+    expect(
+      validateBidsMetadataGroup({
+        ...validData,
+        ArterialSpinLabelingType: "PASL",
+        BolusCutOffFlag: true,
+        BolusCutOffTechnique: "Q2TIPS",
+        ...delays,
+      }),
+    ).toEqual([]);
   });
 
-  it("flags mismatch in zero positions for PostLabelingDelay and BolusCutOffDelayTime", () => {
-    const data = {
-      ...validData,
-      PostLabelingDelay: [1.8, 0, 2.0],
-      BolusCutOffDelayTime: [0.8, 0.9, 0],
-    };
-    const errors = validateBidsMetadataGroup(data);
-    expect(errors).toContain(
-      "Zeros in Post Labeling Delay and Bolus Cut Off Delay Time must be at the same positions.",
-    );
+  it.each([
+    { BolusCutOffDelayTime: -0.1 },
+    { BolusCutOffDelayTime: NaN },
+    { BolusCutOffDelayTime: Infinity },
+    { BolusCutOffDelayTime: -Infinity },
+    { BolusCutOffDelayTime: [0.8, Infinity] },
+    { BolusCutOffDelayTime: [0.8, NaN] },
+    { BolusCutOffDelayTime: [1.6, 0.7] },
+  ])("rejects invalid bolus pulse timings: %j", (delays) => {
+    const result = BidsAslMetadataSchema.safeParse({ ...validData, ...delays });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.every((issue) => issue.path[0] === "BolusCutOffDelayTime")).toBe(
+        true,
+      );
+    }
   });
 
   it("flags values outside [0.01, 10] range (excluding 0) for ASL parameters", () => {
@@ -744,6 +737,7 @@ describe("StudyParJsonSchema", () => {
         {
           SubjectRegExp: "^BAR$",
           ArterialSpinLabelingType: "PASL",
+          BolusCutOffFlag: false,
           MRAcquisitionType: "3D",
           PostLabelingDelay: [1.8],
           MagneticFieldStrength: 3,
@@ -952,30 +946,37 @@ describe("MetadataGroupSchema", () => {
 });
 
 // ---------------------------------------------------------------------------
-// SubjectRowSchema
+// StagingEntrySchema
 // ---------------------------------------------------------------------------
-describe("SubjectRowSchema", () => {
-  it("accepts valid subject row", () => {
-    const data = {
-      id: "BAR/01",
-      subject: "BAR",
-      session: "01",
-      groupId: "global-defaults",
-    };
-    expect(SubjectRowSchema.parse(data)).toEqual(data);
+describe("staging identifier schemas", () => {
+  it("matches shared component, subject, and modality vectors", () => {
+    for (const vector of stagingVectors.components) {
+      expect(PortableStagingComponentSchema.safeParse(vector.value).success, vector.value).toBe(
+        vector.valid,
+      );
+    }
+    for (const vector of stagingVectors.subjects) {
+      expect(StagingSubjectSchema.safeParse(vector.value).success, vector.value).toBe(vector.valid);
+    }
+    for (const vector of stagingVectors.modalities) {
+      expect(StagingModalitySchema.safeParse(vector.value).success, vector.value).toBe(
+        vector.valid,
+      );
+    }
   });
 });
 
-// ---------------------------------------------------------------------------
-// StagingEntrySchema
-// ---------------------------------------------------------------------------
 describe("StagingEntrySchema", () => {
   it("accepts valid staging entry", () => {
     const data = {
       subject: "BAR",
       session: "01",
       run: "01",
+      runAlias: "ASL1",
       modality: "T1w",
+      originalSubject: "BAR",
+      originalSession: "01",
+      originalRun: "01",
       sourcePath: "/path/to/BAR/05022026_01/sernum-0024_ser-t1_mpr_tra_iso",
     };
     expect(StagingEntrySchema.parse(data)).toEqual(data);
@@ -1118,56 +1119,5 @@ describe("DerivedMetadataGroupSchema", () => {
       },
     };
     expect(() => DerivedMetadataGroupSchema.parse(data)).toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// ImportSnapshotSchema
-// ---------------------------------------------------------------------------
-describe("ImportSnapshotSchema", () => {
-  const validSnapshot = {
-    sourceDataPath: "/data/sourcedata",
-    pathPatterns: [
-      {
-        signature: "SUBJECT/MODALITY",
-        samplePath: "sub-01/M0",
-        blocks: ["sub-01", "M0"],
-        uniqueNames: { 0: ["sub-01"], 1: ["M0"] },
-        count: 1,
-        depth: 2,
-      },
-    ],
-    tokenizerConfigs: {},
-    bMatchDirectories: false,
-    modalityAliases: [],
-    sessionAliases: [],
-    runAliases: [],
-    subjectRenames: [],
-    metadataGroups: [
-      {
-        id: "grp-1",
-        label: "default",
-        bidsParams: {},
-      },
-    ],
-    subjectRows: [],
-  };
-
-  it("parses a valid snapshot", () => {
-    const parsed = ImportSnapshotSchema.parse(validSnapshot);
-    expect(parsed.sourceDataPath).toBe("/data/sourcedata");
-  });
-
-  it("accepts selectedProfileId", () => {
-    const parsed = ImportSnapshotSchema.parse({
-      ...validSnapshot,
-      selectedProfileId: "abc-123",
-    });
-    expect(parsed.selectedProfileId).toBe("abc-123");
-  });
-
-  it("omits selectedProfileId when not provided", () => {
-    const parsed = ImportSnapshotSchema.parse(validSnapshot);
-    expect(parsed.selectedProfileId).toBeUndefined();
   });
 });

@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { TestMantineProvider as MantineProvider } from "../../test/render";
+import { afterEach, describe, expect, it } from "vitest";
 
 import WelcomeCard from "./WelcomeCard";
 
@@ -9,7 +9,7 @@ describe("WelcomeCard", () => {
 
   it("renders onboarding heading and numbered setup steps", () => {
     render(
-      <MantineProvider>
+      <MantineProvider env="test">
         <WelcomeCard onOpenSettings={() => {}} />
       </MantineProvider>,
     );
@@ -25,18 +25,9 @@ describe("WelcomeCard", () => {
     expect(screen.getByTestId("welcome-card-project-types")).toBeInTheDocument();
     expect(screen.getByTestId("welcome-card-project-types")).toHaveTextContent(/dicom projects/i);
     expect(screen.getByTestId("welcome-card-project-types")).toHaveTextContent(/bids projects/i);
-  });
-
-  it("calls onOpenSettings when Open Settings is clicked", () => {
-    const onOpenSettings = vi.fn();
-
-    render(
-      <MantineProvider>
-        <WelcomeCard onOpenSettings={onOpenSettings} />
-      </MantineProvider>,
+    expect(screen.getByTestId("welcome-card-project-types")).toHaveTextContent(
+      /Use existing BIDS images without DICOM conversion/i,
     );
-
-    fireEvent.click(screen.getByTestId("welcome-open-settings-btn"));
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("welcome-card-project-types")).not.toHaveTextContent(/skip import/i);
   });
 });

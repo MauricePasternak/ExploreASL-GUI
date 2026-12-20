@@ -1,15 +1,19 @@
 import { Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { invoke } from "@tauri-apps/api/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useGlobalStore } from "../stores/globalStore";
 import { useImportStore } from "../stores/importStore";
 import { useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
 import { claimStartupUpdateCheck } from "../lib/updateStartup";
+import { cancelImportRun } from "../lib/importEvents";
+import { reconcileImportTerminal } from "../lib/importTerminalCoordinator";
+import { showErrorNotification } from "../lib/errorNotifications";
+import { isActiveRunPhase, isImportActive } from "../lib/runActivity";
 
 const UPDATE_AVAILABLE_NOTIFICATION_ID = "application-update-available";
 const UPDATE_PROGRESS_NOTIFICATION_ID = "application-update-progress";
@@ -19,33 +23,17 @@ const UPDATE_CHECK_TIMEOUT_MS = 30_000;
 interface UpdateManagerProps {
   /** Test-only override. Production callers rely on the build and E2E environment. */
   enabled?: boolean;
+  renderSettings?: (updateCheckControls: ReactNode) => ReactNode;
 }
 
 function checkEnabled(enabled: boolean | undefined) {
   return enabled ?? (import.meta.env.PROD && import.meta.env.VITE_E2E !== "1");
 }
 
-function updateErrorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function showUpdateError(title: string, message: string) {
-  notifications.show({
-    id: UPDATE_ERROR_NOTIFICATION_ID,
-    color: "red",
-    title,
-    message,
-    autoClose: 10_000,
-    position: "bottom-right",
-  });
-}
-
 function activeWork() {
-  const processingPhase = useProcessingStore.getState().processingPhase;
-  const { importPhase, importRunning } = useImportStore.getState();
   return {
-    processing: processingPhase === "preparing" || processingPhase === "running",
-    importing: importPhase === "preparing" || importPhase === "running" || importRunning,
+    processing: isActiveRunPhase(useProcessingStore.getState().processingPhase),
+    importing: isImportActive(useImportStore.getState()),
   };
 }
 
@@ -55,10 +43,14 @@ function progressMessage(downloaded: number, contentLength: number | undefined, 
   return `Downloading update… ${Math.min(100, Math.round((downloaded / contentLength) * 100))}%`;
 }
 
-export default function UpdateManager({ enabled }: UpdateManagerProps) {
+export default function UpdateManager({ enabled, renderSettings }: UpdateManagerProps) {
+  const updaterEnabled = checkEnabled(enabled);
   const [update, setUpdate] = useState<Update | null>(null);
   const [confirmationOpen, setConfirmationOpen] = useState(false);
   const [preparingUpdate, setPreparingUpdate] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [manualCheckResult, setManualCheckResult] = useState<string | null>(null);
+  const checkNowRef = useRef<(() => void) | null>(null);
   const updateRef = useRef<Update | null>(null);
   const notificationVisibleRef = useRef(false);
   const updateIntentRef = useRef<"idle" | "confirming" | "preparing" | "installing">("idle");
@@ -96,6 +88,7 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
     });
 
     try {
+      await useProjectStore.getState().saveProject();
       await availableUpdate.download((event: DownloadEvent) => {
         if (event.event === "Started") {
           contentLength = event.data.contentLength;
@@ -116,10 +109,12 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
       const { processing, importing } = activeWork();
       if (useProjectStore.getState().isDirty || processing || importing) {
         notifications.hide(UPDATE_PROGRESS_NOTIFICATION_ID);
-        showUpdateError(
-          "Update not installed",
-          "Project changes or active work started while the update downloaded. Finish or save that work, then restart ExploreASL GUI to check again.",
-        );
+        showErrorNotification({
+          id: UPDATE_ERROR_NOTIFICATION_ID,
+          title: "Update not installed",
+          message: "Project changes or active work started while the update downloaded.",
+          details: "Finish or save that work, then use Settings → Updates → Check now to retry.",
+        });
         updateIntentRef.current = "idle";
         installationStartedRef.current = false;
         return;
@@ -136,10 +131,14 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
       await availableUpdate.install();
     } catch (error) {
       notifications.hide(UPDATE_PROGRESS_NOTIFICATION_ID);
-      showUpdateError(
-        "Update failed",
-        `Version ${availableUpdate.version} could not be downloaded or installed: ${updateErrorMessage(error, "unknown error")}`,
-      );
+      showErrorNotification({
+        id: UPDATE_ERROR_NOTIFICATION_ID,
+        title: "Update failed",
+        message: `Version ${availableUpdate.version} could not be downloaded or installed.`,
+        details:
+          "Check your connection and free disk space, then use Settings → Updates → Check now to retry.",
+        error,
+      });
       updateIntentRef.current = "idle";
       installationStartedRef.current = false;
       return;
@@ -153,16 +152,19 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
       await relaunch();
     } catch (error) {
       notifications.hide(UPDATE_PROGRESS_NOTIFICATION_ID);
-      showUpdateError(
-        "Update installed",
-        `Version ${availableUpdate.version} is installed. Restart ExploreASL GUI to finish: ${updateErrorMessage(error, "restart failed")}`,
-      );
+      showErrorNotification({
+        id: UPDATE_ERROR_NOTIFICATION_ID,
+        title: "Update installed",
+        message: `Version ${availableUpdate.version} is installed, but automatic restart failed.`,
+        details: "Restart ExploreASL GUI manually to finish the update.",
+        error,
+      });
     }
   }, []);
 
   const requestUpdate = useCallback(
     (availableUpdate: Update) => {
-      if (updateIntentRef.current !== "idle") return;
+      if (updateRef.current !== availableUpdate || updateIntentRef.current !== "idle") return;
 
       const { processing, importing } = activeWork();
       if (useProjectStore.getState().isDirty || processing || importing) {
@@ -190,12 +192,18 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
         await useProcessingStore.getState().killProcessing();
       }
       if (importing) {
-        await invoke("stop_active_import");
-        useImportStore.getState().cancelImport();
+        const importState = useImportStore.getState();
+        if (
+          !importState.activeRunId ||
+          !["preparing", "running"].includes(importState.importPhase)
+        ) {
+          throw new Error("Import finalization must finish before installing an update.");
+        }
+        const snapshot = await cancelImportRun(importState.activeRunId);
+        useImportStore.getState().reconcileImportRunSnapshot(snapshot);
+        await reconcileImportTerminal(snapshot.runId);
       }
-      if (useProjectStore.getState().isDirty) {
-        await useProjectStore.getState().saveProject();
-      }
+      await useProjectStore.getState().saveProject();
 
       const activeAfterPreparation = activeWork();
       if (
@@ -208,10 +216,14 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
         );
       }
     } catch (error) {
-      showUpdateError(
-        "Update not started",
-        `Could not safely prepare the application for update: ${updateErrorMessage(error, "unknown error")}`,
-      );
+      showErrorNotification({
+        id: UPDATE_ERROR_NOTIFICATION_ID,
+        title: "Update not started",
+        message: "The application could not safely prepare for the update.",
+        details:
+          "Wait for import finalization to finish, stop any active work, and save project changes before retrying.",
+        error,
+      });
       updateIntentRef.current = "idle";
       preparationStartedRef.current = false;
       setPreparingUpdate(false);
@@ -226,19 +238,40 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
   }, [installUpdate, releaseAvailableUpdate, update]);
 
   useEffect(() => {
+    if (!updaterEnabled) return;
+
     let disposed = false;
+    let checkInProgress = false;
 
-    queueMicrotask(() => {
-      if (disposed || !checkEnabled(enabled) || !claimStartupUpdateCheck()) return;
+    function runCheck(manual: boolean) {
+      if (disposed || checkInProgress) return;
+      if (updateIntentRef.current !== "idle") {
+        if (manual) setManualCheckResult("An update is already in progress.");
+        return;
+      }
 
+      checkInProgress = true;
+      if (manual) {
+        notifications.hide(UPDATE_AVAILABLE_NOTIFICATION_ID);
+        setManualCheckResult(null);
+      }
+      setChecking(true);
       void check({ timeout: UPDATE_CHECK_TIMEOUT_MS })
         .then((availableUpdate) => {
-          if (!availableUpdate) return;
           if (disposed) {
-            void availableUpdate.close().catch(() => undefined);
+            if (availableUpdate) void availableUpdate.close().catch(() => undefined);
+            return;
+          }
+          if (!availableUpdate) {
+            if (manual) setManualCheckResult("ExploreASL GUI is up to date.");
             return;
           }
 
+          if (manual) {
+            setManualCheckResult(
+              `Version ${availableUpdate.version} is available. Close Settings to update.`,
+            );
+          }
           updateRef.current = availableUpdate;
           notificationVisibleRef.current = true;
           setUpdate(availableUpdate);
@@ -257,21 +290,47 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
                 </Button>
               </Group>
             ),
-            autoClose: 10_000,
+            autoClose: manual ? false : 10_000,
             position: "bottom-right",
             onClose: () => {
               notificationVisibleRef.current = false;
+              if (manual && !disposed) {
+                setManualCheckResult(`Version ${availableUpdate.version} is available.`);
+              }
               releaseAvailableUpdate(availableUpdate);
             },
           });
         })
         .catch((error: unknown) => {
-          if (!disposed) console.warn("[updater] startup update check failed", error);
+          if (disposed) return;
+          console.warn(`[updater] ${manual ? "manual" : "startup"} update check failed`, error);
+          if (manual) {
+            setManualCheckResult(
+              "Could not check for updates. Check your connection and try again.",
+            );
+          }
+        })
+        .finally(() => {
+          checkInProgress = false;
+          if (!disposed) setChecking(false);
         });
+    }
+
+    checkNowRef.current = () => runCheck(true);
+    queueMicrotask(() => {
+      if (
+        disposed ||
+        !useGlobalStore.getState().settings.checkForUpdatesAutomatically ||
+        !claimStartupUpdateCheck()
+      ) {
+        return;
+      }
+      runCheck(false);
     });
 
     return () => {
       disposed = true;
+      checkNowRef.current = null;
       notifications.hide(UPDATE_AVAILABLE_NOTIFICATION_ID);
       const availableUpdate = updateRef.current;
       if (availableUpdate && updateIntentRef.current !== "installing") {
@@ -279,14 +338,11 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
         void availableUpdate.close().catch(() => undefined);
       }
     };
-  }, [enabled, releaseAvailableUpdate, requestUpdate]);
+  }, [updaterEnabled, releaseAvailableUpdate, requestUpdate]);
 
-  const processingPhase = useProcessingStore((state) => state.processingPhase);
-  const importPhase = useImportStore((state) => state.importPhase);
-  const importRunning = useImportStore((state) => state.importRunning);
+  const processing = useProcessingStore((state) => isActiveRunPhase(state.processingPhase));
+  const importing = useImportStore(isImportActive);
   const dirty = useProjectStore((state) => state.isDirty);
-  const processing = processingPhase === "preparing" || processingPhase === "running";
-  const importing = importPhase === "preparing" || importPhase === "running" || importRunning;
   const confirmationAction =
     processing || importing
       ? dirty
@@ -304,40 +360,67 @@ export default function UpdateManager({ enabled }: UpdateManagerProps) {
     .filter(Boolean)
     .join(" ");
 
+  function cancelUpdate() {
+    if (preparingUpdate) return;
+    updateIntentRef.current = "idle";
+    setConfirmationOpen(false);
+    if (update) releaseAvailableUpdate(update);
+  }
+
   return (
-    <Modal
-      opened={confirmationOpen}
-      onClose={() => !preparingUpdate && setConfirmationOpen(false)}
-      title="Prepare for update"
-      centered
-      withCloseButton={false}
-      data-testid="update-confirmation-modal"
-    >
-      <Stack gap="md" data-testid="update-manager">
-        <Text>{confirmationMessage}</Text>
-        <Group justify="flex-end">
+    <>
+      {renderSettings?.(
+        <>
           <Button
             variant="default"
-            onClick={() => {
-              updateIntentRef.current = "idle";
-              setConfirmationOpen(false);
-              if (update) releaseAvailableUpdate(update);
-            }}
-            disabled={preparingUpdate}
-            data-testid="update-confirmation-cancel"
+            onClick={() => checkNowRef.current?.()}
+            loading={checking}
+            disabled={!updaterEnabled || confirmationOpen}
+            data-testid="settings-check-for-updates"
           >
-            Cancel
+            Check now
           </Button>
-          <Button
-            color="red"
-            onClick={() => void confirmUpdate()}
-            loading={preparingUpdate}
-            data-testid="update-confirmation-confirm"
-          >
-            {confirmationAction}
-          </Button>
-        </Group>
-      </Stack>
-    </Modal>
+          {updaterEnabled ? (
+            <Text size="sm" role="status" data-testid="settings-update-check-result">
+              {manualCheckResult}
+            </Text>
+          ) : (
+            <Text size="sm" c="dimmed" data-testid="settings-updates-unavailable">
+              Update checks are only available in production builds.
+            </Text>
+          )}
+        </>,
+      )}
+      <Modal
+        opened={confirmationOpen}
+        onClose={cancelUpdate}
+        title="Prepare for update"
+        centered
+        withCloseButton={false}
+        data-testid="update-confirmation-modal"
+      >
+        <Stack gap="md" data-testid="update-manager">
+          <Text>{confirmationMessage}</Text>
+          <Group justify="flex-end">
+            <Button
+              variant="default"
+              onClick={cancelUpdate}
+              disabled={preparingUpdate}
+              data-testid="update-confirmation-cancel"
+            >
+              Cancel
+            </Button>
+            <Button
+              color="red"
+              onClick={() => void confirmUpdate()}
+              loading={preparingUpdate}
+              data-testid="update-confirmation-confirm"
+            >
+              {confirmationAction}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
   );
 }

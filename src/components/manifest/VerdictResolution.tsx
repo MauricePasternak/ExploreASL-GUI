@@ -1,14 +1,15 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { comboboxTestIds } from "../common/comboboxTestIds";
+import { segmentedControlTestIds } from "../common/segmentedControlTestIds";
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import {
   Badge,
   Box,
   Button,
   Group,
-  Popover,
+  NativeSelect,
   SegmentedControl,
   Select,
   Stack,
-  Table,
   Text,
   TextInput,
 } from "@mantine/core";
@@ -16,12 +17,19 @@ import { DataTable, type DataTableColumn } from "mantine-datatable";
 
 import { FAIL_REASON_LABELS } from "../../schemas/manifestSchemas";
 import type { ManifestFailReason, ManifestVerdict, Reviewer } from "../../schemas/project";
-import { aggregateMotionBySubject } from "../../lib/manifestQc";
-import { fetchLogContent, type LogContent } from "../../lib/logViewer";
-import { useManifestStore, type ManifestDisagreement } from "../../stores/manifestStore";
+import {
+  resolvedVerdict,
+  useManifestStore,
+  type ManifestDisagreement,
+  type ReviewUnit,
+} from "../../stores/manifestStore";
 import { useProjectStore } from "../../stores/projectStore";
 import LogViewerModal from "../processing/LogViewerModal";
+import { useLogViewer } from "../processing/useLogViewer";
 import ReportViewerModal from "../processing/ReportViewerModal";
+import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
+import QcMetricsPopover from "./QcMetricsPopover";
+import "./Manifest.css";
 
 interface ResolutionRow extends ManifestDisagreement {
   subject: string;
@@ -31,162 +39,225 @@ interface ResolutionRow extends ManifestDisagreement {
 
 type PendingFail = { reason?: ManifestFailReason; notes?: string };
 
+export interface ResolutionDrafts {
+  pendingFails: Record<string, PendingFail>;
+  notes: Record<string, string>;
+}
+
 interface VerdictResolutionProps {
-  disagreements?: ManifestDisagreement[];
+  disagreements: ManifestDisagreement[];
+  draftState: [ResolutionDrafts, Dispatch<SetStateAction<ResolutionDrafts>>];
 }
 
 const EMPTY_RUN_ERROR_MAP: Record<string, boolean> = {};
 const EMPTY_REVIEWERS: Reviewer[] = [];
 
-function parseSubjectSession(subjectSession: string) {
-  const [subject, session = "01"] = subjectSession.split("_");
-  return { subject, session };
-}
-
 function isManifestFailReason(value: string): value is ManifestFailReason {
   return value in FAIL_REASON_LABELS;
 }
 
-function formatMetric(value: number | null | undefined, suffix = "") {
-  return value === null || value === undefined ? "Unavailable" : `${value}${suffix}`;
-}
-
-export default function VerdictResolution({
-  disagreements: suppliedDisagreements,
-}: VerdictResolutionProps) {
-  const storedDisagreements = useManifestStore((state) => state.disagreements);
-  const disagreements = suppliedDisagreements ?? storedDisagreements;
-  const priorModulesMtimes = useManifestStore((state) => state.priorModulesMtimes);
+export default function VerdictResolution({ disagreements, draftState }: VerdictResolutionProps) {
   const qcData = useManifestStore((state) => state.qcData);
   const projectRoot = useProjectStore((state) => state.project?.projectMeta.rootPath);
   const reviewers = useProjectStore(
     (state) => state.project?.uiState.manifest?.reviewers ?? EMPTY_REVIEWERS,
   );
-  const resolvedVerdicts = useProjectStore(
-    (state) => state.project?.uiState.manifest?.resolvedVerdicts,
+  const manifest = useProjectStore((state) => state.project?.uiState.manifest);
+  const unitsByKey = useMemo(
+    () => new Map(disagreements.map((unit) => [unit.key, unit])),
+    [disagreements],
   );
-  const setResolvedVerdict = useProjectStore((state) => state.setResolvedVerdict);
-  const removeResolvedVerdict = useProjectStore((state) => state.removeResolvedVerdict);
+  const resolvedVerdicts = useMemo(
+    () =>
+      Object.fromEntries(disagreements.map((unit) => [unit.key, resolvedVerdict(manifest, unit)])),
+    [manifest, disagreements],
+  );
+  const setResolvedVerdict = useCallback(
+    (
+      key: string,
+      status: "pass" | "fail",
+      options: { reason?: ManifestFailReason; notes?: string },
+    ) => {
+      const unit = unitsByKey.get(key)!;
+      return useProjectStore
+        .getState()
+        .setResolvedVerdict(unit.subjectSession, status, options, unit.run);
+    },
+    [unitsByKey],
+  );
 
-  const [pendingFails, setPendingFails] = useState<Record<string, PendingFail>>({});
-  const [reportSubjectSession, setReportSubjectSession] = useState<string | null>(null);
-  const [logSubjectSession, setLogSubjectSession] = useState<string | null>(null);
-  const [logContent, setLogContent] = useState<LogContent | null>(null);
-  const [logLoading, setLogLoading] = useState(false);
-  const [logError, setLogError] = useState<string | null>(null);
-  const logRequestId = useRef(0);
+  const [drafts, setDrafts] = draftState;
+  const pendingFails = drafts.pendingFails;
+  const setPendingFails = useCallback(
+    (update: SetStateAction<Record<string, PendingFail>>) => {
+      setDrafts((previous) => ({
+        ...previous,
+        pendingFails: typeof update === "function" ? update(previous.pendingFails) : update,
+      }));
+    },
+    [setDrafts],
+  );
+  const updateNotesDraft = useCallback(
+    // A supplied third argument is an ACK, including an explicitly submitted undefined.
+    (
+      subjectSession: string,
+      notes: string | undefined,
+      ...acknowledgement: [] | [submittedNotes: string | undefined]
+    ) => {
+      setDrafts((previous) => {
+        if (notes === undefined && !(subjectSession in previous.notes)) return previous;
+        if (acknowledgement.length && previous.notes[subjectSession] !== acknowledgement[0])
+          return previous;
+        const next = { ...previous.notes };
+        if (notes === undefined) delete next[subjectSession];
+        else next[subjectSession] = notes;
+        return { ...previous, notes: next };
+      });
+    },
+    [setDrafts],
+  );
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [reportUnit, setReportUnit] = useState<ReviewUnit | null>(null);
+  const { handleViewLog, logModal } = useLogViewer(projectRoot);
 
   const rows = useMemo<ResolutionRow[]>(
     () =>
       disagreements.map((disagreement) => ({
         ...disagreement,
-        ...parseSubjectSession(disagreement.subjectSession),
-        resolution: resolvedVerdicts?.[disagreement.subjectSession],
+        resolution: resolvedVerdicts[disagreement.key],
       })),
     [disagreements, resolvedVerdicts],
   );
-  const unresolvedCount = disagreements.filter(
-    ({ subjectSession }) => !resolvedVerdicts?.[subjectSession],
-  ).length;
+  const unresolvedCount = disagreements.filter(({ key }) => !resolvedVerdicts[key]).length;
+  const filteredRows = useMemo(() => {
+    const search = query.trim().toLocaleLowerCase();
+    return rows.filter(
+      (row) =>
+        (!search || row.subjectSession.toLocaleLowerCase().includes(search)) &&
+        (filter === "all" ||
+          (filter === "unresolved"
+            ? !row.resolution || pendingFails[row.key] || row.key in drafts.notes
+            : row.resolution && !pendingFails[row.key] && !(row.key in drafts.notes))),
+    );
+  }, [rows, query, filter, pendingFails, drafts.notes]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredRows.length / pageSize)));
+  const paginatedRows = filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const handleStatusChange = useCallback(
     (subjectSession: string, status: string) => {
       if (status === "pass") {
-        const existing =
-          useProjectStore.getState().project?.uiState.manifest?.resolvedVerdicts?.[subjectSession];
+        updateNotesDraft(subjectSession, undefined);
+        const existing = resolvedVerdict(
+          useProjectStore.getState().project?.uiState.manifest,
+          unitsByKey.get(subjectSession)!,
+        );
         setPendingFails((current) => {
           const { [subjectSession]: _, ...remaining } = current;
           return remaining;
         });
         setResolvedVerdict(subjectSession, "pass", {
           notes: existing?.notes,
-          setAt: priorModulesMtimes[subjectSession] ?? 0,
-        });
+        }).catch(() => undefined);
         return;
       }
 
       if (status === "fail") {
-        const existing =
-          useProjectStore.getState().project?.uiState.manifest?.resolvedVerdicts?.[subjectSession];
-        if (existing?.status === "pass") removeResolvedVerdict(subjectSession);
+        const existing = resolvedVerdict(
+          useProjectStore.getState().project?.uiState.manifest,
+          unitsByKey.get(subjectSession)!,
+        );
         setPendingFails((current) => ({
           ...current,
           [subjectSession]: current[subjectSession] ?? { notes: existing?.notes },
         }));
       }
     },
-    [priorModulesMtimes, removeResolvedVerdict, setResolvedVerdict],
+    [setResolvedVerdict, setPendingFails, updateNotesDraft, unitsByKey],
   );
 
   const handleReasonChange = useCallback(
     (subjectSession: string, reason: string | null) => {
       if (!reason || !isManifestFailReason(reason)) return;
       const pendingFail = pendingFails[subjectSession];
+      const notes =
+        drafts.notes[subjectSession] ??
+        pendingFail?.notes ??
+        resolvedVerdicts?.[subjectSession]?.notes;
+      setPendingFails((current) => ({
+        ...current,
+        [subjectSession]: { ...current[subjectSession], reason },
+      }));
+      if (Array.from(notes ?? "").length > 500) return;
+      const lease = captureProjectLease();
       setResolvedVerdict(subjectSession, "fail", {
         reason,
-        notes: pendingFail?.notes,
-        setAt: priorModulesMtimes[subjectSession] ?? 0,
-      });
-      setPendingFails((current) => {
-        const { [subjectSession]: _, ...remaining } = current;
-        return remaining;
-      });
+        notes,
+      })
+        .then(() => {
+          if (!isCurrentProjectLease(lease)) return;
+          setPendingFails((current) => {
+            if (current[subjectSession]?.reason !== reason) return current;
+            const { [subjectSession]: _, ...remaining } = current;
+            return remaining;
+          });
+          updateNotesDraft(subjectSession, undefined, notes);
+        })
+        .catch(() => undefined);
     },
-    [pendingFails, priorModulesMtimes, setResolvedVerdict],
+    [
+      pendingFails,
+      drafts.notes,
+      resolvedVerdicts,
+      setResolvedVerdict,
+      setPendingFails,
+      updateNotesDraft,
+    ],
   );
 
   const handleNotesBlur = useCallback(
     (subjectSession: string, notes: string) => {
-      const verdict =
-        useProjectStore.getState().project?.uiState.manifest?.resolvedVerdicts?.[subjectSession];
+      if (Array.from(notes).length > 500) return;
+      if (pendingFails[subjectSession]) {
+        const reason = pendingFails[subjectSession].reason;
+        if (reason) handleReasonChange(subjectSession, reason);
+        return;
+      }
+      const verdict = resolvedVerdict(
+        useProjectStore.getState().project?.uiState.manifest,
+        unitsByKey.get(subjectSession)!,
+      );
       if (!verdict) return;
+      const lease = captureProjectLease();
       setResolvedVerdict(subjectSession, verdict.status, {
         reason: verdict.reason,
         notes: notes || undefined,
-        setAt: priorModulesMtimes[subjectSession] ?? 0,
-      });
+      })
+        .then(() => {
+          if (isCurrentProjectLease(lease)) updateNotesDraft(subjectSession, undefined, notes);
+        })
+        .catch(() => undefined);
     },
-    [priorModulesMtimes, setResolvedVerdict],
+    [setResolvedVerdict, pendingFails, handleReasonChange, updateNotesDraft, unitsByKey],
   );
 
   const handleBulkResolve = useCallback(
     (reviewer: Reviewer) => {
-      const currentResolved =
-        useProjectStore.getState().project?.uiState.manifest?.resolvedVerdicts;
+      const currentManifest = useProjectStore.getState().project?.uiState.manifest;
       for (const disagreement of disagreements) {
-        if (currentResolved?.[disagreement.subjectSession]) continue;
+        if (resolvedVerdict(currentManifest, disagreement)) continue;
+        if (pendingFails[disagreement.key] || disagreement.key in drafts.notes) continue;
         const verdict = disagreement.verdictsByReviewer[reviewer.id];
         if (!verdict) continue;
-        setResolvedVerdict(disagreement.subjectSession, verdict.status, {
+        setResolvedVerdict(disagreement.key, verdict.status, {
           reason: verdict.reason,
           notes: verdict.notes,
-          setAt: priorModulesMtimes[disagreement.subjectSession] ?? 0,
-        });
+        }).catch(() => undefined);
       }
     },
-    [disagreements, priorModulesMtimes, setResolvedVerdict],
-  );
-
-  const handleViewLogs = useCallback(
-    async (subjectSession: string) => {
-      if (!projectRoot) return;
-      const requestId = ++logRequestId.current;
-      setLogSubjectSession(subjectSession);
-      setLogContent(null);
-      setLogError(null);
-      setLogLoading(true);
-      try {
-        const content = await fetchLogContent(projectRoot, subjectSession, "asl");
-        if (requestId !== logRequestId.current) return;
-        setLogContent(content);
-      } catch {
-        if (requestId !== logRequestId.current) return;
-        setLogError("Failed to load log content");
-      } finally {
-        if (requestId === logRequestId.current) setLogLoading(false);
-      }
-    },
-    [projectRoot],
+    [disagreements, setResolvedVerdict, pendingFails, drafts.notes],
   );
 
   const columns = useMemo<DataTableColumn<ResolutionRow>[]>(
@@ -196,8 +267,9 @@ export default function VerdictResolution({
         title: "Subject",
         width: 140,
         render: (row) => (
-          <Text ff="monospace" data-testid={`resolution-subject-${row.subjectSession}`}>
+          <Text ff="monospace" data-testid={`resolution-subject-${row.key}`}>
             {row.subject}
+            {row.run ? ` · ASL run ${row.run}` : " · Visit"}
           </Text>
         ),
       },
@@ -206,7 +278,7 @@ export default function VerdictResolution({
         title: "Session",
         width: 90,
         render: (row) => (
-          <Text ff="monospace" data-testid={`resolution-session-${row.subjectSession}`}>
+          <Text ff="monospace" data-testid={`resolution-session-${row.key}`}>
             {row.session}
           </Text>
         ),
@@ -218,11 +290,16 @@ export default function VerdictResolution({
         render: (row) => {
           const verdict = row.verdictsByReviewer[reviewer.id];
           return (
-            <Stack gap={2} data-testid={`reviewer-verdict-${reviewer.id}-${row.subjectSession}`}>
+            <Stack gap={2} data-testid={`reviewer-verdict-${reviewer.id}-${row.key}`}>
               <Text size="sm">{verdict?.status === "pass" ? "✅ Pass" : "❌ Fail"}</Text>
               {verdict?.status === "fail" && verdict.reason && (
                 <Text size="xs" c="dimmed">
                   {verdict.reason}
+                </Text>
+              )}
+              {verdict?.notes && (
+                <Text size="xs" data-testid={`reviewer-notes-${reviewer.id}-${row.key}`}>
+                  {verdict.notes}
                 </Text>
               )}
             </Stack>
@@ -234,7 +311,7 @@ export default function VerdictResolution({
         title: "Final Verdict",
         width: 320,
         render: (row) => {
-          const pendingFail = pendingFails[row.subjectSession];
+          const pendingFail = pendingFails[row.key];
           const selectedStatus = pendingFail ? "fail" : (row.resolution?.status ?? "");
           const reason = pendingFail?.reason ?? row.resolution?.reason ?? null;
           return (
@@ -247,16 +324,16 @@ export default function VerdictResolution({
                     { value: "pass", label: "Pass" },
                     { value: "fail", label: "Fail" },
                   ]}
-                  onChange={(status) => handleStatusChange(row.subjectSession, status)}
-                  aria-label={`Final verdict for ${row.subjectSession}`}
-                  data-testid={`final-verdict-${row.subjectSession}`}
+                  onChange={(status) => handleStatusChange(row.key, status)}
+                  aria-label={`Final verdict for ${row.key}`}
+                  {...segmentedControlTestIds(`final-verdict-${row.key}`)}
                 />
                 <Badge
-                  color={row.resolution ? "teal" : "yellow"}
+                  color={row.resolution && !pendingFail ? "teal" : "yellow"}
                   variant="light"
-                  data-testid={`resolution-state-${row.subjectSession}`}
+                  data-testid={`resolution-state-${row.key}`}
                 >
-                  {row.resolution ? "Resolved" : "Pending"}
+                  {row.resolution && !pendingFail ? "Resolved" : "Pending"}
                 </Badge>
               </Group>
               {selectedStatus === "fail" && (
@@ -269,20 +346,27 @@ export default function VerdictResolution({
                   }))}
                   placeholder="Reason required"
                   error={!reason ? "Reason required" : undefined}
-                  onChange={(value) => handleReasonChange(row.subjectSession, value)}
-                  aria-label={`Failure reason for ${row.subjectSession}`}
-                  data-testid={`final-reason-${row.subjectSession}`}
+                  onChange={(value) => handleReasonChange(row.key, value)}
+                  aria-label={`Failure reason for ${row.key}`}
+                  {...comboboxTestIds(`final-reason-${row.key}`)}
                 />
               )}
-              {row.resolution && !pendingFail && (
+              {(row.resolution || pendingFail) && (
                 <TextInput
-                  key={`${row.subjectSession}-${row.resolution.status}-${row.resolution.notes ?? ""}`}
                   size="xs"
-                  defaultValue={row.resolution.notes ?? ""}
+                  value={drafts.notes[row.key] ?? pendingFail?.notes ?? row.resolution?.notes ?? ""}
+                  onChange={(event) => updateNotesDraft(row.key, event.currentTarget.value)}
+                  error={
+                    Array.from(
+                      drafts.notes[row.key] ?? pendingFail?.notes ?? row.resolution?.notes ?? "",
+                    ).length > 500
+                      ? "Maximum 500 Unicode characters"
+                      : undefined
+                  }
                   placeholder="Notes (optional)"
-                  onBlur={(event) => handleNotesBlur(row.subjectSession, event.currentTarget.value)}
-                  aria-label={`Resolution notes for ${row.subjectSession}`}
-                  data-testid={`final-notes-${row.subjectSession}`}
+                  onBlur={(event) => handleNotesBlur(row.key, event.currentTarget.value)}
+                  aria-label={`Resolution notes for ${row.key}`}
+                  data-testid={`final-notes-${row.key}`}
                 />
               )}
             </Stack>
@@ -294,59 +378,33 @@ export default function VerdictResolution({
         title: "Actions",
         width: "30%",
         render: (row) => {
-          const metrics = qcData?.[row.subjectSession];
-          const maxMotion = metrics ? aggregateMotionBySubject(metrics.motion) : null;
           return (
-            <Group gap={4} wrap="wrap" data-testid={`resolution-actions-${row.subjectSession}`}>
+            <Group gap={4} wrap="wrap" data-testid={`resolution-actions-${row.key}`}>
+              {row.run && (
+                <Text size="xs" c="dimmed" data-testid={`resolution-visit-evidence-${row.key}`}>
+                  Metrics and logs: visit evidence
+                </Text>
+              )}
               <Button
                 size="compact-xs"
                 variant="subtle"
-                onClick={() => setReportSubjectSession(row.subjectSession)}
-                aria-label={`View images for ${row.subjectSession}`}
-                data-testid={`view-images-${row.subjectSession}`}
+                onClick={() => setReportUnit(row)}
+                aria-label={`View images for ${row.key}`}
+                data-testid={`view-images-${row.key}`}
               >
                 View Images/Reports
               </Button>
-              <Popover width={240} position="bottom" withArrow shadow="md">
-                <Popover.Target>
-                  <Button
-                    size="compact-xs"
-                    variant="subtle"
-                    aria-label={`View QC metrics for ${row.subjectSession}`}
-                    data-testid={`view-qc-metrics-${row.subjectSession}`}
-                  >
-                    QC Metrics
-                  </Button>
-                </Popover.Target>
-                <Popover.Dropdown data-testid={`resolution-qc-metrics-${row.subjectSession}`}>
-                  <Table withTableBorder={false} verticalSpacing="xs">
-                    <Table.Tbody>
-                      <Table.Tr>
-                        <Table.Td>Coverage</Table.Td>
-                        <Table.Td>{formatMetric(metrics?.coverage, "%")}</Table.Td>
-                      </Table.Tr>
-                      <Table.Tr>
-                        <Table.Td>SpatialCoV</Table.Td>
-                        <Table.Td>{formatMetric(metrics?.spatialCov)}</Table.Td>
-                      </Table.Tr>
-                      <Table.Tr>
-                        <Table.Td>Max Motion</Table.Td>
-                        <Table.Td>{formatMetric(maxMotion, " mm RMS")}</Table.Td>
-                      </Table.Tr>
-                      <Table.Tr>
-                        <Table.Td>Motion Exclusion</Table.Td>
-                        <Table.Td>{formatMetric(metrics?.motionExclusionPct, "%")}</Table.Td>
-                      </Table.Tr>
-                    </Table.Tbody>
-                  </Table>
-                </Popover.Dropdown>
-              </Popover>
+              <QcMetricsPopover
+                subjectSession={row.key}
+                metrics={qcData?.[row.subjectSession]}
+                dropdownTestId={`resolution-qc-metrics-${row.key}`}
+              />
               <Button
                 size="compact-xs"
                 variant="subtle"
-                onClick={() => void handleViewLogs(row.subjectSession)}
-                aria-label={`View logs for ${row.subjectSession}`}
-                data-testid={`view-logs-${row.subjectSession}`}
+                onClick={() => void handleViewLog(row.subjectSession, "asl")}
+                aria-label={`View logs for ${row.key}`}
+                data-testid={`view-logs-${row.key}`}
               >
                 View Logs
               </Button>
@@ -359,10 +417,12 @@ export default function VerdictResolution({
       handleNotesBlur,
       handleReasonChange,
       handleStatusChange,
-      handleViewLogs,
+      handleViewLog,
       pendingFails,
       qcData,
       reviewers,
+      drafts.notes,
+      updateNotesDraft,
     ],
   );
 
@@ -377,7 +437,7 @@ export default function VerdictResolution({
   }
 
   return (
-    <Stack gap="sm" data-testid="verdict-resolution">
+    <Stack gap="sm" className="manifest-worklist" data-testid="verdict-resolution">
       <Group justify="space-between" align="center">
         <Text fw={600}>Verdict Resolution</Text>
         <Text
@@ -390,6 +450,10 @@ export default function VerdictResolution({
             : `${unresolvedCount} disagreements remaining`}
         </Text>
       </Group>
+      <Text size="sm" c="dimmed" data-testid="resolution-scope-note">
+        Compare original ratings, then choose final verdicts. Initial agreement remains based on
+        original reviewer ratings.
+      </Text>
       <Group gap="xs" data-testid="bulk-resolution-actions">
         {reviewers.map((reviewer) => (
           <Button
@@ -403,41 +467,93 @@ export default function VerdictResolution({
           </Button>
         ))}
       </Group>
-      <Box style={{ isolation: "isolate" }}>
+      <Text size="xs" c="dimmed" data-testid="resolution-bulk-scope">
+        Bulk resolution covers every unresolved disagreement, across pages and filters. Accepted
+        resolutions and explicit drafts are not overwritten.
+      </Text>
+      <Text size="xs" c="dimmed" data-testid="resolution-draft-status">
+        {Object.keys(pendingFails).length} pending Fail drafts · {Object.keys(drafts.notes).length}{" "}
+        pending notes across all pages and filters
+      </Text>
+      <Group align="end" gap="xs" data-testid="resolution-tools">
+        <TextInput
+          label="Search subject or visit"
+          size="sm"
+          className="manifest-search"
+          value={query}
+          data-testid="resolution-search"
+          onChange={(event) => {
+            setQuery(event.currentTarget.value);
+            setPage(1);
+          }}
+        />
+        <NativeSelect
+          label="Resolution status"
+          size="sm"
+          value={filter}
+          data={[
+            { value: "all", label: "All disagreements" },
+            { value: "unresolved", label: "Unresolved only" },
+            { value: "resolved", label: "Resolved only" },
+          ]}
+          data-testid="resolution-filter"
+          onChange={(event) => {
+            setFilter(event.currentTarget.value);
+            setPage(1);
+          }}
+        />
+      </Group>
+      <Box className="manifest-table-frame" data-testid="resolution-table-frame">
         <DataTable
-          records={rows}
+          classNames={{ root: "manifest-editor", table: "manifest-resolution-table" }}
+          records={paginatedRows}
           columns={columns}
-          idAccessor="subjectSession"
-          striped
+          idAccessor="key"
           highlightOnHover
           withTableBorder
           minHeight={200}
+          height="auto"
+          page={currentPage}
+          onPageChange={setPage}
+          totalRecords={filteredRows.length}
+          recordsPerPage={pageSize}
+          recordsPerPageOptions={[10, 25, 50]}
+          onRecordsPerPageChange={(value) => {
+            setPageSize(value);
+            setPage(1);
+          }}
+          recordsPerPageLabel="Entries per page"
+          paginationSize="sm"
+          paginationWithEdges
+          getPaginationControlProps={(control) => ({
+            "data-testid": `resolution-table-page-${control}`,
+            "aria-label": `${control} resolution page`,
+          })}
+          getPaginationItemProps={(value) => ({
+            "data-testid": `resolution-table-page-${value}`,
+            "aria-label": `Resolution page ${value}`,
+          })}
+          scrollAreaProps={{
+            type: "auto",
+            viewportProps: {
+              tabIndex: 0,
+              role: "region",
+              "aria-label": "Reviewer disagreements",
+              ...{ "data-testid": "resolution-table-scroll" },
+            },
+          }}
           data-testid="verdict-resolution-table"
         />
       </Box>
       <ReportViewerModal
-        opened={reportSubjectSession !== null}
-        onClose={() => setReportSubjectSession(null)}
+        opened={reportUnit !== null}
+        onClose={() => setReportUnit(null)}
         projectRoot={projectRoot}
-        subjectSession={reportSubjectSession ?? ""}
+        subjectSession={reportUnit?.subjectSession ?? ""}
+        runs={reportUnit?.run ? [reportUnit.run] : undefined}
         module="asl"
       />
-      <LogViewerModal
-        opened={logSubjectSession !== null}
-        onClose={() => {
-          logRequestId.current++;
-          setLogSubjectSession(null);
-          setLogContent(null);
-          setLogLoading(false);
-          setLogError(null);
-        }}
-        logContent={logContent}
-        module="asl"
-        subjectSession={logSubjectSession ?? ""}
-        loading={logLoading}
-        error={logError}
-        runErrorMap={EMPTY_RUN_ERROR_MAP}
-      />
+      <LogViewerModal {...logModal} runErrorMap={EMPTY_RUN_ERROR_MAP} />
     </Stack>
   );
 }

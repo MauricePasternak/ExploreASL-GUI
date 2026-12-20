@@ -1,77 +1,120 @@
-import { useEffect, useRef } from "react";
-import { shallow } from "zustand/shallow";
-
-import { useProcessingStore } from "../stores/processingStore";
+import { useEffect, useMemo, useState } from "react";
+import { isActiveProcessingPhase, useProcessingStore } from "../stores/processingStore";
 import { useProjectStore } from "../stores/projectStore";
+import { captureProjectLease, isCurrentProjectLease } from "../lib/projectLifecycle";
+import { loadLockStatus, loadSubjects } from "../lib/processingEvents";
+import { fetchModuleLogs, type LogFileInfo } from "../lib/logViewer";
+import { fetchSubjectReports } from "../lib/reportViewer";
+import { normalizeAslRunId } from "../lib/aslRun";
+import type { SubjectInfo, SubjectModuleStatus } from "../schemas/processingSchemas";
 
-const AUTOSAVE_DEBOUNCE_MS = 2000;
+interface Discovery {
+  owner: object;
+  subjects: SubjectInfo[] | null;
+  statuses: SubjectModuleStatus[] | null;
+  logFiles: LogFileInfo[] | null;
+  reports: Set<string> | null;
+  logError: boolean;
+  reportError: boolean;
+  error: string | null;
+}
 
-/**
- * Hydrates processing store from project file on mount, then subscribes
- * to processing store changes and syncs them back to the project store
- * with debounced saves.
- *
- * Use this hook in the processing page component.
- */
+/** Page-owned observations; independent Manifest reads cannot verify this visit. */
 export function useProcessingSync() {
-  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const project = useProjectStore((s) => s.project);
+  const active = useProcessingStore((s) => isActiveProcessingPhase(s.processingPhase));
+  const runId = useProcessingStore((s) => s.snapshot?.runId);
+  const root = project?.projectMeta.rootPath;
+  const source = project?.projectMeta.dataSource;
+  const generation = project?.activationGeneration;
+  const [refresh, setRefresh] = useState(0);
+  const owner = useMemo(
+    () => ({ current: true, root, source, generation, active, runId, refresh }),
+    [root, source, generation, active, runId, refresh],
+  );
+  const [discovery, setDiscovery] = useState<Discovery | null>(null);
+  const lease = captureProjectLease();
+  const isCurrent = () =>
+    owner.current &&
+    isCurrentProjectLease(lease) &&
+    !active &&
+    !isActiveProcessingPhase(useProcessingStore.getState().processingPhase) &&
+    useProcessingStore.getState().snapshot?.runId === runId &&
+    useProjectStore.getState().project?.projectMeta.dataSource === source;
 
-  // Hydrate from project store on mount
   useEffect(() => {
-    const project = useProjectStore.getState().project;
-    if (!project) return;
-
-    const processing = project.uiState.processing;
-
-    if (processing?.config) {
-      useProcessingStore.getState().setConfig(processing.config);
-    }
-    if (processing?.currentPhase !== undefined) {
-      useProcessingStore.getState().setPhase(processing.currentPhase);
-    }
-
-    // Scan subjects and load lock file statuses
-    useProcessingStore.getState().scanAvailableSubjects();
-    useProcessingStore.getState().loadLockFileStatus();
-  }, []);
-
-  // Subscribe to processing store changes → sync to project store.
-  // Use a selector so the callback only fires when `config` or `processingPhase`
-  // changes — NOT on every subjectStatuses/workerPids update during a run
-  // (those fire dozens of times per second and would hammer projectStore with
-  // redundant syncProcessingState calls + JSON.stringify equality checks).
-  useEffect(() => {
-    const unsubscribe = useProcessingStore.subscribe(
-      (state) => ({ config: state.config, processingPhase: state.processingPhase }),
-      (slice) => {
-        const project = useProjectStore.getState().project;
-        if (!project) return;
-        const projectId = project.projectMeta.id;
-
-        useProjectStore.getState().syncProcessingState({
-          config: slice.config,
-          processingPhase: slice.processingPhase,
-        });
-
-        if (autosaveTimerRef.current !== null) {
-          clearTimeout(autosaveTimerRef.current);
-        }
-        autosaveTimerRef.current = setTimeout(() => {
-          const current = useProjectStore.getState();
-          if (current.project?.projectMeta.id === projectId) {
-            current.saveProject();
-          }
-          autosaveTimerRef.current = null;
-        }, AUTOSAVE_DEBOUNCE_MS);
-      },
-      { equalityFn: shallow },
-    );
-
-    return () => {
-      unsubscribe();
-      if (autosaveTimerRef.current !== null) {
-        clearTimeout(autosaveTimerRef.current);
-      }
+    let cancelled = false;
+    owner.current = true;
+    const current = () =>
+      !cancelled &&
+      owner.current &&
+      isCurrentProjectLease(lease) &&
+      !active &&
+      !isActiveProcessingPhase(useProcessingStore.getState().processingPhase) &&
+      useProcessingStore.getState().snapshot?.runId === runId;
+    const publish = (update: Partial<Discovery>) => {
+      if (!current()) return;
+      setDiscovery((previous) => ({
+        owner,
+        subjects: null,
+        statuses: null,
+        logFiles: null,
+        reports: null,
+        logError: false,
+        reportError: false,
+        error: null,
+        ...(previous?.owner === owner ? previous : {}),
+        ...update,
+      }));
     };
-  }, []);
+    async function discover() {
+      await Promise.resolve();
+      if (!root || !current()) return;
+      try {
+        const subjects = (await loadSubjects(root, source)).map((subject) => ({
+          ...subject,
+          aslRuns: (subject.aslRuns ?? []).map(normalizeAslRunId),
+        }));
+        if (!current()) return;
+        publish({ subjects });
+        useProcessingStore.getState().setAvailableSubjects(subjects);
+        const statuses = await loadLockStatus(root);
+        if (!current()) return;
+        publish({ statuses });
+        useProcessingStore.setState({ subjectStatuses: statuses });
+      } catch (error) {
+        publish({ error: `Could not check processing data: ${String(error)}` });
+      }
+      if (!current()) return;
+      // Optional metadata starts after required discovery, never in its critical path.
+      void fetchModuleLogs(root).then(
+        (logFiles) => publish({ logFiles }),
+        () => publish({ logError: true }),
+      );
+      void fetchSubjectReports(root).then(
+        (reports) =>
+          publish({ reports: new Set(reports.map((r) => `${r.subjectSession}:${r.module}`)) }),
+        () => publish({ reportError: true }),
+      );
+    }
+    void discover();
+    return () => {
+      cancelled = true;
+      owner.current = false;
+    };
+  }, [owner, root, source, lease, active, runId]);
+
+  const current = discovery?.owner === owner && isCurrent() ? discovery : null;
+  return {
+    subjects: current?.subjects ?? null,
+    statuses: current?.statuses ?? null,
+    logFiles: current?.logFiles ?? null,
+    reports: current?.reports ?? null,
+    logError: current?.logError ?? false,
+    reportError: current?.reportError ?? false,
+    error: current?.error ?? null,
+    verified: current?.subjects != null && current.statuses != null && !current.error,
+    isCurrent,
+    retry: () => setRefresh((value) => value + 1),
+  };
 }

@@ -1,13 +1,15 @@
 import { Alert, Badge, Stack } from "@mantine/core";
 import { IconCheck, IconAlertTriangle } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { commands, unwrap } from "../../lib/ipc";
+import type { SanityCheckResult as SanityResult } from "../../generated/bindings";
 
 import { useProjectStore } from "../../stores/projectStore";
+import { captureProjectLease, isCurrentProjectLease } from "../../lib/projectLifecycle";
 
 interface SanityChecksProps {
   qcbfRelativePath: string;
-  externalAbsolutePath: string;
+  externalPath: string;
   keys: Array<{ left: string; right: string }>;
   naTokens: string[];
   sheetName: string | null;
@@ -15,27 +17,21 @@ interface SanityChecksProps {
   qcbfRowCount: number;
 }
 
-interface SanityResult {
-  overlapCount: number;
-  unmatchedLeftCount: number;
-  leftKeysUnique: boolean;
-  rightKeysUnique: boolean;
-}
-
 export default function SanityChecks({
   qcbfRelativePath,
-  externalAbsolutePath,
+  externalPath,
   keys,
   naTokens,
   sheetName,
   delimiter,
 }: SanityChecksProps) {
-  const project = useProjectStore((s) => s.project);
+  const generation = useProjectStore((s) => s.project?.activationGeneration);
   const [result, setResult] = useState<SanityResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Reset result if keys are empty/invalid during render to avoid synchronous effect warnings
-  const hasValidKeys = !!project && keys.length > 0 && !keys.some((k) => !k.left || !k.right);
+  const hasValidKeys =
+    generation !== undefined && keys.length > 0 && !keys.some((k) => !k.left || !k.right);
   if (!hasValidKeys && result !== null) {
     setResult(null);
   }
@@ -45,24 +41,27 @@ export default function SanityChecks({
       return;
     }
     let cancelled = false;
+    const lease = captureProjectLease();
     async function runChecks() {
-      if (!project) return;
+      if (generation === undefined) return;
       try {
-        const res = await invoke<SanityResult>("check_join_sanity", {
-          projectRoot: project.projectMeta.rootPath,
-          qcbfRelativePath,
-          externalAbsolutePath,
-          keys,
-          naTokens,
-          sheetName,
-          delimiter: delimiter === "auto" ? null : delimiter,
-        });
-        if (!cancelled) {
+        const res = await unwrap(
+          commands.checkJoinSanity(
+            generation,
+            qcbfRelativePath,
+            externalPath,
+            keys,
+            naTokens,
+            sheetName,
+            delimiter === "auto" ? null : delimiter,
+          ),
+        );
+        if (!cancelled && (!lease || isCurrentProjectLease(lease))) {
           setResult(res);
           setError(null);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && (!lease || isCurrentProjectLease(lease))) {
           setError(err instanceof Error ? err.message : "Sanity check failed");
           setResult(null);
         }
@@ -73,9 +72,9 @@ export default function SanityChecks({
       cancelled = true;
     };
   }, [
-    project,
+    generation,
     qcbfRelativePath,
-    externalAbsolutePath,
+    externalPath,
     keys,
     naTokens,
     sheetName,

@@ -4,115 +4,139 @@ Define import configuration snapshots and safe selective import re-runs.
 
 ## Requirements
 
-### Requirement: Import snapshot persistence
-
-The system SHALL capture an `ImportSnapshot` at `startImport()` time and persist it in the project file at `uiState.import.mostRecentConfig`. The snapshot SHALL contain: `sourceDataPath`, `pathPatterns`, `tokenizerConfigs`, `bMatchDirectories`, `modalityAliases`, `sessionAliases`, `runAliases`, `subjectRenames`, `metadataGroups`, and `subjectRows` (including `groupId` assignments). The snapshot SHALL be `null` before the first import run.
-
-When persisted to `.easl`, the snapshot SHALL be serialized as a gzip-compressed, base64-encoded string (algorithm: gzip, level 9). The in-memory store and staleness computation SHALL operate on a fully validated `ImportSnapshot` object. Schema v1 parsing SHALL decompress and validate a persisted string before exposing the snapshot. Migration of a legacy `.easl` file SHALL preserve either a valid compressed snapshot or a valid full-object snapshot, and canonical schema v1 serialization SHALL emit the compressed form. An invalid object, base64 value, gzip payload, JSON payload, or snapshot shape SHALL produce an actionable project validation or migration error instead of silently replacing the snapshot with `null`.
-
-#### Scenario: First import creates snapshot
-
-- **WHEN** the user clicks "Start Import" for the first time
-- **THEN** the current import configuration SHALL be captured as an `ImportSnapshot` and stored at `uiState.import.mostRecentConfig`
-
-#### Scenario: Re-run overwrites snapshot
-
-- **WHEN** the user starts a re-run with selected subjects
-- **THEN** the current import configuration SHALL replace the previous snapshot at `uiState.import.mostRecentConfig`
-
-#### Scenario: Snapshot persists across sessions
-
-- **WHEN** a schema v1 project containing a valid compressed snapshot is closed and reopened
-- **THEN** the validated full snapshot SHALL be restored to runtime state
-
-#### Scenario: Legacy object snapshot is migrated
-
-- **WHEN** a valid legacy project contains a full-object `mostRecentConfig`
-- **THEN** migration SHALL preserve the snapshot in runtime state and canonical schema v1 serialization SHALL encode it as a gzip-compressed base64 string
-
-#### Scenario: Invalid compressed snapshot fails safely
-
-- **WHEN** a supported project contains an invalid compressed `mostRecentConfig`
-- **THEN** opening or migration SHALL fail with an actionable error and SHALL leave the project source unchanged
-
 ### Requirement: Two-tier staleness detection
 
-On entering import step 5, the system SHALL compare the current import configuration against `uiState.import.mostRecentConfig` to determine per-subject staleness.
+Import staleness SHALL compare normalized logical configuration with the last successful snapshot, distinguishing all-subject structural changes from the documented first-row-based metadata-group changes.
 
-**Structural staleness**: If any of the following fields differ between current config and snapshot, ALL subjects SHALL be marked stale: `sourceDataPath`, `pathPatterns`, `tokenizerConfigs`, `bMatchDirectories`, `modalityAliases`, `sessionAliases`, `runAliases`, `subjectRenames`.
+#### Scenario: Current import configuration is compared with its baseline
 
-**Metadata staleness**: If only `metadataGroups` or `subjectRows` differ, the system SHALL identify which metadata groups changed and mark only subjects assigned to those groups as stale. A metadata group is considered changed if its `bidsParams` object differs from the snapshot. Subject row changes (group assignment changes) SHALL also mark affected subjects stale.
+- **WHEN** step 5 initializes after edits or source relinking
+- **THEN** structural, metadata, and no-staleness classification SHALL follow these rules:
 
-**No staleness**: If the snapshot matches the current configuration exactly, no subjects SHALL be marked stale.
+On entering import step 5, the system SHALL compare the current import configuration against `uiState.import.mostRecentConfig` to determine per-subject staleness. Source locations SHALL be compared by normalized logical identity rather than resolved absolute runtime path.
+
+**Structural staleness**: If any of the following fields differ between current config and snapshot, ALL subjects SHALL be marked stale: logical `sourceDataPath`, `pathPatterns`, `tokenizerConfigs`, `bMatchDirectories`, `modalityAliases`, `sessionAliases`, `runAliases`, `subjectRenames`.
+
+**Metadata staleness**: If structural configuration is unchanged, the system SHALL collect changed group IDs: newly added or removed metadata groups, groups whose serialized `bidsParams` differ from the snapshot, and the current target `groupId` of each current subject row whose `id` is new or whose group assignment differs from the snapshot. Each current subject SHALL be marked stale only when its first row in the current `subjectRows` array belongs to that changed-group set. Later rows for the same subject SHALL NOT independently determine its staleness; the comparison SHALL NOT be treated as exhaustive subject-session change detection.
+
+**No staleness**: If the normalized snapshot matches the current configuration exactly, no subjects SHALL be marked stale. A compatible relink SHALL update current and snapshot source locations together and SHALL NOT make subjects stale solely because the path changed. A confirmed incompatible relink SHALL make affected subjects stale through its source-dependent configuration reset.
 
 #### Scenario: Structural change stales all subjects
 
 - **WHEN** the user changes a tokenizer assignment after import completion and navigates to step 5
-- **THEN** all subjects are marked stale regardless of their metadata group assignment
+- **THEN** all subjects SHALL be marked stale regardless of their metadata group assignment
 
-#### Scenario: Metadata change stales only affected subjects
+#### Scenario: Metadata change uses each subject's first current row
 
 - **WHEN** the user changes `PostLabelingDelay` in metadata group "Group A" after import completion and navigates to step 5
-- **THEN** only subjects assigned to "Group A" are marked stale; subjects in other groups remain fresh
+- **THEN** only subjects whose first current row belongs to "Group A" SHALL be marked stale and subjects whose first current row belongs to an unchanged group SHALL remain fresh
 
 #### Scenario: Subject moved between groups
 
-- **WHEN** the user reassigns a subject from "Group A" to "Group B" after import completion and navigates to step 5
-- **THEN** the moved subject is marked stale (its group assignment changed), even if both groups' params are unchanged
+- **WHEN** the user reassigns a subject's first current row from "Group A" to "Group B" after import completion and navigates to step 5, with both groups' parameters unchanged
+- **THEN** the moved subject and unchanged subjects whose first current row belongs to "Group B" SHALL be marked stale
+
+#### Scenario: Changed group appears only in a later row
+
+- **WHEN** a subject's first current row belongs to unchanged "Group A", a later row belongs to "Group B", and only "Group B" parameters change
+- **THEN** that subject SHALL remain fresh under the first-row metadata comparison
+
+#### Scenario: Project root changes only
+
+- **WHEN** the project root changes but the internal source and import configuration have the same logical identity
+- **THEN** no subject SHALL become stale solely because of relocation
+
+#### Scenario: Compatible external source relink
+
+- **WHEN** a missing external source is relinked to a structurally matching replacement
+- **THEN** no subject SHALL become stale solely because the absolute source path changed
 
 #### Scenario: No config changes
 
-- **WHEN** the user navigates to step 5 without changing any import configuration since the last run
-- **THEN** no subjects are marked stale
+- **WHEN** the user navigates to step 5 without changing any logical import configuration since the last run
+- **THEN** no subjects SHALL be marked stale
 
 #### Scenario: No prior snapshot
 
 - **WHEN** the user navigates to step 5 and `mostRecentConfig` is `null`
-- **THEN** no staleness comparison is performed; all subjects show their reconstructed status without stale overlay
+- **THEN** no staleness comparison SHALL be performed and subjects SHALL show reconstructed status without stale overlay
 
 ### Requirement: Import progress reconstruction from lock files
 
-The system SHALL provide a Rust command `read_import_status(project_root: string)` that scans `<project_root>/derivatives/ExploreASL/lock/xASL_module_Import/` and returns per-subject status. For each subject directory found:
+Without a replayable native run, committed-artifact audit SHALL establish completion only from safe ready evidence and nonempty project rawdata, separately from configuration staleness.
 
-- If `999_ready.status` exists → status `"completed"`, step `null`
-- If any other `.status` file exists but no `999_ready.status` → status `"failed"`, step `null`
-- If the subject directory does not exist in lock path → the subject is not included in results
+#### Scenario: Progress is reconstructed without an attached run
 
-The system SHALL call `read_import_status` on entering import step 5 and populate `importProgress` from the results. Subjects not found in lock files SHALL be set to status `"pending"` (never attempted) if no prior `mostRecentConfig` exists, or status `"stale-not-found"` if a snapshot exists (indicating the subject's output was moved but config has since changed).
+- **WHEN** native audit inspects committed import artifacts
+- **THEN** completed, failed, pending, and stale status SHALL follow these rules:
+
+When no active or replayable native run supplies progress, the system SHALL reconstruct per-subject status through an active-project-owned native audit of committed import artifacts. The audit SHALL reject unsafe roots and symlinks and SHALL report a subject completed only when its canonical project import lock contains a regular `999_ready.status` committed by native relocation and its project rawdata subject directory is present and nonempty. Partial status files without a valid ready artifact SHALL report failed. Subjects with no verified artifact SHALL remain pending. Configuration staleness SHALL be computed separately from `mostRecentConfig` and SHALL not convert an unverified subject into completed.
+
+#### Scenario: Completed subject reconstructs from committed artifacts
+
+- **WHEN** a subject has a safe committed ready lock and nonempty project rawdata
+- **THEN** native audit SHALL report it completed and the progress table SHALL show completed before staleness overlay is applied
+
+#### Scenario: Ready lock lacks project rawdata
+
+- **WHEN** a project ready lock exists but its subject rawdata is missing or empty
+- **THEN** native audit SHALL report an invalid or failed status and SHALL not classify the subject completed
+
+#### Scenario: Failed subject reconstructs from partial locks
+
+- **WHEN** a subject has import status files but no valid committed ready artifact
+- **THEN** native audit SHALL report it failed
+
+#### Scenario: Subject has no committed evidence
+
+- **WHEN** a current subject has no audited import artifacts
+- **THEN** it SHALL show pending regardless of whether a prior configuration snapshot exists
+
+#### Scenario: Artifact path is unsafe
+
+- **WHEN** the lock or rawdata path resolves through a symlink or outside the active project
+- **THEN** audit SHALL fail closed with an actionable error and SHALL not follow the path
 
 #### Scenario: Completed subject reconstructed from lock files
 
-- **WHEN** the user navigates to step 5 after a successful import of subject "sub-001"
-- **THEN** `read_import_status` returns `{ subject: "sub-001", status: "completed" }` and the progress table shows subject "sub-001" as completed
+- **WHEN** committed audit finds a regular ready lock and nonempty rawdata for subject `sub-001`
+- **THEN** it SHALL return `{ subject: "sub-001", status: "completed" }`
 
 #### Scenario: Failed subject reconstructed from lock files
 
-- **WHEN** subject "sub-BADDIE" failed during import with `010_DCM2NII.status` present but no `999_ready.status`
-- **THEN** `read_import_status` returns `{ subject: "sub-BADDIE", status: "failed" }`
+- **WHEN** committed audit finds partial import status for `sub-BADDIE` without valid ready evidence
+- **THEN** it SHALL return `{ subject: "sub-BADDIE", status: "failed" }`
 
 #### Scenario: Subject not in lock files with no snapshot
 
-- **WHEN** the user opens step 5 for the first time and subject "sub-NEW" has no lock directory
-- **THEN** subject "sub-NEW" shows status "pending" (never attempted)
+- **WHEN** a current subject has no committed audit evidence and no prior configuration snapshot
+- **THEN** it SHALL show pending as never attempted
 
 #### Scenario: Subject not in lock files but snapshot exists
 
-- **WHEN** a subject was completed in a prior run (lock files exist in project derivatives), config changed structurally, and now the subject name has changed due to a rename
-- **THEN** the renamed subject has no matching lock directory and shows status "pending"; the old-name lock directory still exists but no longer corresponds to a current subject
+- **WHEN** a renamed current subject has no matching committed artifact while a prior snapshot exists
+- **THEN** the current subject SHALL show pending and an old-name artifact SHALL not be attributed to it
 
 ### Requirement: Import progress table with subject selection
 
+Import execution SHALL present selectable subject progress with status filters, staleness-aware selection, diagnostic step text, and log actions determined by subject status and available logs.
+
+#### Scenario: Step 5 displays initial or revisited subject progress
+
+- **WHEN** the combined import execution view renders subject rows
+- **THEN** filters, selection, icons, steps, and log controls SHALL satisfy this layout:
+
 The import step 5 execution view SHALL replace the current `ImportProgressTable` and `ImportSummary` with a combined view:
 
-1. **Filter bar** with segmented control: All (N) | Pending (N) | Completed (N) | Failed (N) | Stale (N). Each option shows count of matching subjects.
+1. **Filter bar** with segmented control: All (N) | Pending (N) | Completed (N) | Failed (N) | Stale (N). Each option shows count of matching subjects. Stale rows SHALL belong to Stale regardless of status; otherwise completed rows SHALL belong to Completed, failed/cancelled/interrupted rows to Failed, and pending/running rows to Pending. All SHALL include every row.
 
 2. **Subject selection table** with columns: Subject | Status | Step | Import Logs/Errors. Rows have checkboxes for subject selection. All subjects are pre-selected on first import. On re-visit after completion, stale subjects are pre-selected and fresh completed subjects are deselected.
 
-3. **Status column** displays icons: green check (completed), orange spinning loader (running), gray dash (pending), red exclamation mark (failed), gray ban (cancelled). Stale subjects show an amber warning triangle overlay on the status icon.
+3. **Status column** SHALL display icons: green check (completed), orange spinning loader (running), gray dash (pending), red exclamation mark (failed), gray ban (cancelled), yellow warning triangle (interrupted). Stale subjects show an amber warning triangle overlay on the status icon.
 
-4. **Step column** shows "DCM2NII" or "NII2BIDS" for running/failed subjects. Shows "—" for pending/completed/cancelled subjects.
+4. **Step column** SHALL show `currentStep`, falling back to `errorStep` when present, for running/failed subjects; it SHALL show "—" when neither is available or for other statuses. A failure diagnostic SHALL NOT imply that its step was stored.
 
-5. **Import Logs/Errors column** shows clickable badge: "View Errors" (red outline) if error logs exist, "View Logs" (teal outline) if only non-error logs exist, "No Logs" (dimmed text) if no logs. Clicking opens `LogViewerModal` (reusing Processing module's modal) with import module logs for that subject.
+5. **Import Logs/Errors column** SHALL show a clickable "View Errors" badge (red outline) when logs exist and the subject's progress status is `failed`, or "View Logs" (teal outline) when logs exist for any other status. The badge label SHALL NOT depend on `LogFileInfo.hasError`. With no logs, it SHALL show "No Logs" (dimmed text) regardless of status. Clicking opens `LogViewerModal` (reusing Processing module's modal) with import module logs for that subject.
 
 #### Scenario: First visit before import
 
@@ -127,7 +151,7 @@ The import step 5 execution view SHALL replace the current `ImportProgressTable`
 #### Scenario: Re-visit with stale subjects
 
 - **WHEN** the user changed a metadata group parameter and navigates to step 5
-- **THEN** subjects in the changed group show "completed" status with amber stale overlay, those subjects are pre-selected in checkboxes
+- **THEN** verified completed subjects whose first current row belongs to the changed group show "completed" status with amber stale overlay, and those subjects are pre-selected in checkboxes
 
 #### Scenario: Re-visit with structural changes
 
@@ -141,43 +165,103 @@ The import step 5 execution view SHALL replace the current `ImportProgressTable`
 
 #### Scenario: Clicking View Errors opens modal
 
-- **WHEN** the user clicks "View Errors" on a subject row
-- **THEN** the LogViewerModal opens showing import log files with error highlighting, module "import"
+- **WHEN** the user clicks "View Errors" on a failed subject row with logs, even if no log has `hasError = true`
+- **THEN** the LogViewerModal SHALL open for module "import" with those log entries flagged as errors; line highlighting SHALL follow log content
+
+#### Scenario: Non-failed subject has an error-marked log
+
+- **WHEN** a non-failed subject has import logs with `hasError = true`
+- **THEN** its row SHALL show "View Logs", not "View Errors"
+
+#### Scenario: Failed subject has no logs
+
+- **WHEN** a failed subject has no import log files
+- **THEN** its row SHALL show "No Logs", not "View Errors"
 
 ### Requirement: Selective re-run with confirmation
+
+Selective import SHALL obtain and bind one immutable native replacement inventory, confirm destructive replacement when required, and stage only selected subjects while preserving authorized unselected locks.
+
+#### Scenario: Selected subjects are submitted for re-import
+
+- **WHEN** Start Import is requested and replacement confirmation is accepted or cancelled
+- **THEN** inventory triggers, immutable scope, lock preservation, and staging SHALL follow this sequence:
 
 The system SHALL provide "Start Import" and "Stop" controls on step 5. When the user clicks "Start Import":
 
 1. If no subjects are selected, the button SHALL be disabled.
-2. If selected subjects include any with status "completed" and not stale, a confirmation dialog SHALL appear: title "Re-import completed subject?", body listing the completed subject names with text "These subjects appear to have completed successfully. Re-importing will overwrite their existing output.", actions "Cancel" (default) and "Re-import anyway".
-3. If all selected subjects are stale, pending, or failed, no confirmation dialog SHALL appear and import starts immediately.
-4. Before spawning MATLAB, lock files for selected subjects SHALL be deleted. Lock files for unselected fresh subjects SHALL be preserved via `copyLockFilesForRetry`.
-5. The staging tree SHALL be rebuilt from current configuration.
+2. The system SHALL resolve one immutable selected-subject snapshot and request a native read-only replacement inventory for that exact snapshot before staging mutation or process spawn.
+3. If any selected-subject inventory has `fileCount > 0`, or selected subjects include any fresh completed subject, a confirmation dialog SHALL appear with title "Replace existing imported data?", an expandable subject-grouped inventory of affected project-relative rawdata paths, sessions, file counts, and byte totals, explanatory text that the complete selected subject will replace older sessions and files, and actions "Cancel" (default) and "Replace and import". The inventory and fingerprint SHALL include existing rawdata directories, but directories SHALL NOT count as files or alone trigger confirmation. Derived import locks, import logs, and BIDS2Legacy locks SHALL NOT trigger replacement confirmation or affect the confirmed rawdata fingerprint.
+4. If every selected-subject inventory has `fileCount = 0` and no selected subject is fresh completed, import SHALL start without a replacement confirmation, even when the inventory contains directories.
+5. Cancelling replacement confirmation SHALL preserve selection and SHALL NOT start import, bind a relocation plan, mutate imported output or staging, or spawn ExploreASL. Pending configuration edits MAY already have been flushed and saved before the prompt; cancellation SHALL NOT undo that save.
+6. Confirmation SHALL bind the native relocation-plan identity and fingerprint to the same selected-subject snapshot used for staging, progress tracking, parser ownership, retry preservation, and execution.
+7. Before spawning MATLAB, lock files for selected subjects SHALL be deleted. Lock files for unselected fresh subjects SHALL be preserved via retry lock preservation.
+8. The staging tree SHALL be rebuilt from current configuration with source entries only for selected subjects. Unselected subjects SHALL NOT be staged or processed, regardless of status or preservable locks.
+
+#### Scenario: Initial import has no existing destination
+
+- **WHEN** selected pending subjects have no subject rawdata that relocation would replace
+- **THEN** import SHALL start without replacement confirmation using the immutable selected-subject snapshot and empty relocation inventory
+
+#### Scenario: Existing pending or stale subject has rawdata files
+
+- **WHEN** a selected pending, stale, or failed subject has at least one existing subject rawdata file that relocation would replace
+- **THEN** the replacement confirmation SHALL appear regardless of displayed completion status
+
+#### Scenario: Only rawdata directories exist for selected subjects
+
+- **WHEN** every selected-subject inventory contains only directories or no entries, and no selected subject is fresh completed
+- **THEN** import SHALL start without replacement confirmation, retaining any inventoried directories in the native plan and fingerprint
 
 #### Scenario: Re-import with only stale subjects
 
-- **WHEN** the user selects only stale subjects and clicks "Start Import"
-- **THEN** import starts without confirmation, lock files for selected subjects are deleted, lock files for unselected fresh subjects are preserved
+- **WHEN** the user selects only stale subjects and native inventory finds no existing subject rawdata files that relocation would replace
+- **THEN** import SHALL start without replacement confirmation, stage only those stale subjects, delete their import locks, and preserve authorized locks for unselected fresh subjects
+
+#### Scenario: Only derived artifacts exist for selected pending subject
+
+- **WHEN** a selected pending subject has old import locks or logs but no subject rawdata
+- **THEN** the native replacement inventory SHALL remain empty and those derived artifacts alone SHALL NOT require replacement confirmation
+
+#### Scenario: Freshly completed subject is selected
+
+- **WHEN** a freshly completed subject that is not stale is selected
+- **THEN** the replacement confirmation SHALL appear and SHALL include that subject and its native destination inventory
 
 #### Scenario: Re-import with freshly completed subjects
 
-- **WHEN** the user selects a freshly completed subject (not stale) and clicks "Start Import"
-- **THEN** a confirmation dialog appears with the subject name listed
+- **WHEN** the user selects one or more freshly completed subjects and clicks "Start Import"
+- **THEN** the replacement confirmation SHALL list those subjects and their native destination inventories before import can start
+
+#### Scenario: Existing subject contains older sessions
+
+- **WHEN** replacement confirmation is required and native inventory finds selected-subject sessions or files that the whole-subject replacement can remove
+- **THEN** the dialog SHALL identify those project-relative paths and SHALL explain that confirmation replaces the complete subject rather than merging old content
 
 #### Scenario: Confirmation cancelled
 
-- **WHEN** the user clicks "Cancel" on the confirmation dialog
-- **THEN** the import does not start and the subject selection is preserved
+- **WHEN** the user clicks "Cancel" on the replacement confirmation
+- **THEN** the dialog SHALL close, subject selection SHALL remain unchanged, and no import, relocation-plan binding, imported-output replacement, staging mutation, or ExploreASL spawn SHALL occur; configuration edits already saved before the prompt SHALL remain saved
 
 #### Scenario: Confirmation accepted
 
-- **WHEN** the user clicks "Re-import anyway" on the confirmation dialog
-- **THEN** import proceeds, lock files for all selected subjects (including the freshly completed ones) are deleted
+- **WHEN** the user clicks "Replace and import"
+- **THEN** import SHALL proceed only for the confirmed immutable subject snapshot and SHALL carry its native relocation-plan identity for later destination revalidation
 
 #### Scenario: No subjects selected
 
 - **WHEN** no subjects are selected in the checkbox table
-- **THEN** the "Start Import" button is disabled
+- **THEN** the "Start Import" button SHALL be disabled and no inventory or import request SHALL be submitted
+
+#### Scenario: Unselected pending subject has no lock file
+
+- **WHEN** a run selects one subject while another pending subject is unselected and has no import lock file
+- **THEN** the unselected pending subject SHALL be absent from the replacement inventory, staging source tree, and ExploreASL execution scope
+
+#### Scenario: Inventory planning fails
+
+- **WHEN** native inventory cannot safely inspect a selected destination or derive an owned relocation plan
+- **THEN** import SHALL remain blocked, project and staging files SHALL remain unchanged, and the user SHALL receive an actionable error
 
 ### Requirement: Import namespace restructure
 
@@ -186,7 +270,7 @@ The project file schema SHALL restructure import-related UI state under `uiState
 - `uiState.importActiveStep` → `uiState.import.activeStep`
 - `uiState.importCompleted` → `uiState.import.completed`
 - `uiState.importPhase` → `uiState.import.currentPhase`
-- NEW: `uiState.import.mostRecentConfig` (gzip+base64 string, or null)
+- `uiState.import.mostRecentConfig` (snapshot object or null)
 
 The old flat keys SHALL be removed from the schema entirely. No backward compatibility migration is needed (v0.1, not yet distributed).
 
@@ -215,6 +299,13 @@ Each stale status icon overlay SHALL display a tooltip on hover with text: "Conf
 - **THEN** a tooltip reads "Import completed successfully."
 
 ### Requirement: Revisit and re-sync confirmed BIDS-direct projects
+
+Confirmed BIDS projects SHALL retain their persisted summary during explicit re-scan and replace BIDS-derived mappings only after successful re-confirmation.
+
+#### Scenario: Confirmed BIDS import is revisited and re-scanned
+
+- **WHEN** the user returns to Import or requests Re-scan BIDS
+- **THEN** summary, scan source, editable review, and accepted mapping replacement SHALL follow these rules:
 
 When user navigates to Import page on a BIDS-direct project where `uiState.import.bidsReviewConfirmed === true`, `BIDSReviewPanel` SHALL render a persisted summary and support an explicit re-scan/re-confirm flow.
 
@@ -271,6 +362,13 @@ The re-scan flow SHALL NOT clear the previously confirmed mapping state until re
 
 ### Requirement: Import re-run support
 
+DICOM projects SHALL retain configuration staleness and selective re-import, while BIDS-direct projects SHALL use explicit metadata re-scan and re-confirmation instead of DICOM delta machinery.
+
+#### Scenario: Import is revisited for either data-source kind
+
+- **WHEN** a completed DICOM or BIDS-direct project returns to Import
+- **THEN** source-specific re-run behavior SHALL follow these rules:
+
 For DICOM-import projects (`dataSource === "dicom"`), the existing `import-rerun` behavior SHALL be preserved: staleness detection, reconstruction from lock files, and re-import delta execution all work as before.
 
 For BIDS-direct projects (`dataSource === "bids"`):
@@ -283,3 +381,75 @@ For BIDS-direct projects (`dataSource === "bids"`):
 
 - **WHEN** a DICOM-import project is revisited for import
 - **THEN** its staleness detection, lock-file reconstruction, and delta re-import behavior remain available
+
+### Requirement: Authoritative retry source selection
+
+Selective retry defaults and retry-lock preservation SHALL use reconciled native terminal outcomes or verified committed project artifacts. Provisional parser completion, persisted frontend completion flags, interrupted staging locks, and stale run snapshots SHALL not qualify a subject as fresh completed or preservable. Configuration staleness SHALL remain an independent overlay on verified completion.
+
+#### Scenario: Parser completed subject lacks verified result
+
+- **WHEN** a prior run emitted subject-completion output but native finalization did not commit that subject
+- **THEN** the subject SHALL remain selected for retry and its locks SHALL not be preserved as successful evidence
+
+#### Scenario: Partial failed run committed one subject
+
+- **WHEN** a failed terminal run reports subject A committed and subject B failed verification
+- **THEN** A MAY be deselected and preserved while B SHALL be selected for retry
+
+#### Scenario: Completed subject becomes stale
+
+- **WHEN** a verified committed subject has a structural configuration change or satisfies the first-row metadata staleness rule
+- **THEN** it SHALL remain completed with a stale overlay and SHALL be preselected under existing selective re-run behavior
+
+#### Scenario: Interrupted run leaves staging locks
+
+- **WHEN** application recovery reports `Interrupted` with uncommitted staging artifacts
+- **THEN** those artifacts SHALL not qualify any selected subject as fresh completed for retry planning
+
+### Requirement: Readable successful import configuration
+
+Only authoritative successful import reconciliation SHALL replace the persisted ordinary-JSON configuration baseline with the admitted attempt's immutable settings, preserving prior baselines for other outcomes and rejecting encoded or invalid snapshots.
+
+#### Scenario: An admitted import attempt settles and updates its baseline
+
+- **WHEN** native reconciliation persists a terminal import result
+- **THEN** capture timing, snapshot contents, path identity, compatibility, and acknowledgement SHALL follow these rules:
+
+Each admitted import attempt SHALL capture its immutable configuration before staging mutation. Only an authoritative Completed result SHALL replace the persisted successful baseline at `uiState.import.mostRecentConfig`; rejected, failed, cancelled, or interrupted attempts SHALL preserve the prior baseline. The snapshot SHALL include source location, path patterns, tokenizer assignments, directory matching, modality/session/run aliases, subject renames, metadata groups, subject/group rows, and selected profile reference when configured. It SHALL be `null` before the first successful import. Internal sources SHALL remain project-relative and external sources absolute, matching current configuration's logical identity.
+
+The baseline SHALL persist as an ordinary JSON object or `null`. Strings, gzip/base64 data, invalid snapshot values, and escaping paths SHALL be rejected without substitution or migration. Native result reconciliation SHALL persist the admitted attempt's snapshot before acknowledging that run, regardless of renderer presence. Existing execution-record compatibility SHALL not reconstruct missing historical attempt settings from currently edited configuration.
+
+#### Scenario: First import creates snapshot
+
+- **WHEN** the first admitted import completes and native project persistence succeeds
+- **THEN** its captured configuration SHALL become the successful baseline before acknowledgement
+
+#### Scenario: Re-run overwrites snapshot
+
+- **WHEN** an admitted selective re-run completes
+- **THEN** its captured configuration SHALL replace the successful baseline through native reconciliation
+
+#### Scenario: Failed attempt preserves successful baseline
+
+- **WHEN** a re-run fails, cancels, or becomes interrupted
+- **THEN** the prior successful baseline SHALL remain unchanged
+
+#### Scenario: Snapshot persists across sessions
+
+- **WHEN** current configuration containing an ordinary JSON snapshot reopens
+- **THEN** the same validated snapshot SHALL supply staleness comparison
+
+#### Scenario: Snapshot survives project relocation
+
+- **WHEN** a project and internal source move together
+- **THEN** source identity SHALL remain equivalent and relocation alone SHALL not make subjects stale
+
+#### Scenario: Encoded snapshot is rejected
+
+- **WHEN** current configuration supplies a string instead of a snapshot object or `null`
+- **THEN** opening SHALL report invalid configuration and leave the source unchanged
+
+#### Scenario: Renderer reloads before import completes
+
+- **WHEN** accepted import work completes after renderer reload
+- **THEN** native reconciliation SHALL use the admitted attempt snapshot rather than current edited settings

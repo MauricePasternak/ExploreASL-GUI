@@ -1,35 +1,10 @@
 import { useState } from "react";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { screen, fireEvent, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderWithMantine } from "../../test/render";
 
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
 import type { DataParState } from "../../schemas/dataParSchema";
-
-function renderWithMantine(ui: React.ReactNode) {
-  return render(<MantineProvider>{ui}</MantineProvider>);
-}
-
-function clickSwitch(text: RegExp) {
-  const textEl = screen.getAllByText(text)[0];
-  const switchRoot = textEl.closest("[data-label-position]");
-  if (switchRoot) {
-    const labelBody = switchRoot.querySelector(".mantine-Switch-body");
-    if (labelBody) {
-      fireEvent.click(labelBody);
-      return;
-    }
-  }
-  const group = textEl.closest(".mantine-Group-root");
-  if (group) {
-    const input = group.querySelector("input[type='checkbox']");
-    if (input) {
-      fireEvent.click(input);
-      return;
-    }
-  }
-  fireEvent.click(textEl);
-}
 
 afterEach(() => cleanup());
 
@@ -58,41 +33,39 @@ function GeneralSettingsSectionWrapper({
 }
 
 describe("GeneralSettingsSection", () => {
-  it("renders Quality field", () => {
+  it.each<DataParState>([
+    emptyState,
+    { SkipIfNoFlair: 0, SkipIfNoASL: 0, SkipIfNoM0: 0 },
+    { SkipIfNoFlair: 1, SkipIfNoASL: 1, SkipIfNoM0: 1 },
+  ])("hides skip controls with advanced settings open for %j", (dataPar) => {
+    const onFieldChange = vi.fn();
     renderWithMantine(
-      <GeneralSettingsSectionWrapper dataPar={emptyState} onFieldChange={() => {}} />,
+      <GeneralSettingsSectionWrapper dataPar={dataPar} onFieldChange={onFieldChange} />,
     );
     expect(screen.getAllByText(/processing quality/i).length).toBeGreaterThan(0);
-  });
-
-  it("renders Show advanced toggle", () => {
-    renderWithMantine(
-      <GeneralSettingsSectionWrapper dataPar={emptyState} onFieldChange={() => {}} />,
-    );
     expect(screen.getAllByText(/show advanced/i).length).toBeGreaterThan(0);
-  });
-
-  it("shows advanced fields when toggled on", () => {
-    renderWithMantine(
-      <GeneralSettingsSectionWrapper dataPar={emptyState} onFieldChange={() => {}} />,
-    );
-    clickSwitch(/show advanced/i);
+    fireEvent.click(screen.getByRole("switch", { name: /show advanced/i }));
     expect(screen.getAllByText(/delete temporary/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/skip if no flair/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/skip if no asl/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/skip if no m0/i).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("field-SkipIfNoFlair")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("field-SkipIfNoASL")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("field-SkipIfNoM0")).not.toBeInTheDocument();
     expect(screen.getAllByText(/lesion filling/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/auto ac-pc/i).length).toBeGreaterThan(0);
+    expect(onFieldChange).not.toHaveBeenCalled();
   });
 
-  it("calls onFieldChange when DELETETEMP toggled", () => {
+  it.each([
+    ["DELETETEMP", /delete temporary/i, 1],
+    ["bLesionFilling", /lesion filling/i, true],
+    ["bAutoACPC", /auto ac-pc/i, true],
+  ] as const)("calls onFieldChange when %s toggled", (field, name, value) => {
     const onFieldChange = vi.fn();
     renderWithMantine(
       <GeneralSettingsSectionWrapper dataPar={emptyState} onFieldChange={onFieldChange} />,
     );
-    clickSwitch(/show advanced/i);
-    clickSwitch(/delete temporary/i);
-    expect(onFieldChange).toHaveBeenCalledWith("DELETETEMP", expect.any(Number));
+    fireEvent.click(screen.getByRole("switch", { name: /show advanced/i }));
+    fireEvent.click(screen.getByRole("switch", { name }));
+    expect(onFieldChange).toHaveBeenCalledExactlyOnceWith(field, value);
   });
 
   it("calls onToggleAdvanced when Show advanced is toggled", () => {
@@ -105,7 +78,7 @@ describe("GeneralSettingsSection", () => {
         onToggleAdvanced={onToggle}
       />,
     );
-    clickSwitch(/show advanced/i);
+    fireEvent.click(screen.getByRole("switch", { name: /show advanced/i }));
     expect(onToggle).toHaveBeenCalled();
   });
 
@@ -130,7 +103,6 @@ describe("GeneralSettingsSection", () => {
           onFieldChange={onFieldChange}
         />,
       );
-      // Click switch using clickSwitch or directly firing event
       const input = screen.getByTestId("field-enableMetadataGroupingCorrection");
       fireEvent.click(input);
       expect(onFieldChange).toHaveBeenCalledWith("enableMetadataGroupingCorrection", true);

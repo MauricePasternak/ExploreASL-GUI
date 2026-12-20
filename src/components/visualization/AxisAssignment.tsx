@@ -2,24 +2,30 @@ import {
   Badge,
   Group,
   Select,
-  Grid,
+  Box,
   Button,
   type ComboboxItem,
   type ComboboxLikeRenderOptionInput,
 } from "@mantine/core";
 import { IconAdjustmentsHorizontal } from "@tabler/icons-react";
 import { useVisualizationStore } from "../../stores/visualizationStore";
+import { visualizationSettings } from "../../stores/visualizationStore";
+import { useProjectStore } from "../../stores/projectStore";
+import { comboboxTestIds } from "../common/comboboxTestIds";
 
 interface AxisComboboxItem extends ComboboxItem {
   type?: string;
+  sourceLabel?: string;
 }
 
 export default function AxisAssignment() {
   const inspection = useVisualizationStore((s) => s.inspection);
-  const columnTypes = useVisualizationStore((s) => s.columnTypes);
-  const axisAssignment = useVisualizationStore((s) => s.axisAssignment);
+  const columnTypes = useProjectStore((s) => visualizationSettings(s.project).columnTypes);
+  const axisAssignment = useProjectStore((s) => visualizationSettings(s.project).axisAssignment);
   const setAxisAssignment = useVisualizationStore((s) => s.setAxisAssignment);
-  const filtersExpanded = useVisualizationStore((s) => s.filtersExpanded);
+  const connectBy = useProjectStore((s) => visualizationSettings(s.project).connectBy);
+  const setConnectBy = useVisualizationStore((s) => s.setConnectBy);
+  const filtersExpanded = useProjectStore((s) => visualizationSettings(s.project).filtersExpanded);
   const setFiltersExpanded = useVisualizationStore((s) => s.setFiltersExpanded);
 
   if (!inspection) return null;
@@ -27,6 +33,7 @@ export default function AxisAssignment() {
   const availableColumns = inspection.columns.filter(
     (c) => (columnTypes[c.name] ?? c.inferredType) !== "excluded",
   );
+  const showSources = new Set(availableColumns.map((c) => c.source)).size > 1;
 
   const categoricalColumns = availableColumns.filter((c) => {
     const type = columnTypes[c.name] ?? c.inferredType;
@@ -36,8 +43,9 @@ export default function AxisAssignment() {
   function buildData(columns: typeof availableColumns) {
     return columns.map((c) => ({
       value: c.name,
-      label: c.name,
+      label: `${c.name}${c.units ? ` (${c.units})` : ""}`,
       type: columnTypes[c.name] ?? c.inferredType,
+      sourceLabel: c.source === "qcbf" ? "ExploreASL stats" : "External table",
     }));
   }
 
@@ -55,62 +63,74 @@ export default function AxisAssignment() {
     const color =
       option.type === "continuous" ? "blue" : option.type === "ordinal" ? "orange" : "green";
     return (
-      <Group gap="xs">
+      <Group gap="xs" wrap="wrap">
         <Badge size="xs" color={color}>
           {option.type}
         </Badge>
-        <span>{option.label}</span>
+        <span className="dataviz-column-name" data-testid={`axis-option-name-${option.value}`}>
+          {option.label}
+        </span>{" "}
+        {showSources && option.sourceLabel && (
+          <span
+            className="dataviz-option-source"
+            data-testid={`axis-option-source-${option.value}`}
+          >
+            {option.sourceLabel}
+          </span>
+        )}
       </Group>
     );
   }
 
   return (
-    <Grid data-testid="axis-assignment" align="flex-end" gap="sm">
-      <Grid.Col span={{ base: 12, sm: 3.5 }}>
-        <Select
-          label="X-axis"
-          placeholder="Select column"
-          data={xData}
-          value={axisAssignment.x}
-          onChange={(val) => setAxisAssignment({ x: val, colorBy: null })}
-          renderOption={renderOption}
-          searchable
-          data-testid="x-axis-select"
-        />
-      </Grid.Col>
-      <Grid.Col span={{ base: 12, sm: 3.5 }}>
-        <Select
-          label="Y-axis (continuous)"
-          placeholder="Select column"
-          data={yData}
-          value={axisAssignment.y}
-          onChange={(val) => setAxisAssignment({ y: val, colorBy: null })}
-          renderOption={renderOption}
-          searchable
-          data-testid="y-axis-select"
-        />
-      </Grid.Col>
-      <Grid.Col span={{ base: 12, sm: 3.5 }}>
-        <Select
-          label="Color by"
-          data={colorByData}
-          value={axisAssignment.colorBy ?? ""}
-          onChange={(val) => setAxisAssignment({ colorBy: val || null })}
-          renderOption={renderOption}
-          data-testid="color-by-select"
-        />
-      </Grid.Col>
-      <Grid.Col span={{ base: 12, sm: 1.5 }}>
-        <Button
-          leftSection={<IconAdjustmentsHorizontal size={14} />}
-          variant="light"
-          fullWidth
-          onClick={() => setFiltersExpanded(!filtersExpanded)}
-          data-testid="settings-toggle-btn"
-        >
-          Settings
-        </Button>
-      </Grid.Col>
-    </Grid>
+    <Box data-testid="axis-assignment" className="dataviz-axes">
+      <Select
+        label="X-axis"
+        placeholder="Select column"
+        data={xData}
+        value={axisAssignment.x}
+        onChange={(val) => setAxisAssignment({ x: val, colorBy: null })}
+        renderOption={renderOption}
+        searchable
+        {...comboboxTestIds("x-axis-select")}
+      />
+      <Select
+        label="Y-axis (continuous)"
+        placeholder="Select column"
+        data={yData}
+        value={axisAssignment.y}
+        onChange={(val) => setAxisAssignment({ y: val, colorBy: null })}
+        renderOption={renderOption}
+        searchable
+        {...comboboxTestIds("y-axis-select")}
+      />
+      <Select
+        label="Color by"
+        data={colorByData}
+        value={axisAssignment.colorBy ?? ""}
+        onChange={(val) => setAxisAssignment({ colorBy: val || null })}
+        renderOption={renderOption}
+        {...comboboxTestIds("color-by-select")}
+      />
+      <Select
+        label="Connect measurements by"
+        data={[{ value: "", label: "None" }, ...xData]}
+        value={connectBy ?? ""}
+        onChange={(val) => setConnectBy(val || null)}
+        renderOption={renderOption}
+        {...comboboxTestIds("connect-by-select")}
+      />
+      <Button
+        leftSection={<IconAdjustmentsHorizontal size={14} />}
+        variant="light"
+        fullWidth
+        onClick={() => setFiltersExpanded(!filtersExpanded)}
+        aria-haspopup="dialog"
+        aria-expanded={filtersExpanded}
+        data-testid="settings-toggle-btn"
+      >
+        Settings
+      </Button>
+    </Box>
   );
 }
