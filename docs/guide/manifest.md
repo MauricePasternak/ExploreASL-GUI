@@ -41,13 +41,33 @@ Check the sections before saving a file:
 
 - **Study Parameters** lists acquisition settings by group. Check the counts for participants, visits, and ASL runs separately.
 - **Software Manifest** lists software versions and available processing settings. Check which versions the app recorded during processing and which come from a current profile or are unknown.
-- **QC Summary** shows final Pass and Fail counts, failure reasons, and metrics by group. **Pass / Total (subject-sessions)** counts reviewed visits and excludes **No Info**. The metrics use available values from visits with a final Pass. The `n` beside each metric tells you how many visits contributed.
-- **Inter-Rater Agreement** compares original visit ratings when there are multiple reviewers. It shows the agreement rate and, when available, kappa, a measure that accounts for chance agreement. Preview, Markdown and HTML retain visit denominators; independent run decisions do not change those statistics.
+- **QC Summary** shows final Pass and Fail counts, failure reasons, and metrics by group. **Pass / Total (subject-sessions)** counts reviewed visits and excludes **No Info**. Each metric uses visits with a final Pass and an available value for that metric. **Mean Motion** uses the maximum RMS motion across ASL runs for each visit. The `n` beside each mean counts contributing visits. The sample standard deviation (SD) is **N/A** when fewer than two visits contribute.
+- **Inter-Rater Agreement** compares original visit ratings overall and by group when there are multiple reviewers.
 - **Pipeline Summary** can include a **Methods** draft and **References**. Check the draft against the inputs, software, and processing you used before including it in a report or publication.
 
 Previewing does not save a file. Use **Export Markdown** for editable text or **Export HTML** for a standalone page. **Export ratings…** opens the save dialog directly, defaulting to `manifest_export.csv`; choose a `.csv` or `.tsv` filename for the same table with commas or tabs. The existing **Enter path…** alternative accepts an absolute path with either extension, case-insensitively. Cancelling writes nothing. Choose an approved save location.
 
 Wait for the **saved** notification before sharing the file. If the save dialog fails, use **Enter path…**. If the file cannot be written, check the destination folder and try again.
+
+### Interpret inter-rater agreement
+
+Preview, Markdown and HTML count only current visits for which every registered reviewer recorded **Pass** or **Fail** before resolution. **No Info** visits are excluded. Run ratings and subsequent resolutions do not affect agreement. Each eligible visit counts once in `n`, even if the participant returned for several visits.
+
+- **Initial Agreement Rate** is the percentage of these visits with a unanimous decision.
+- **Cohen’s kappa** (two reviewers) adjusts that agreement for chance using each reviewer’s own Pass and Fail proportions.
+- **Fleiss’ kappa** (three or more reviewers) uses the average agreement between reviewer pairs within visits. It estimates chance agreement from Pass and Fail proportions pooled across all reviewers. For example, a Pass/Pass/Fail split counts as one agreeing pair out of three, but the visit is not unanimous.
+
+Kappa (κ) is 0 for agreement at the level expected by chance, negative below it and 1 for perfect agreement. It is **N/A** with fewer than two eligible visits or when all ratings fall in one category.
+
+Visits from the same participant can be correlated. To estimate an approximate **95% confidence interval (CI)**, the GUI uses a participant-level percentile bootstrap, separately for the overall result and each group:
+
+1. Draw as many participants as contributed eligible visits to that analysis, sampling with replacement. Each draw includes all of that participant’s eligible visits in the analysis with their original reviewer ratings. Drawing a participant twice includes their visits twice.
+2. Recalculate agreement, Pass and Fail proportions and κ for each of 2,000 samples. A fixed seed makes the results reproducible.
+3. Exclude samples with undefined κ, such as samples with only Pass ratings. The brackets show the linearly interpolated 2.5th and 97.5th percentiles of the remaining estimates.
+
+**95% CI unavailable** means the GUI could calculate κ but lacked participant identities, had fewer than two participants, or obtained fewer than 1,950 usable samples. This cutoff limits discarded samples to 2.5%, the size of one tail of the interval.
+
+The method assumes independent participants. With few participants or rare verdicts, the interval can be unstable or too narrow. Even `1.00 [1.00, 1.00]` only reflects the observed ratings. It does not guarantee future agreement or exact 95% coverage. For background on agreement with clustered observations, see [Vanbelle (2019)](https://doi.org/10.1177/0962280218794733).
 
 ### Read the ratings table
 

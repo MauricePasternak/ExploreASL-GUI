@@ -66,7 +66,7 @@ function agreementFor(
   verdicts: Record<string, Record<string, ManifestVerdict>>,
   groupLabels: readonly string[],
   groupForSubjectSession: ReadonlyMap<string, string>,
-  eligibleSubjectSessions: ReadonlySet<string>,
+  participantByVisit: ReadonlyMap<string, string>,
 ) {
   const statusesByReviewer = Object.fromEntries(
     reviewers.map((reviewer) => [
@@ -91,15 +91,15 @@ function agreementFor(
       ]),
     );
     return reviewers.length === 2
-      ? cohensKappa(input[reviewers[0].id], input[reviewers[1].id])
-      : fleissKappa(input);
+      ? cohensKappa(input[reviewers[0].id], input[reviewers[1].id], participantByVisit)
+      : fleissKappa(input, participantByVisit);
   };
   const allSubjects = new Set(Object.values(statusesByReviewer).flatMap(Object.keys));
   const completeSubjects = [...allSubjects].filter((subjectSession) =>
     reviewers.every((reviewer) => statusesByReviewer[reviewer.id][subjectSession] !== undefined),
   );
   const eligibleCompleteSubjects = completeSubjects.filter((subjectSession) =>
-    eligibleSubjectSessions.has(subjectSession),
+    participantByVisit.has(subjectSession),
   );
   const completeSet = new Set(eligibleCompleteSubjects);
   const perGroup = groupLabels.map((label) => ({
@@ -253,6 +253,10 @@ function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayl
       groupLabelsById.get(groupId) ?? "Ungrouped",
     ]),
   );
+  // Summary and agreement exclude No Info; study parameters retain the full inventory.
+  const includedSubjectSessions = availableSubjects.filter(
+    (s) => !(qcLoaded && qcData != null && !(s.subjectSession in qcData)),
+  );
   const agreement = multiReviewers
     ? agreementFor(
         multiReviewers,
@@ -262,12 +266,8 @@ function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayl
           ...(ungroupedMembers.length ? ["Ungrouped"] : []),
         ],
         groupForSubjectSession,
-        new Set(
-          availableSubjects
-            .filter(
-              (subject) => !(qcLoaded && qcData != null && !(subject.subjectSession in qcData)),
-            )
-            .map((subject) => subject.subjectSession),
+        new Map(
+          includedSubjectSessions.map((s) => [s.subjectSession, s.subject.replace(/^sub-/, "")]),
         ),
       )
     : undefined;
@@ -345,10 +345,6 @@ function useBuildManifestPayload(availableSubjects: SubjectInfo[]): ManifestPayl
     });
   }
 
-  // Summary excludes No Info; study-parameter group counts retain the full inventory.
-  const includedSubjectSessions = availableSubjects.filter(
-    (s) => !(qcLoaded && qcData != null && !(s.subjectSession in qcData)),
-  );
   const nParticipants = new Set(includedSubjectSessions.map((s) => s.subject.replace(/^sub-/, "")))
     .size;
   const nGroups = metadataGroups.length + (ungroupedMembers.length > 0 ? 1 : 0);

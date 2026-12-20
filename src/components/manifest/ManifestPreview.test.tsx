@@ -14,6 +14,7 @@ import type { SubjectInfo } from "../../schemas/processingSchemas";
 import type { MetadataGroup, SubjectRow } from "../../schemas/importSchemas";
 import type { ManifestVerdict } from "../../schemas/project";
 import { generateRatingsTable } from "../../lib/manifestCsvExport";
+import { KAPPA_GUIDANCE } from "../../lib/interRaterAgreement";
 import { deriveReviewUnits } from "../../stores/manifestStore";
 import { flattenRunDataPar, generateMethodsParagraph } from "../../lib/manifestMethods";
 import { projectFixture } from "../../test/projectFixtures";
@@ -508,7 +509,7 @@ describe("ManifestPreview", () => {
       subj2,
       { ...subj2, subjectSession: "SUB2_02", session: "02" },
       ungroupedSubj,
-      { ...ungroupedSubj, subjectSession: "SUB_X_02", session: "02" },
+      { ...ungroupedSubj, subjectSession: "other_visit_key", session: "02" },
     ];
     const verdicts = Object.fromEntries(
       mockAvailableSubjects.map((s) => [s.subjectSession, { status: "pass", setAt: 1 }]),
@@ -527,7 +528,7 @@ describe("ManifestPreview", () => {
         SUB2_01: { coverage: 90, spatialCov: 9, motion: [0.5], motionExclusionPct: 3 },
         SUB2_02: { coverage: 85, spatialCov: 10, motion: [0.6], motionExclusionPct: 2 },
         SUB_X_01: { coverage: 80, spatialCov: 10, motion: [0.6], motionExclusionPct: 2 },
-        SUB_X_02: { coverage: null, spatialCov: 10, motion: [0.6], motionExclusionPct: 2 },
+        other_visit_key: { coverage: null, spatialCov: 10, motion: [0.6], motionExclusionPct: 2 },
       },
       qcLoaded: true,
     });
@@ -582,6 +583,20 @@ describe("ManifestPreview", () => {
       expect(output).not.toContain("This Methods draft");
       expect(output).not.toMatch(/### (Methods|References)|<h3>(Methods|References)<\/h3>/);
     }
+
+    // Every participant now has both categories overall, but Ungrouped has only one participant.
+    act(() => {
+      for (const visit of ["SUB_02", "SUB2_02", "other_visit_key"]) {
+        verdicts[visit].status = "fail";
+      }
+      useProjectStore.setState({ project: buildProjectState() });
+    });
+    expect(screen.getByTestId("agreement-overall-table")).toHaveTextContent(
+      "κ = 1.00 [1.00, 1.00]",
+    );
+    expect(screen.getByTestId("agreement-per-group-table")).toHaveTextContent(
+      "Ungrouped2100% (2/2)1.00 (95% CI unavailable)",
+    );
   });
 
   // 13.6b — Ungrouped subjects appear in study parameters
@@ -844,9 +859,7 @@ describe("ManifestPreview", () => {
     expect(screen.getByTestId("agreement-per-group-table")).toHaveTextContent(
       "Initial Agreement Rate",
     );
-    expect(screen.getByTestId("agreement-summary")).toHaveTextContent(
-      "Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject-session counts.",
-    );
+    expect(screen.getByTestId("agreement-summary")).toHaveTextContent(KAPPA_GUIDANCE);
     expect(screen.getByTestId("agreement-summary")).toHaveTextContent("67% (2/3)");
     expect(screen.getByTestId("agreement-overall-table")).toHaveTextContent(
       "Number of Subject-Sessions3",
@@ -961,7 +974,7 @@ describe("ManifestPreview", () => {
       expect(overall).toHaveTextContent(`κ = ${kappa}`);
       expect(overall).toHaveTextContent("Subject-Sessions Requiring Resolution1");
       const groups = screen.getByTestId("agreement-per-group-table");
-      expect(groups).toHaveTextContent("Group A (PCASL)2100% (2/2)1.00 [1.00, 1.00]");
+      expect(groups).toHaveTextContent("Group A (PCASL)2100% (2/2)1.00 (95% CI unavailable)");
       expect(groups).toHaveTextContent("Ungrouped10% (0/1)N/A");
 
       act(() => {
@@ -970,7 +983,7 @@ describe("ManifestPreview", () => {
       });
 
       expect(overall).toHaveTextContent("100% (3/3)");
-      expect(overall).toHaveTextContent("κ = 1.00 [1.00, 1.00]");
+      expect(overall).toHaveTextContent("κ = 1.00 (95% CI unavailable)");
       expect(overall).toHaveTextContent("Subject-Sessions Requiring Resolution0");
     },
   );

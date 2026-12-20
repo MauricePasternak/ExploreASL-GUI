@@ -7,6 +7,7 @@ import type { ManifestPayload } from "./manifestExport";
 import { renderMarkdown, renderHtml, sanitiseDataParForExport } from "./manifestExport";
 import { getDefaultDataPar } from "./dataParDefaults";
 import { generateMethodsParagraph } from "./manifestMethods";
+import { KAPPA_GUIDANCE } from "./interRaterAgreement";
 
 function readGolden(filename: string): string {
   return readFileSync(resolve(__dirname, "__fixtures__", filename), "utf-8").replace(/\r\n/g, "\n");
@@ -159,6 +160,10 @@ describe("renderMarkdown", () => {
             label: "Group A",
             result: { agreementRate: 1, kappa: null, ci95Lower: null, ci95Upper: null, n: 1 },
           },
+          {
+            label: "Group B",
+            result: { agreementRate: 1, kappa: 1, ci95Lower: null, ci95Upper: null, n: 2 },
+          },
         ],
       },
     } as unknown as ManifestPayload;
@@ -171,9 +176,8 @@ describe("renderMarkdown", () => {
     expect(markdown).toContain("| Subject-Sessions Requiring Resolution | 7 |");
     expect(markdown).toContain("| n (subject-sessions) |");
     expect(markdown).toContain("| Group A | 1 | 100% | N/A |");
-    expect(markdown).toContain(
-      "Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject-session counts.",
-    );
+    expect(markdown).toContain("| Group B | 2 | 100% | 1.00 (95% CI unavailable) |");
+    expect(markdown).toContain(KAPPA_GUIDANCE);
     expect(markdown.indexOf("## Section 3: QC Summary")).toBeLessThan(
       markdown.indexOf("## Section 4: Inter-Rater Agreement"),
     );
@@ -208,7 +212,7 @@ describe("renderHtml", () => {
       ...makeFixtureManifest(),
       agreement: {
         numberOfReviewers: 2,
-        overall: { agreementRate: 1, kappa: null, ci95Lower: null, ci95Upper: null, n: 2 },
+        overall: { agreementRate: 1, kappa: 1, ci95Lower: null, ci95Upper: null, n: 2 },
         numberOfDisagreements: 0,
         perGroup: [],
       },
@@ -218,9 +222,8 @@ describe("renderHtml", () => {
     expect(html).toContain("Overall Initial Agreement Rate");
     expect(html).toContain("<td>Number of Subject-Sessions</td><td>2</td>");
     expect(html).toContain("<td>Subject-Sessions Requiring Resolution</td><td>0</td>");
-    expect(html).toContain(
-      "Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject-session counts.",
-    );
+    expect(html).toContain("<td>κ = 1.00 (95% CI unavailable)</td>");
+    expect(html).toContain(KAPPA_GUIDANCE);
     expect(html).toContain("<style>");
     expect(html).not.toContain("stylesheet");
   });

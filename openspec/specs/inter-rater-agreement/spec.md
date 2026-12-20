@@ -26,7 +26,7 @@ Only available SubjectSessions rated by every registered reviewer SHALL contribu
 
 ### Requirement: Cohen's Kappa Computation For Two Reviewers
 
-Exactly two reviewers SHALL use the specified Cohen's Kappa and normal-approximation confidence interval, preserving null degenerate results and unclamped bounds.
+Exactly two reviewers SHALL use Cohen's Kappa and the participant-level bootstrap interval specified below.
 
 #### Scenario: Two reviewers have eligible pass/fail ratings
 
@@ -39,7 +39,7 @@ When exactly 2 reviewers exist, the manifest preview payload builder SHALL compu
 2. Compute observed agreement (pₒ) as the proportion of subjectSessions where both reviewers agree on status.
 3. Compute expected agreement (pₑ) as the sum of products of marginal proportions for each category (pass, fail).
 4. Compute κ = (pₒ - pₑ) / (1 - pₑ) when the denominator is nonzero. When all included ratings use only one category, `pₑ = 1` and κ and its CI SHALL be `null` (agreement rate remains 1.0); this degenerate case is not assigned κ = 1.
-5. For defined κ, compute the 95% confidence interval using the standard error formula: SE = √(pₒ(1 - pₒ) / (n(1 - pₑ)²)), with CI bounds κ ± 1.96 × SE. The normal-approximation bounds SHALL NOT be clamped to `[-1, 1]`; small samples MAY therefore produce bounds outside the theoretical Kappa range. Identical ratings that use both categories SHALL return κ = 1.0 and CI `[1.0, 1.0]`.
+5. For defined κ, apply the participant-level bootstrap, including for identical ratings using both categories (κ = 1).
 
 The function signature SHALL be:
 
@@ -47,6 +47,7 @@ The function signature SHALL be:
 function cohensKappa(
   verdicts1: Record<string, "pass" | "fail">,
   verdicts2: Record<string, "pass" | "fail">,
+  participantByVisit: ReadonlyMap<string, string>,
 ): {
   kappa: number | null;
   ci95Lower: number | null;
@@ -58,7 +59,7 @@ function cohensKappa(
 
 #### Scenario: Identical ratings with category variation yield κ = 1.0
 
-- **WHEN** Reviewer A and Reviewer B have identical verdicts for all 50 subjectSessions and the set includes both Pass and Fail
+- **WHEN** Reviewer A and Reviewer B agree on 50 subjectSessions from 25 participants, each with one Pass and one Fail
 - **THEN** `cohensKappa` SHALL return `{ kappa: 1.0, ci95Lower: 1.0, ci95Upper: 1.0, n: 50, agreementRate: 1.0 }`
 
 #### Scenario: Opposing all-pass and all-fail reviewers yield κ = 0
@@ -83,8 +84,9 @@ function cohensKappa(
 
 #### Scenario: Category imbalance yields zero Kappa despite raw agreement
 
-- **WHEN** Reviewer A marks all 6 subjectSessions Pass and Reviewer B marks 4 Pass and 2 Fail
-- **THEN** initial agreement SHALL be `67% (4/6)`, expected agreement SHALL equal observed agreement, Kappa SHALL be `0.00`, and the unclamped 95% confidence interval SHALL round to `[-1.13, 1.13]`
+- **WHEN** Reviewer A marks all 6 subjectSessions from 6 participants Pass and Reviewer B marks 4 Pass and 2 Fail
+- **THEN** initial agreement SHALL be `67% (4/6)`, expected agreement SHALL equal observed agreement, and Kappa SHALL be `0.00`
+- **AND** the CI SHALL be unavailable because more than 50 bootstrap samples contain only Pass ratings
 
 #### Scenario: Only matching subjectSessions included
 
@@ -104,13 +106,16 @@ When more than 2 reviewers exist, the manifest preview payload builder SHALL com
 
 1. For each subjectSession, count the number of reviewers assigning `"pass"` and `"fail"`.
 2. Compute the proportion of agreeing pairs per subjectSession: Pᵢ = (1 / (k(k-1))) × Σⱼ(nᵢⱼ(nᵢⱼ - 1)), where k is the number of reviewers and nᵢⱼ is the count for category j.
-3. Compute P̄ (mean Pᵢ across subjects), P̄ₑ (sum of squared category proportions), and κ = (P̄ - P̄ₑ) / (1 - P̄ₑ).
-4. Compute 95% confidence interval using the large-sample variance formula for Fleiss' κ when κ is defined. For fewer than 2 complete subjectSessions or when all included ratings use one category, return null κ and null CI. Identical complete ratings that use both categories yield κ = 1 and CI `[1,1]`.
+3. Compute P̄ (mean Pᵢ across visits), P̄ₑ (sum of squared category proportions pooled across reviewers), and κ = (P̄ - P̄ₑ) / (1 - P̄ₑ). Initial agreement SHALL still measure unanimity.
+4. For fewer than 2 complete subjectSessions or when all included ratings use one category, return null κ and null CI. For defined κ, apply the participant-level bootstrap, including for identical ratings using both categories (κ = 1).
 
 The function signature SHALL be:
 
 ```typescript
-function fleissKappa(verdictsByReviewer: Record<string, Record<string, "pass" | "fail">>): {
+function fleissKappa(
+  verdictsByReviewer: Record<string, Record<string, "pass" | "fail">>,
+  participantByVisit: ReadonlyMap<string, string>,
+): {
   kappa: number | null;
   ci95Lower: number | null;
   ci95Upper: number | null;
@@ -123,7 +128,7 @@ Only subjectSessions where ALL reviewers have a verdict SHALL be included in the
 
 #### Scenario: Three reviewers with identical category-varying ratings
 
-- **WHEN** 3 reviewers all have identical verdicts for 30 subjectSessions and the set includes both Pass and Fail
+- **WHEN** 3 reviewers agree on 30 subjectSessions from 15 participants, each with one Pass and one Fail
 - **THEN** `fleissKappa` SHALL return `{ kappa: 1.0, ci95Lower: 1.0, ci95Upper: 1.0, n: 30, agreementRate: 1.0 }`
 
 #### Scenario: Single-category Fleiss ratings yield null κ
@@ -140,6 +145,50 @@ Only subjectSessions where ALL reviewers have a verdict SHALL be included in the
 
 - **WHEN** 3 reviewers exist but Reviewer C has only rated 15 of 20 subjectSessions
 - **THEN** `fleissKappa` SHALL compute over the 15 subjectSessions where all 3 reviewers have verdicts, with `n: 15`
+
+### Requirement: Participant-Level Bootstrap Confidence Intervals
+
+For both Kappa methods, the overall analysis and each group (including Ungrouped) SHALL independently estimate an approximate 95% percentile CI. Each analysis SHALL cluster only its eligible, completely rated visits by inventory `SubjectInfo.subject` with one optional leading `sub-` removed.
+
+#### Scenario: The preview supplies participant identities
+
+- **WHEN** the preview builder prepares an analysis
+- **THEN** it SHALL supply normalized identities keyed by the original `subjectSession`
+- **AND** it SHALL NOT parse the visit key to derive identity, include run ratings, or substitute resolved verdicts
+
+#### Scenario: Bootstrap estimates determine the interval
+
+- **WHEN** the point estimate is defined
+- **THEN** resampling and interval availability SHALL follow these rules:
+
+For defined κ with known identities and at least two distinct participants, the calculation SHALL:
+
+1. Sort normalized participant IDs in UTF-16 code unit order and restart a local xorshift32 generator with seed `0x9e3779b9` for each analysis. Apply left 13, unsigned right 17 and left 5 XOR shifts in order, using the unsigned result divided by 2³² to select a uniform participant index.
+2. Generate 2,000 samples. For P contributing participants, make P draws with replacement per sample. Each draw SHALL include all the selected participant's visits in this analysis, with all original reviewer votes. Repeated draws SHALL repeat their contributions; the number of visits may vary.
+3. Recompute the observed agreement, marginal proportions, expected agreement and κ for each sample using the same method as the point estimate. Summing per-participant counts of visits, Pass votes and within-visit agreeing pairs is equivalent. Cohen's κ SHALL retain separate reviewer margins.
+4. Exclude undefined or nonfinite sample estimates. Require at least 1,950 usable estimates, limiting exclusions to the size of one 2.5% tail. For each probability `p` in `0.025, 0.975`, linearly interpolate between adjacent sorted usable estimates at zero-based position `(usableCount − 1) × p`.
+
+Missing or empty identity on any included visit, fewer than two contributing participants, or fewer than 1,950 usable estimates SHALL yield two null bounds while retaining the original point estimate, n and agreement rate. There SHALL be no analytic interval fallback or special interval for perfect agreement.
+
+#### Scenario: A participant contributes visits across groups
+
+- **WHEN** a participant has two eligible visits in Group A and one in Group B and is drawn twice
+- **THEN** those draws SHALL contribute six visits in the overall analysis, four in a Group A analysis or two in a Group B analysis
+
+#### Scenario: Visit count supports a point estimate only
+
+- **WHEN** the only contributing participant has two visits, one unanimous Pass and one unanimous Fail
+- **THEN** either method SHALL return κ = 1, n = 2, agreementRate = 1 and null CI bounds
+
+#### Scenario: Unstable resampling despite perfect agreement
+
+- **WHEN** two participants each contribute one visit, one unanimous Pass and one unanimous Fail
+- **THEN** the single-category samples SHALL be excluded and fewer than 1,950 usable estimates SHALL leave κ = 1 with null bounds
+
+#### Scenario: Reordering inputs preserves the interval
+
+- **WHEN** the same ratings and participant identities are supplied in a different order
+- **THEN** both bounds SHALL remain identical across calculations
 
 ### Requirement: Initial Agreement Rate Computation
 
@@ -239,7 +288,7 @@ When in multi-reviewer mode, the manifest Preview step SHALL display an "Inter-R
 
 1. **Overall statistics table** with rows: Number of Reviewers, Overall Initial Agreement Rate formatted as `"N% (agreed/total)"`, Kappa (κ) with 95% CI in bracket notation (e.g., `"κ = 0.82 [0.71, 0.90]"`), Number of Subject-Sessions (n), Subject-Sessions Requiring Resolution (count of disagreements).
 2. **Per-group statistics table** with one row per MetadataGroup, each showing: Group Label, n (subject-sessions), Initial Agreement Rate formatted as `"N% (agreed/total)"`, Kappa with CI (or "N/A" if `kappa` is `null`).
-3. **Kappa guidance** beneath the summary: `Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject-session counts.` The same guidance SHALL appear in Markdown and HTML exports but SHALL NOT appear in the ratings table.
+3. **Kappa guidance** beneath the summary: `Initial agreement is the percentage of unanimous visits. Kappa adjusts for chance agreement. The approximate 95% bootstrap CI resamples participants with their eligible visits. Use caution with few participants or rare verdicts.` The same guidance SHALL appear in Markdown and HTML exports but SHALL NOT appear in the ratings table.
 
 Preview and Markdown/HTML exports SHALL label overall n, per-group n, and counts requiring resolution as subject-sessions (participant visits: GUI/BIDS Sessions, ExploreASL Visits), not unique participants. Repeated visits SHALL remain separate rated units; this labeling SHALL NOT change eligibility, resolution, Kappa, confidence intervals, agreement rates, or persisted schema.
 
@@ -266,6 +315,11 @@ The separate QC Summary Initial Agreement Rate SHALL remain percentage-only. Mar
 
 - **WHEN** the computed Kappa is 0.82 with CI [0.71, 0.90]
 - **THEN** the overall statistics table SHALL display `"κ = 0.82 [0.71, 0.90]"` in the Kappa row
+
+#### Scenario: Defined Kappa without a usable confidence interval
+
+- **WHEN** κ is 1 but the participant-level interval is unavailable
+- **THEN** preview, Markdown and HTML SHALL display `"κ = 1.00 (95% CI unavailable)"` overall or `"1.00 (95% CI unavailable)"` in a group row
 
 #### Scenario: Per-group N/A for small groups
 

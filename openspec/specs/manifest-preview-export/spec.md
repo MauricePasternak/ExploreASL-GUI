@@ -225,14 +225,21 @@ Multi-reviewer preview SHALL display an agreement panel with the specified overa
 - **WHEN** the agreement section is rendered
 - **THEN** tables, count units, undefined values, and guidance SHALL follow these rules:
 
-In multi-reviewer mode, preview SHALL render an "Inter-Rater Agreement" accordion panel between QC Summary and Pipeline Summary. Its overall table SHALL show Number of Reviewers, Overall Initial Agreement Rate formatted as `"N% (agreed/total)"`, Cohen's Kappa for exactly two reviewers or Fleiss' Kappa for more reviewers with unclamped 95% confidence interval formatted as `"κ = 0.82 [0.71, 0.90]"`, Number of Subject-Sessions, and Subject-Sessions Requiring Resolution. A per-group table SHALL show group label, n (subject-sessions), Initial Agreement Rate formatted as `"N% (agreed/total)"`, and Kappa with CI or `"N/A"` when undefined. These counts SHALL retain the existing eligible, completely rated SubjectSession units, not unique participants. The QC Summary's Initial Agreement Rate SHALL remain percentage-only.
+In multi-reviewer mode, preview SHALL render an "Inter-Rater Agreement" accordion panel between QC Summary and Pipeline Summary. Its overall table SHALL show Number of Reviewers, Overall Initial Agreement Rate formatted as `"N% (agreed/total)"`, Cohen's Kappa for exactly two reviewers or Fleiss' Kappa for more reviewers with an approximate 95% participant-level percentile bootstrap interval formatted as `"κ = 0.82 [0.71, 0.90]"` when available, Number of Subject-Sessions, and Subject-Sessions Requiring Resolution. A per-group table SHALL show group label, n (subject-sessions), Initial Agreement Rate formatted as `"N% (agreed/total)"`, and Kappa with CI. These counts SHALL retain the existing eligible, completely rated SubjectSession units, not unique participants. The QC Summary's Initial Agreement Rate SHALL remain percentage-only.
 
-Below the tables, the section SHALL display: `Initial agreement is unadjusted. Kappa adjusts for agreement expected from each reviewer's pass/fail frequencies; interpret kappa and its confidence interval cautiously with small subject-session counts.` The entire section SHALL be omitted in single-reviewer mode.
+Overall and per-group intervals SHALL follow `inter-rater-agreement`, clustering by normalized inventory `SubjectInfo.subject` within each analysis. Preview, Markdown and HTML SHALL display `"N/A"` for undefined κ and retain a defined κ with `" (95% CI unavailable)"` when either bound is missing.
+
+Below the overall table, the section SHALL display the shared guidance: `Initial agreement is the percentage of unanimous visits. Kappa adjusts for chance agreement. The approximate 95% bootstrap CI resamples participants with their eligible visits. Use caution with few participants or rare verdicts.` The entire section SHALL be omitted in single-reviewer mode.
 
 #### Scenario: Agreement section displayed in multi-reviewer mode
 
-- **WHEN** two reviewers rate 50 eligible SubjectSessions, agree initially on 43, and disagree on 7
+- **WHEN** two reviewers rate 50 eligible SubjectSessions from 50 participants, agree initially on 43, disagree on 7 and obtain at least 1,950 usable bootstrap estimates
 - **THEN** the section SHALL show 2 reviewers, `"86% (43/50)"`, Kappa with 95% CI, 50 subject-sessions, 7 subject-sessions requiring resolution, and small-sample guidance
+
+#### Scenario: A group has repeated visits from one participant
+
+- **WHEN** a group's two visits belong to one participant and all reviewers pass one visit and fail the other
+- **THEN** preview, Markdown and HTML SHALL show group n = 2 and `"1.00 (95% CI unavailable)"`, regardless of the overall interval
 
 #### Scenario: Agreement section omitted in single-reviewer mode
 
@@ -418,7 +425,7 @@ The preview SHALL expose "Export Markdown" and "Export HTML" buttons. Clicking e
 - Markdown: produced by a TS template literal; written via `@tauri-apps/plugin-fs` `writeTextFile`.
 - HTML: produced by templating the same Markdown payload into an inline-CSS single-file wrapper. The wrapper SHALL include all CSS inline; SHALL NOT reference external stylesheets; SHALL NOT invoke the WebView rendering pipeline (no `webview.printToPdf`).
 
-Both buttons SHALL be disabled when no reviewer has any stored verdict entry. Markdown and HTML SHALL use the preview's separate participant/subject-session counts and QC denominator labels/note. In multi-reviewer mode, Markdown and HTML SHALL include Inter-Rater Agreement between QC Summary and Pipeline Summary with the preview's reviewer count, overall and per-group Initial Agreement Rate, Kappa and unclamped CI, subject-sessions requiring resolution, and Kappa guidance. Overall and per-group n SHALL be labeled as subject-sessions. Single-reviewer exports SHALL omit this section.
+Both buttons SHALL be disabled when no reviewer has any stored verdict entry. Markdown and HTML SHALL use the preview's separate participant/subject-session counts and QC denominator labels/note. In multi-reviewer mode, Markdown and HTML SHALL include Inter-Rater Agreement between QC Summary and Pipeline Summary with the preview's reviewer count, overall and per-group Initial Agreement Rate, Kappa and participant-level bootstrap CI or availability message, subject-sessions requiring resolution, and Kappa guidance. Overall and per-group n SHALL be labeled as subject-sessions. Single-reviewer exports SHALL omit this section.
 
 In the exported formats, the "ExploreASL Data Parameter Configuration" sub-section SHALL be rendered as a fenced JSON code block (` ```json ``` ` in Markdown; `<pre><code>…</code></pre>` in HTML), using the same semantics-preserving path redaction and path-redaction note as the preview. The HTML wrapper SHALL include `pre` / `pre code` CSS rules for legible monospace rendering.
 
