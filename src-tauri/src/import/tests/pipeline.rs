@@ -286,7 +286,7 @@ fn write_ahead_persistence_failures_block_each_later_mutation_or_publication() {
         )
         .unwrap();
     }
-    record::fail_record_write_after(1);
+    record::fail_record_write_after(1, None);
     assert!(complete_finalizing_import(&terminal_state, 4, 0).is_err());
     let memory = terminal_state.import_state.lock().unwrap().snapshot();
     let durable = record::load_record(terminal_root.path())
@@ -1025,9 +1025,8 @@ fn failed_running_checkpoint_reaps_the_already_spawned_import_scope() {
         source_path: source.display().to_string(),
     };
 
-    // Staging-generation checkpoint succeeds; durable Running fails after the
-    // process scope has been spawned.
-    record::fail_record_write_after(1);
+    // Let staging succeed, then wait for the mock's TERM trap before failing Running.
+    record::fail_record_write_after(1, Some(started.clone()));
     assert!(
         run_import_pipeline_impl(
             app.handle().clone(),
@@ -1056,11 +1055,8 @@ fn failed_running_checkpoint_reaps_the_already_spawned_import_scope() {
         assert!(!run.lifecycle.is_terminal());
     }
 
+    assert!(started.exists(), "scope never signalled readiness");
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !started.exists() {
-        assert!(Instant::now() < deadline, "scope never spawned");
-        std::thread::sleep(Duration::from_millis(10));
-    }
     while !stopped.exists() {
         assert!(Instant::now() < deadline, "scope escaped failed launch");
         std::thread::sleep(Duration::from_millis(10));

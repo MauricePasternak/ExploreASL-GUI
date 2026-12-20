@@ -39,6 +39,7 @@ thread_local! {
         std::cell::Cell::new(None)
     };
     static RECORD_FAULT_SKIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECORD_FAULT_READY: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
     static RECORD_PUBLISH_SWAP: std::cell::RefCell<Option<(PathBuf, PathBuf)>> = const {
         std::cell::RefCell::new(None)
     };
@@ -98,6 +99,12 @@ fn fail(point: RecordFaultPoint) -> Result<()> {
         }
     });
     if injected {
+        if let Some(marker) = RECORD_FAULT_READY.take() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !marker.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         bail!("Injected import record failure at {point:?}");
     }
     Ok(())
@@ -115,9 +122,10 @@ pub(crate) fn fail_next_record_write() {
 }
 
 #[cfg(test)]
-pub(crate) fn fail_record_write_after(successful_writes: usize) {
+pub(crate) fn fail_record_write_after(successful_writes: usize, ready: Option<PathBuf>) {
     RECORD_FAULT.with(|fault| fault.set(Some(RecordFaultPoint::Rename)));
     RECORD_FAULT_SKIPS.with(|remaining| remaining.set(successful_writes));
+    RECORD_FAULT_READY.set(ready);
 }
 
 #[cfg(test)]
